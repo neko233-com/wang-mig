@@ -636,6 +636,7 @@ struct Runtime {
     os_cwd: RuntimeId,
     http_response: RuntimeId,
     os_args: RuntimeId,
+    read_line: RuntimeId,
     b64_encode: RuntimeId,
     b64_decode: RuntimeId,
     compress: RuntimeId,
@@ -935,6 +936,7 @@ impl Runtime {
                 &[ptr],
             )?,
             os_args: declare("wang_os_args", &[], &[ptr])?,
+            read_line: declare("wang_read_line", &[], &[ptr])?,
             b64_encode: declare("wang_b64_encode", &[ptr], &[ptr])?,
             b64_decode: declare("wang_b64_decode", &[ptr], &[ptr])?,
             compress: declare("wang_compress", &[types::I64, ptr], &[ptr])?,
@@ -5913,6 +5915,11 @@ fn map_method(
             return self
                 .call_runtime(builder, self.runtime.os_cwd, &[])
                 .ok_or_else(|| "AOT `sys.os_cwd` returned no value".to_string());
+        }
+        if name == "Io.ReadLine" {
+            return self
+                .call_runtime(builder, self.runtime.read_line, &[])
+                .ok_or_else(|| "AOT `io.read_line` returned no value".to_string());
         }
         if name == "Http.Response" {
             let status = self.expr(builder, state, &args[0])?;

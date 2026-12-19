@@ -85,7 +85,9 @@ typedef unsigned char uint8_t;
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <stdio.h>
+#else
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
@@ -4423,6 +4425,43 @@ int64_t wang_os_cwd(void) {
         buf[0] = 0;
     }
     return t_env_map(1, "", "", buf, (slot_t)(intptr_t)t_wstr_new(buf, (int64_t)t_strlen_(buf)));
+#endif
+}
+
+/* Io.ReadLine: read one line from stdin. Trailing \r and \n are stripped;
+ * EOF or a read error returns the empty string, matching the interpreter
+ * host contract (host.rs read_line -> None -> ""). */
+TWangStr *wang_read_line(void) {
+#if defined(WANG_FREESTANDING)
+    /* Freestanding PE build has no stdio bound to the AOT entry; return the
+     * empty string so the declared symbol still links. */
+    return t_wstr_new("", 0);
+#else
+#if defined(_WIN32)
+    static char line[65536];
+    if (fgets(line, (int)sizeof(line), stdin) == NULL) {
+        return t_wstr_new("", 0);
+    }
+    const char *src = line;
+    size_t n = strlen(line);
+#else
+    char *buf = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&buf, &cap, stdin);
+    if (n < 0) {
+        free(buf);
+        return t_wstr_new("", 0);
+    }
+    const char *src = buf;
+#endif
+    while (n > 0 && (src[n - 1] == '\n' || src[n - 1] == '\r')) {
+        --n;
+    }
+    TWangStr *s = t_wstr_new(src, (int64_t)n);
+#if !defined(_WIN32)
+    free(buf);
+#endif
+    return s;
 #endif
 }
 

@@ -714,3 +714,19 @@ fn optional_reference_identity_casts_keep_exact_native_ownership() {
     assert_eq!([*adopted_slot, *alias_slot, *original_slot],
         [result(*adopted), result(*retained), borrowed_slot], "{body}");
 }
+
+#[test]
+fn io_read_line_lowers_to_stdin_runtime_import() {
+    let (_body, imports) = lower(
+        r#"
+        @Test fn read() {
+            let line = Io.ReadLine();
+            Io.Println(line);
+        }
+    "#,
+    );
+    assert!(
+        imports.contains_key("wang_read_line"),
+        "Io.ReadLine must dispatch to the stdin runtime import"
+    );
+}
