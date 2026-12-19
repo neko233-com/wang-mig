@@ -307,7 +307,10 @@ fn windows_checked_scoped_leaf_preserves_unproved_launch_and_target_guards() {
     let dir = Scratch::new();
     let entry = dir.0.join("entry.wang");
     fs::write(&entry, r#"
-        fn helper() { Panic("scoped legacy control"); }
+        fn helper() {
+            let value: int32 = 1 + 1;
+            Panic("scoped legacy control");
+        }
         fn worker() { helper(); }
         fn force_proof() { let checked = Task.LaunchFallible(worker); checked.Join(); }
         fn main() {
