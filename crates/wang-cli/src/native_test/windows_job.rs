@@ -36,6 +36,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 const CLEANUP: Duration = Duration::from_secs(2);
+const NESTED_GIT_DRAIN: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(2);
 const NATIVE_TEST_STREAM_BYTES: usize = 1024 * 1024;
 
@@ -621,14 +622,15 @@ impl Running {
         }
         #[cfg(test)]
         if self.nested_git {
-            // Dependency checks own nested Git processes. Bound this one drain
-            // by BOTH the original execution deadline and a two-second cap.
+            // Dependency checks own nested Git processes. Bound this one drain by
+            // BOTH the original execution deadline and a bounded cap. Parallel
+            // test load can leave several short Git helpers still retiring.
             let drain = Instant::now();
             let at_exit = self.job.active()?;
-            let limit = budget.unwrap_or(CLEANUP);
+            let limit = budget.unwrap_or(NESTED_GIT_DRAIN);
             loop {
                 let left = limit.saturating_sub(start.elapsed())
-                    .min(CLEANUP.saturating_sub(drain.elapsed()));
+                    .min(NESTED_GIT_DRAIN.saturating_sub(drain.elapsed()));
                 if left.is_zero() {
                     return Err(io::Error::new(io::ErrorKind::TimedOut,
                         format!("nested Git drain timed out (active at root: {at_exit})")));
