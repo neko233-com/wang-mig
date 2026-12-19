@@ -81,6 +81,11 @@ fn make_links(root: &Path) -> bool {
                 true
             }
             Err(error) if error.raw_os_error() == Some(1314) => {
+                let _ = fs::remove_dir(root.join("redirect"));
+                let _ = fs::remove_file(root.join("redirect"));
+                let _ = fs::remove_dir(root.join("redirect-single"));
+                let _ = fs::remove_file(root.join("redirect-single"));
+                let _ = fs::remove_file(root.join("alias"));
                 eprintln!("Windows link branch NOT RUN: {error}");
                 false
             }
@@ -218,7 +223,8 @@ fn main() {
         assert!(support::app_stderr(&output.stderr, backend == "archive").is_empty(), "{backend}: {output:?}");
         assert_eq!(fs::read(dir.join("outside/keep")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(dir.join("outside")).unwrap().count(), 1);
-        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        let root_entries: Vec<_> = fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(root_entries.len(), 1, "{backend} root entries: {root_entries:?}");
         assert_eq!(fs::read_dir(root.join(".wang-tmp")).unwrap().count(), 0);
     }
 }
