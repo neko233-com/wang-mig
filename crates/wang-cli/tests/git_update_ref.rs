@@ -63,6 +63,8 @@ impl BoundedGitFixture {
         }
         for key in ["TEMP", "TMP"] { environment.insert(key.into(), root.join("temp").into()); }
         for key in ["SYSTEMROOT", "WINDIR"] { environment.insert(key.into(), system.clone().into()); }
+        environment.insert("SystemDrive".into(),
+            std::env::var_os("SystemDrive").unwrap_or_else(|| "C:".into()));
         environment.insert("PATH".into(), std::env::join_paths(tools).unwrap());
         environment.insert("GIT_NO_LAZY_FETCH".into(), "1".into());
 

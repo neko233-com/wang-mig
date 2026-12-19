@@ -57,6 +57,8 @@ impl Case {
         vars.insert("WANG_HOME", root.join("cache").into());
         vars.insert("SYSTEMROOT", system.clone().into());
         vars.insert("WINDIR", system.clone().into());
+        vars.insert("SystemDrive", env::var_os("SystemDrive")
+            .unwrap_or_else(|| "C:".into()));
         let tools = [git.parent().unwrap().to_path_buf(), system.join("System32")];
         vars.insert("PATH", env::join_paths(tools).unwrap());
         vars.insert("GIT_CONFIG_GLOBAL", root.join("empty.config").into());

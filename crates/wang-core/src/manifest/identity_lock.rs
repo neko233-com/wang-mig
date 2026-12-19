@@ -69,8 +69,9 @@ pub(super) fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         .map_err(|_| "cannot run Git for checked identity".to_string())?;
     if !output.status.success() {
         return Err(format!(
-            "cannot read Git {} in the installed identity cache",
-            args[0]
+            "cannot read Git {} in the installed identity cache: {}",
+            args[0],
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
     Ok(output.stdout)
