@@ -69,6 +69,17 @@ typedef long long intptr_t;
 typedef unsigned int uint32_t;
 typedef unsigned char uint8_t;
 
+/* Freestanding has no <stdint.h> limit macros either. */
+#ifndef INT64_MAX
+#define INT64_MAX 9223372036854775807LL
+#endif
+#ifndef INT64_MIN
+#define INT64_MIN (-INT64_MAX - 1LL)
+#endif
+#ifndef UINT64_MAX
+#define UINT64_MAX 18446744073709551615ULL
+#endif
+
 #else
 #define _CRT_SECURE_NO_WARNINGS 1
 #include <stdint.h>
