@@ -67,7 +67,9 @@ fn run(dir: &Path, exe: &Path, args: &str) -> Capture {
 fn current_cli() -> &'static Path {
     let path = Path::new(CLI);
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../wang-aot/src");
-    let marker = windows_types::marker(&src).unwrap();
+    let list = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../wang-aot/build_support/windows_types.inputs");
+    let marker = windows_types::marker(&src, &list).unwrap();
     let bytes = fs::read(path).unwrap();
     assert!(
         bytes.windows(marker.len()).any(|s| s == marker.as_bytes()),
