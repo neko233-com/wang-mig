@@ -6585,12 +6585,29 @@ fn sys_call_native<H: Host>(
                 #[cfg(windows)]
                 {
                     let target_is_dir = Path::new(&target).is_dir();
-                    if target_is_dir {
+                    let existed = fs::symlink_metadata(&link_path).is_ok();
+                    let result = if target_is_dir {
                         std::os::windows::fs::symlink_dir(&target, &link_path)
                     } else {
                         std::os::windows::fs::symlink_file(&target, &link_path)
+                    };
+                    if let Err(error) = result {
+                        let created = !existed
+                            && fs::symlink_metadata(&link_path)
+                                .is_ok_and(|meta| meta.file_type().is_symlink());
+                        if created {
+                            // Some Windows configurations report an error after
+                            // the reparse point was already created.
+                            return Ok(sys_ok(JsonValue::Null));
+                        }
+                        if !existed {
+                            // Denied privilege can leave an empty placeholder
+                            // directory behind; clean only a new partial entry.
+                            let _ = fs::remove_dir(&link_path);
+                            let _ = fs::remove_file(&link_path);
+                        }
+                        return Err(map_io_err(&error, &link));
                     }
-                    .map_err(|e| map_io_err(&e, &link))?;
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
