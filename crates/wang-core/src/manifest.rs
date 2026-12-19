@@ -572,8 +572,10 @@ fn configure_named_git(command: &mut Command) {
     ] {
         command.env_remove(key);
     }
+    // Git-next on Windows rejects the NUL device as a config path; an empty
+    // value disables the global config without touching the filesystem.
     command.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "" } else { "/dev/null" })
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .arg("-c").arg("core.hooksPath=/dev/null")
         .arg("-c").arg("core.fsmonitor=false");
