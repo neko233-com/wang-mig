@@ -9,7 +9,7 @@ const FIXTURE: &str =
 fn win64_class_object(source: &str) -> Result<Vec<u8>, String> {
     let build = in_memory_build(source);
     AotCompiler::new(&build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false)?
-        .compile().map(|(object, _, _)| object)
+        .compile().map(|(object, _, _, _)| object)
 }
 
 #[test]

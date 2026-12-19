@@ -24,7 +24,7 @@ fn win64_object(source: &str) -> Vec<u8> {
         !compiler.self_link_win64,
         "a non-Windows host must produce a relocatable cross object"
     );
-    let (bytes, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), object::Architecture::X86_64);

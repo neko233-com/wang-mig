@@ -11,8 +11,9 @@
 - **超快编译与并行/SIMD**：workspace 多成员构建默认并行（`WANG_BUILD_JOBS` 可调）；热点字节/字符串扫描优先 SSE2/NEON 等真实 SIMD（解释器 `simd_bytes` 与 AOT C 运行时同步维护）；打包速度改动必须给出实测前后耗时。
 - **100% 落地 PLAN 与引擎能力**：Wang 语言、官方库、BlackEngine 引擎与最新能力配套推进；不以规划代替实测。
 
-## 0.1 混合 AOT 与 WangLib 规范（2026-12-19，不可逆地基）
+## 0.1 混合 AOT 与 WangLib 规范（2026-12-19，最终版热更方案，不可逆地基）
 
+- **最终版热更方案**：AOT 原生 + 内嵌 WangVM 解释执行 `wanglib/2` 就是最终版热更，不存在「第二代/二代热更」之类分期或替代方案；Hybrid AOT/WangLib 是唯一正式热更路径，原生优先、按最高性能设计（寄存器字节码、WyABI 零封送、精确 safepoint 栈图、热点可选 native 化）。文档、CLI、运行时命名统一使用「Hybrid AOT / WangLib」，禁止再用「第二代」「二代」描述该方案。
 - **Wang 语言必须在兄弟目录**：引擎/消费方仓库的 `../wang` 是唯一约定位置；不存在就浅克隆 `git clone --depth 1 https://github.com/neko233-com/wang.git ../wang`，禁止把语言仓库嵌进引擎仓库。
 - **唯一真源**：`CheckedProject` / checked typed HIR 是两个后端的唯一来源；`wanglib/2`（`WANGLIB\x02`）是发行形态的完整镜像 + WBC v1 字节码 + safepoint 栈图 + 可选源码，`wanglib/1` 源码归档不兼容，按魔数分流。
 - **P0 地基代码在 `crates/wang-core/src/hybrid/`**：`abi.rs`（WyABI v1、`classify`、`MethodTable`、代际 `HandleTable`）、`image.rs`（`wangmeta`、`compute_struct_layout`、`layout_hash`、`InstantiationTable`）、`stackmap.rs`（safepoint + 根扫描）、`bytecode.rs`（WBC v1、双遍验证器、参考解释器）、`container.rs`（`wanglib/2`）。规范全文：`openspec/changes/wanglib-hybrid-aot/design.md`。

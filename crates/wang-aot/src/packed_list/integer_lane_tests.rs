@@ -52,7 +52,7 @@ fn packed_integer_scalar_carriers_use_the_shared_word_and_extend_by_type() {
 
     // The independent lawful app reaches these codecs through owner and
     // borrowed lane operations and the ordinary checked Windows AOT entry.
-    let (bytes, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), object::Architecture::X86_64);

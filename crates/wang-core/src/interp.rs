@@ -2136,21 +2136,34 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let bc_args = args
-            .iter()
-            .map(to_bc_value)
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut host = crate::hybrid::vm::NullHost;
+        let bc_args = self
+            .to_bc_values(args)?;
+        let result = self.hybrid.call_export(name, &bc_args).map_err(hybrid_err)?;
+        Ok(self.from_bc_value(result))
+    }
+
+    /// 按方法槽句柄调用已加载 hybrid 模块的方法（当前代库优先，归档旧代库兜底）。
+    pub fn call_hybrid_method(
+        &mut self,
+        handle: crate::hybrid::abi::MethodHandle,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let bc_args = self.to_bc_values(args)?;
         let result = self
             .hybrid
-            .call_export(name, &bc_args, &mut host)
+            .call_method_global(handle, &bc_args)
             .map_err(hybrid_err)?;
-        Ok(from_bc_value(result))
+        Ok(self.from_bc_value(result))
     }
 
     /// 当前已注册的 hybrid 导出名。
     pub fn hybrid_exports(&self) -> Vec<String> {
         self.hybrid.export_names()
+    }
+
+    /// 当前跨边界句柄表存活句柄数（诊断 / 测试用）。
+    pub fn hybrid_handle_count(&self) -> usize {
+        self.hybrid.handle_count()
     }
 
     fn join_coroutines(&mut self) {
@@ -5347,32 +5360,16 @@ fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<V
 
 type BcValue = crate::hybrid::bytecode::Value;
 
-fn to_bc_value(value: &Value) -> Result<BcValue, RuntimeError> {
-    Ok(match value {
-        Value::Void => BcValue::I64(0),
-        Value::Bool(b) => BcValue::Bool(*b),
-        Value::Int(i) => BcValue::I64(*i),
-        Value::UInt(u) => BcValue::I64(*u as i64),
-        Value::Float(f) => BcValue::F64(*f),
-        Value::Ptr(p) => BcValue::Ref(*p),
-        other => {
-            return Err(RuntimeError::new(
-                0,
-                Span::default(),
-                format!("hybrid 调用不支持参数类型 `{}`", other.type_name()),
-            ))
-        }
-    })
-}
+impl<H: Host> Vm<H> {
+    fn to_bc_values(&mut self, values: &[Value]) -> Result<Vec<BcValue>, RuntimeError> {
+        values
+            .iter()
+            .map(|v| Ok(crate::hybrid::vm::host_to_bc(v, self.hybrid.handles_mut())))
+            .collect()
+    }
 
-fn from_bc_value(value: BcValue) -> Value {
-    match value {
-        BcValue::I32(i) => Value::Int(i as i64),
-        BcValue::I64(i) => Value::Int(i),
-        BcValue::F64(f) => Value::Float(f),
-        BcValue::Bool(b) => Value::Bool(b),
-        BcValue::Ref(0) => Value::Void,
-        BcValue::Ref(h) => Value::Ptr(h),
+    fn from_bc_value(&self, value: BcValue) -> Value {
+        crate::hybrid::vm::bc_to_host(value, self.hybrid.handles())
     }
 }
 

@@ -125,7 +125,7 @@ fn checked_within_copy_guards_one_directional_word_pair() {
     assert!(!code.code_buffer().is_empty() && code.buffer.relocs().is_empty());
 
     // Also compile the real checked Wang fixture through ordinary entry and lowering.
-    let (bin, _, _) = compiler.compile().unwrap();
+    let (bin, _, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bin.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), object::Architecture::X86_64);

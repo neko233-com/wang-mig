@@ -120,7 +120,7 @@ mod tests {
         ).unwrap();
         assert!(compiler.self_link_win64);
         let labels = std::mem::take(&mut compiler.private_symbols);
-        let (bytes, thunks, _) = compiler.compile().unwrap();
+        let (bytes, thunks, _, _) = compiler.compile().unwrap();
         assert!(thunks.is_empty());
         labels.verify(&bytes).unwrap();
         bytes

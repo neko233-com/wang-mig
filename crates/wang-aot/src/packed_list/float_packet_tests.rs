@@ -137,7 +137,7 @@ fn checked_float_packets_access_one_unaligned_vector_after_both_bounds() {
 
     let main_symbol = symbol_for(&key);
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (bytes, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), Architecture::X86_64);

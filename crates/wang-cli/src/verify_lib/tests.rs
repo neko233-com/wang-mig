@@ -169,7 +169,7 @@ fn profile_is_a_real_wire_input_not_a_candidate_claim() {
         "[modules]\nallow=['Io','Math']\n[modules.profiles.calc]\nallow=['Math']\n",
     )).unwrap();
     cmd_build(
-        &opts.source, "native", Some(&opts.archive), "lib", true, false, Some("calc"), "text",
+        &opts.source, "native", Some(&opts.archive), "lib", true, false, Some("calc"), "text", "1",
     ).unwrap();
     let other = expect(&opts, 1, "different");
     opts.profile = Some("calc".into());

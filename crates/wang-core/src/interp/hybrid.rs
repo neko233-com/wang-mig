@@ -48,4 +48,23 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
         assert!(vm.load_hybrid_module(b"not a wanglib/2 archive").is_err());
         assert!(vm.call_hybrid_export("missing", &[]).is_err());
     }
+
+    #[test]
+    fn main_vm_hybrid_failure_does_not_corrupt_vm() {
+        let (bytes, fib) = demo();
+        let mut vm = crate::Vm::new(BufferHost::new());
+        vm.load_hybrid_module(&bytes).unwrap();
+
+        // 未知导出失败后，注册表与 VM 状态保持完好，后续正常调用仍走当前代代码。
+        assert!(vm.call_hybrid_export("missing", &[]).is_err());
+        let ok = vm.call_hybrid_export(&fib, &[Value::Int(10)]).unwrap();
+        assert!(values_equal(&ok, &Value::Int(55)));
+        assert_eq!(vm.hybrid_handle_count(), 0);
+
+        // 热更后句柄表不清空；标量路径不产生跨边界句柄。
+        vm.reload_hybrid_module(&bytes).unwrap();
+        assert_eq!(vm.hybrid_handle_count(), 0);
+        let again = vm.call_hybrid_export(&fib, &[Value::Int(10)]).unwrap();
+        assert!(values_equal(&again, &Value::Int(55)));
+    }
 }

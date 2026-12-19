@@ -25,7 +25,7 @@ mod tests {
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
         assert!(compiler.self_link_win64);
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);

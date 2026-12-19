@@ -1,5 +1,7 @@
 # WangLib Hybrid AOT：打包产物 = 原生 AOT + 完整字节码 WangLib
 
+> **最终版热更方案**：AOT 原生 + 内嵌 WangVM 解释执行 `wanglib/2` 就是最终版热更，Hybrid AOT/WangLib 是唯一正式热更路径（原生优先、高性能设计）；不存在「第二代/二代热更」，文档与命名统一使用 Hybrid AOT / WangLib。
+>
 > 目标形态对齐 HybridCLR 的「AOT + 解释执行热更程序集」，但去掉了它的补丁式设计：Wang 只有一个 checked typed IR 真源，字节码与 native 是同一份 IR 的两个后端，元数据、ABI、栈图、泛型实例化从第一天就双后端共享。
 
 ## 目标

@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(proved.writes.len(), 2, "scalar counter is not an owner slot");
         assert_eq!(proved.writes.values().filter(|write| write.clone_from.is_some()).count(), 1);
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (object, thunks, _) = compiler.compile().unwrap();
+        let (object, thunks, _, _) = compiler.compile().unwrap();
         assert!(!object.is_empty());
         assert!(thunks.is_empty());
 

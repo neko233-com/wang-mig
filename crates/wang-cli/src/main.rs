@@ -353,6 +353,10 @@ enum Command {
         /// Diagnostic output format: `text` (default) or `json`.
         #[arg(long, default_value = "text")]
         error_format: String,
+        /// Archive format for `--mode lib`: 1 = source archive (default),
+        /// 2 = wanglib/2 hybrid bytecode image. Ignored by bin/server/app builds.
+        #[arg(long, default_value = "1")]
+        format: String,
     },
     /// Run a Wang program under the instrumented function profiler.
     Pprof {
@@ -719,6 +723,7 @@ fn main() {
             plan,
             profile,
             error_format,
+            format,
         } => {
             if plan {
                 exit(build_plan::run(
@@ -734,6 +739,7 @@ fn main() {
                 all,
                 profile.as_deref(),
                 &error_format,
+                &format,
             )
         }
         Command::Pprof { path, top, json, sample_rate } => {
@@ -1263,26 +1269,42 @@ fn cmd_build_lib(
     let target = wang_core::wanglib::ArchiveTarget::parse_library_option(target)?;
     let project = Project::discover(path)?;
     if provenance {
-        if format != LibArchiveFormat::Source {
-            return Err("--provenance is only supported with --format 1".into());
-        }
-        return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
-    }
-    with_lifecycle(&project, None, || {
-        match format {
+        return match format {
             LibArchiveFormat::Source => {
-                if target == wang_core::wanglib::ArchiveTarget::Server {
-                    // A pre-build hook may have changed the project manifest.
-                    let active = Project::discover(path)?;
-                    return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
-                        pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
-                    }).map(|_| ());
-                }
-                cmd_build_lib_inner(path, out, target, None)
+                wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ())
             }
-            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target),
+            // The hybrid archive carries no source envelope, so provenance
+            // claims are recorded in the pack.json sidecar instead of being
+            // embedded in the image (see pack_lib2_manifest).
+            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, true, None),
+        };
+    }
+    with_lifecycle(&project, None, || cmd_build_lib_op(path, out, target, format, None))
+}
+
+/// Shared library pack operation. Callers own the lifecycle hook wrap: the
+/// direct `build-lib` command wraps it, and `build --mode lib` enters the
+/// lifecycle through `cmd_build_one` before reaching this op.
+fn cmd_build_lib_op(
+    path: &Path,
+    out: Option<&Path>,
+    target: wang_core::wanglib::ArchiveTarget,
+    format: LibArchiveFormat,
+    module_profile: Option<&str>,
+) -> Result<(), String> {
+    match format {
+        LibArchiveFormat::Source => {
+            if target == wang_core::wanglib::ArchiveTarget::Server {
+                // A pre-build hook may have changed the project manifest.
+                let active = Project::discover(path)?;
+                return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
+                    pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
+                }).map(|_| ());
+            }
+            cmd_build_lib_inner(path, out, target, module_profile)
         }
-    })
+        LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile),
+    }
 }
 
 /// Resolve the output file the same way the source-archive packer does:
@@ -1300,8 +1322,21 @@ fn cmd_build_lib_lib2(
     path: &Path,
     out: Option<&Path>,
     target: wang_core::wanglib::ArchiveTarget,
+    record_provenance: bool,
+    module_profile: Option<&str>,
 ) -> Result<(), String> {
-    let build = compile_with(path, None).map_err(|_| "build failed".to_string())?;
+    // A pre-build hook may have changed the project manifest: rediscover the
+    // active project and re-validate its profile before the checked build,
+    // mirroring the typed cold pack server route.
+    let active = Project::discover(path)?;
+    validate_profile(&active, module_profile)?;
+    let build = match build_project(&active, module_profile) {
+        Ok(build) => build,
+        Err(diagnostics) => {
+            print_diagnostics(&diagnostics);
+            return Err("build failed".into());
+        }
+    };
     let (_image, bytes, report) = wang_core::hybrid::build_lib2(&build, target)
         .map_err(|e| format!("wanglib/2 build failed: {e}"))?;
     let out_path = lib_output_path(out, &build);
@@ -1309,8 +1344,13 @@ fn cmd_build_lib_lib2(
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
     }
-    std::fs::write(&out_path, &bytes)
-        .map_err(|e| format!("cannot write {}: {}", out_path.display(), e))?;
+    publish_lib2_archive(&out_path, &bytes)?;
+
+    let image_digest = sha256_hex(&bytes);
+    let manifest = pack_lib2_manifest(&build, target, &report, &image_digest, bytes.len(), record_provenance)?;
+    let sidecar = out_path.with_extension("pack.json");
+    write_sidecar_atomic(&sidecar, &manifest)?;
+
     println!(
         "wanglib/2: wrote {} ({} module(s), {} KB)",
         out_path.display(),
@@ -1324,6 +1364,142 @@ fn cmd_build_lib_lib2(
         report.skipped_functions,
     );
     Ok(())
+}
+
+/// Stage the hybrid image in the same directory, sync, then rename over the
+/// archive — the same commit discipline the cold pack archive writer uses.
+fn publish_lib2_archive(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = out.parent().unwrap_or(Path::new("."));
+    let mut staging: Option<(PathBuf, std::fs::File)> = None;
+    for _ in 0..64 {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| format!("clock error: {e}"))?
+            .as_nanos();
+        let candidate = parent.join(format!(
+            ".wanglib2-{}-{}.tmp",
+            std::process::id(),
+            nanos
+        ));
+        match std::fs::File::create_new(&candidate) {
+            Ok(file) => {
+                staging = Some((candidate, file));
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot stage {}: {error}", out.display())),
+        }
+    }
+    let (staging_path, mut file) = staging
+        .ok_or_else(|| "no free archive staging path".to_string())?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written
+        .map_err(|e| format!("cannot write {}: {e}", staging_path.display()))
+        .and_then(|()| {
+            std::fs::rename(&staging_path, out)
+                .map_err(|e| format!("cannot replace {}: {e}", out.display()))
+        });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staging_path);
+    }
+    result
+}
+
+/// Write the pack.json sidecar through a same-directory temporary file and
+/// rename, so a partial write never leaves a half-written report beside the
+/// archive.
+fn write_sidecar_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("clock error: {e}"))?
+        .as_nanos();
+    let tmp = parent.join(format!(
+        ".wanglib2-{}-{}.pack.json.tmp",
+        std::process::id(),
+        nanos
+    ));
+    let mut file = std::fs::File::create_new(&tmp)
+        .map_err(|e| format!("cannot prepare {}: {e}", path.display()))?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written
+        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))
+        .and_then(|()| {
+            std::fs::rename(&tmp, path)
+                .map_err(|e| format!("cannot replace {}: {e}", path.display()))
+        });
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Build the format-2 pack.json sidecar. The format-1 report fields are kept
+/// verbatim so existing readers keep working; hybrid-only metadata is added
+/// alongside: archive format, image digest/byte size, lowering statistics, and
+/// an optional provenance claims block.
+fn pack_lib2_manifest(
+    build: &Build,
+    target: wang_core::wanglib::ArchiveTarget,
+    report: &wang_core::hybrid::BuildReport,
+    image_digest: &str,
+    image_bytes: usize,
+    record_provenance: bool,
+) -> Result<Vec<u8>, String> {
+    let mut doc = serde_json::json!({
+        "format": "wang-pack/1",
+        "package": build.name,
+        "package_version": build.package_version,
+        "compiler_version": env!("CARGO_PKG_VERSION"),
+        "mode": "lib",
+        "target": format!("wanglib-{}", target.tag()),
+        "archive_format": 2,
+        "archive": "wanglib/2",
+        "source_files": build.program.modules.len(),
+        "entry_module": build.program.entry,
+        "image": {
+            "sha256": image_digest,
+            "bytes": image_bytes,
+        },
+        "stats": {
+            "lowered": report.lowered.len(),
+            "aot_only": report.aot_only.len(),
+            "skipped": report.skipped_functions,
+        },
+    });
+    if record_provenance {
+        let claims: Vec<serde_json::Value> = build
+            .program
+            .modules
+            .iter()
+            .map(|module| {
+                serde_json::json!({
+                    "module": module.path,
+                    "source_sha256": sha256_hex(module.source.text.as_bytes()),
+                    "owner": { "kind": "local-source" },
+                })
+            })
+            .collect();
+        doc["provenance"] = serde_json::json!({
+            "format": "wang-archive-provenance/2-sidecar",
+            "target": target.tag(),
+            "image_sha256": image_digest,
+            "sources": claims,
+        });
+    }
+    serde_json::to_vec_pretty(&doc).map_err(|e| e.to_string())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
 }
 
 fn cmd_build_lib_inner(
@@ -2221,9 +2397,10 @@ fn cmd_build(
     all: bool,
     module_profile: Option<&str>,
     _error_format: &str,
+    format: &str,
 ) -> Result<(), String> {
     let Some(workspace) = requested_workspace(path, all)? else {
-        return cmd_build_one(path, target, out, mode, plugins, module_profile);
+        return cmd_build_one(path, target, out, mode, plugins, module_profile, format);
     };
     let outputs = workspace_output::plan(&workspace, out, target, mode)?;
     for member in &workspace.members {
@@ -2235,7 +2412,7 @@ fn cmd_build(
     }
     run_workspace_members_parallel(&workspace, |member, _| {
         let member_out = outputs.get(&member.root).map(PathBuf::as_path);
-        cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile)
+        cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile, format)
     })
 }
 
@@ -2246,11 +2423,12 @@ fn cmd_build_one(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
+    format: &str,
 ) -> Result<(), String> {
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
     with_lifecycle(&project, module_profile, || {
-        cmd_build_inner(path, target, out, mode, plugins, module_profile)
+        cmd_build_inner(path, target, out, mode, plugins, module_profile, format)
     })
 }
 
@@ -2261,15 +2439,27 @@ fn cmd_build_inner(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
+    format: &str,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
+    let archive_format = parse_lib_archive_format(format)?;
+    if mode != "lib" && archive_format != LibArchiveFormat::Source {
+        return Err(
+            "--format 2 requires --mode lib; bin/server/app builds only support the default source archive"
+                .into(),
+        );
+    }
     if mode == "lib" {
         if !matches!(target, "native") {
             return Err("lib packaging writes a .wanglib; use --target native".to_string());
         }
-        return cmd_build_lib_inner(
-            path, out, wang_core::wanglib::ArchiveTarget::Server, module_profile,
-        );
+        // `build --mode lib` keeps the profile-aware pack route; the direct
+        // `build-lib` command owns the typed cold pack server arm in the op.
+        let target = wang_core::wanglib::ArchiveTarget::Server;
+        return match archive_format {
+            LibArchiveFormat::Source => cmd_build_lib_inner(path, out, target, module_profile),
+            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile),
+        };
     }
     validate_binary_mode(&mode)?;
     match target {

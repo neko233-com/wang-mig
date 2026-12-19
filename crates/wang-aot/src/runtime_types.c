@@ -3646,23 +3646,29 @@ int64_t wang_sha1_hex(int64_t h) {
 
 int64_t wang_sha256_hex_bytes(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
-    unsigned char bytes[256];
+    int64_t cap = (s != 0) ? (int64_t)s->len / 2 + 1 : 1;
+    unsigned char *bytes = (unsigned char *)t_alloc((t_u64)cap);
+    if (bytes == 0) return (int64_t)(intptr_t)t_hex_str((const unsigned char *)"", 0);
     int64_t n = 0;
-    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, 256);
+    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, cap);
     if (n < 0) n = 0;
     unsigned char d[32];
     t_sha256(bytes, n, d);
+    t_free(bytes);
     return (int64_t)(intptr_t)t_hex_str(d, 32);
 }
 
 int64_t wang_sha1_hex_bytes(int64_t h) {
     TWangStr *s = (TWangStr *)(intptr_t)h;
-    unsigned char bytes[256];
+    int64_t cap = (s != 0) ? (int64_t)s->len / 2 + 1 : 1;
+    unsigned char *bytes = (unsigned char *)t_alloc((t_u64)cap);
+    if (bytes == 0) return (int64_t)(intptr_t)t_hex_str((const unsigned char *)"", 0);
     int64_t n = 0;
-    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, 256);
+    if (s != 0) n = t_hex_decode(s->data, (int64_t)s->len, bytes, cap);
     if (n < 0) n = 0;
     unsigned char d[20];
     t_sha1(bytes, n, d);
+    t_free(bytes);
     return (int64_t)(intptr_t)t_hex_str(d, 20);
 }
 

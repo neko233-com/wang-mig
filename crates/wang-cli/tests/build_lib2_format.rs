@@ -39,11 +39,30 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for file in ["main.wang", "lib1.wanglib", "lib2.wanglib", "android.wanglib"] {
+        for file in [
+            "main.wang",
+            "lib1.wanglib",
+            "lib1.pack.json",
+            "lib2.wanglib",
+            "lib2.pack.json",
+            "android.wanglib",
+            "android.pack.json",
+            "server.wanglib",
+            "server.pack.json",
+            "prov.wanglib",
+            "prov.pack.json",
+            "b.wanglib",
+            "b.pack.json",
+        ] {
             let _ = fs::remove_file(self.0.join(file));
         }
         let _ = fs::remove_dir(&self.0);
     }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[test]
@@ -104,4 +123,124 @@ fn rejects_unknown_format() {
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("use 1 or 2"), "{stderr}");
+}
+
+#[test]
+fn format_two_server_target_writes_hybrid_image() {
+    let scratch = Scratch::new("lib2-server");
+    let out = scratch.run(&[
+        "build-lib", "main.wang", "--target", "server", "--format", "2", "-o", "server.wanglib",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let bytes = fs::read(scratch.0.join("server.wanglib")).unwrap();
+    assert_eq!(&bytes[..8], b"WANGLIB\x02", "wanglib/2 magic");
+    let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
+    assert_eq!(image.target, ArchiveTarget::Server);
+}
+
+#[test]
+fn format_two_writes_compatible_pack_json_sidecar() {
+    let scratch = Scratch::new("lib2-sidecar");
+    let out = scratch.run(&["build-lib", "main.wang", "--format", "2", "-o", "lib2.wanglib"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let bytes = fs::read(scratch.0.join("lib2.wanglib")).unwrap();
+    let sidecar = fs::read(scratch.0.join("lib2.pack.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
+
+    // Format-1 readers keep their known fields; hybrid-only metadata is added alongside.
+    assert_eq!(doc["format"], "wang-pack/1");
+    assert!(doc["package"].is_string());
+    assert_eq!(doc["mode"], "lib");
+    assert_eq!(doc["target"], "wanglib-server");
+    assert!(doc["source_files"].is_number());
+    assert!(doc["entry_module"].is_number());
+
+    assert_eq!(doc["archive_format"], 2);
+    assert_eq!(doc["archive"], "wanglib/2");
+    assert_eq!(doc["image"]["sha256"], sha256_hex(&bytes));
+    assert_eq!(doc["image"]["bytes"], bytes.len());
+    let stats = &doc["stats"];
+    assert!(stats["lowered"].is_number());
+    assert!(stats["aot_only"].is_number());
+    assert!(stats["skipped"].is_number());
+}
+
+#[test]
+fn format_one_sidecar_stays_wang_pack_one() {
+    let scratch = Scratch::new("lib1-sidecar");
+    let out = scratch.run(&["build-lib", "main.wang", "--format", "1", "-o", "lib1.wanglib"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let sidecar = fs::read(scratch.0.join("lib1.pack.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
+    assert_eq!(doc["format"], "wang-pack/1");
+    assert!(doc["archive_format"].is_null(), "format 1 must not carry archive_format 2");
+}
+
+#[test]
+fn build_command_lib_format_two_writes_hybrid_image() {
+    let scratch = Scratch::new("build-lib2");
+    let out = scratch.run(&[
+        "build", "main.wang", "--target", "native", "--mode", "lib", "--format", "2", "-o", "b.wanglib",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let bytes = fs::read(scratch.0.join("b.wanglib")).unwrap();
+    assert_eq!(&bytes[..8], b"WANGLIB\x02", "wanglib/2 magic");
+    let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
+    assert_eq!(image.target, ArchiveTarget::Server);
+
+    let sidecar = fs::read(scratch.0.join("b.pack.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
+    assert_eq!(doc["archive_format"], 2);
+    assert_eq!(doc["image"]["sha256"], sha256_hex(&bytes));
+}
+
+#[test]
+fn build_command_rejects_unknown_format_in_lib_mode() {
+    let scratch = Scratch::new("build-bad-format");
+    let out = scratch.run(&[
+        "build", "main.wang", "--target", "native", "--mode", "lib", "--format", "3",
+    ]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("use 1 or 2"), "{stderr}");
+}
+
+#[test]
+fn build_command_rejects_format_two_on_binary_modes() {
+    let scratch = Scratch::new("build-format2-bin");
+    for mode in ["server", "app"] {
+        let out = scratch.run(&[
+            "build", "main.wang", "--target", "native", "--mode", mode, "--format", "2",
+        ]);
+        assert!(!out.status.success(), "mode {mode} must reject --format 2");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("--format 2 requires --mode lib"), "{stderr}");
+    }
+}
+
+#[test]
+fn format_two_provenance_is_recorded_in_sidecar() {
+    let scratch = Scratch::new("lib2-provenance");
+    let out = scratch.run(&[
+        "build-lib", "main.wang", "--format", "2", "--provenance", "-o", "prov.wanglib",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let bytes = fs::read(scratch.0.join("prov.wanglib")).unwrap();
+    let sidecar = fs::read(scratch.0.join("prov.pack.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
+
+    let provenance = &doc["provenance"];
+    assert!(provenance.is_object(), "provenance block recorded for format 2");
+    assert_eq!(provenance["target"], "server");
+    assert_eq!(provenance["image_sha256"], sha256_hex(&bytes));
+    let sources = provenance["sources"].as_array().expect("source claims listed");
+    assert!(!sources.is_empty());
+    let claim = &sources[0];
+    assert!(claim["module"].is_string());
+    assert!(claim["source_sha256"].is_string());
 }

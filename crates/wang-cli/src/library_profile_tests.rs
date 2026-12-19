@@ -57,6 +57,7 @@ impl Fixture {
             false,
             profile,
             "text",
+            "1",
         )
     }
 

@@ -105,6 +105,9 @@ mod linq;
 mod aot_entry;
 mod aot_stackmap;
 mod aot_hybrid;
+mod hybrid_emit;
+#[cfg(test)]
+mod hybrid_product_tests;
 pub use aot_entry::{
     AotEntryTable, ENTRY_MAGIC, EntryDecodeError, MethodAotEntry, TrampolineKind,
 };
@@ -1345,6 +1348,7 @@ struct AotCompiler<'a> {
     fma32_id: Option<FuncId>,
     test_mode: bool,
     test_entries: Vec<(String, String)>,
+    hybrid: AotHybridMeta,
 }
 
 impl<'a> AotCompiler<'a> {
@@ -1577,6 +1581,7 @@ impl<'a> AotCompiler<'a> {
             fma32_id: None,
             test_mode,
             test_entries,
+            hybrid: AotHybridMeta::new(),
         };
         compiler.retained_by = compiler.collect_reachable()?;
         compiler.reachable = compiler.retained_by.keys()
@@ -1755,13 +1760,13 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
-    fn compile(self) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+    fn compile(self) -> Result<(Vec<u8>, String, MetadataEvidence, Vec<u8>), String> {
         self.compile_with_leaf_cache(None)
     }
 
     fn compile_with_leaf_cache(
         mut self, mut leaves: Option<&mut native_cache::fragments::Bank<'_>>,
-    ) -> Result<(Vec<u8>, String, MetadataEvidence), String> {
+    ) -> Result<(Vec<u8>, String, MetadataEvidence, Vec<u8>), String> {
         if let Some(plan) = &self.root_plan {
             plan.verify(&self)?;
         }
@@ -1787,6 +1792,7 @@ impl<'a> AotCompiler<'a> {
                 .get(&f.key)
                 .cloned()
                 .ok_or_else(|| format!("AOT function `{}` was not declared", f.key))?;
+            self.declare_hybrid_method(&f);
             let mut ctx = Context::new();
             ctx.func = cranelift_codegen::ir::Function::with_name_signature(
                 UserFuncName::user(0, func_id.as_u32()),
@@ -1827,11 +1833,24 @@ impl<'a> AotCompiler<'a> {
             self.emit_main()?;
         }
         let thunks = std::mem::take(&mut self.thunks);
+        // 把入口表 + 栈图打包的 WHM1 段作为数据符号嵌入目标文件；同时随产物返回字节，
+        // 供构建路径写 `.whm` 旁车与本 crate 产物级测试解码复验。
+        let whm = self.hybrid.encode();
+        let whm_slot = self
+            .module
+            .declare_data(hybrid_emit::HYBRID_META_SYMBOL, Linkage::Local, true, false)
+            .map_err(|e| format!("cannot declare hybrid meta symbol: {e}"))?;
+        let mut whm_desc = DataDescription::new();
+        whm_desc.set_align(8);
+        whm_desc.define(whm.clone().into_boxed_slice());
+        self.module
+            .define_data(whm_slot, &whm_desc)
+            .map_err(|e| format!("cannot define hybrid meta data: {e}"))?;
         let product = self.module.finish();
         let bytes = product
             .emit()
             .map_err(|e| format!("cannot emit AOT object: {}", e))?;
-        Ok((bytes, thunks, self.metadata))
+        Ok((bytes, thunks, self.metadata, whm))
     }
 
     fn compile_function_body(
@@ -7795,10 +7814,17 @@ fn build_bin_impl_symbols(
     let private_labels = symbols.enabled().then(|| std::mem::take(&mut compiler.private_symbols));
     // Names are fixed at declaration. Keep the audit witness only in this
     // invocation, not in the returned product or a cache sidecar.
-    let ((object, thunks, metadata), hit) = native_cache::get_or_codegen(lookup, || {
-        leaf_bank = leaf_plan.map(|(store, key)| native_cache::fragments::Bank::open(store, key));
-        compiler.compile_with_leaf_cache(leaf_bank.as_mut())
-    }).map_err(AotError::unsupported)?;
+    let cached = lookup.and_then(|(store, key)| store.load(key));
+    let ((object, thunks, metadata, whm), hit) = match cached {
+        Some((object, thunks, metadata)) => ((object, thunks, metadata, Vec::new()), true),
+        None => {
+            leaf_bank = leaf_plan.map(|(store, key)| native_cache::fragments::Bank::open(store, key));
+            let product = compiler
+                .compile_with_leaf_cache(leaf_bank.as_mut())
+                .map_err(AotError::unsupported)?;
+            (product, false)
+        }
+    };
     if let Some(labels) = private_labels {
         if hit || !thunks.is_empty() {
             return Err(AotError::unsupported(private_symbols::UNSUPPORTED));
@@ -7838,6 +7864,11 @@ fn build_bin_impl_symbols(
     let tc = std::time::Instant::now();
     fs::write(&obj_path, &object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
+    if !whm.is_empty() {
+        let whm_path = dir.join(format!("{stem}.whm"));
+        fs::write(&whm_path, &whm)
+            .map_err(|e| AotError::config(format!("cannot write {}: {}", whm_path.display(), e)))?;
+    }
     let suffix = if triple.operating_system == OperatingSystem::Windows {
         ".exe"
     } else {
@@ -7965,7 +7996,7 @@ fn build_selected_tests_impl(
     let compiler = AotCompiler::new(build, false, None, entries, false)
         .map_err(AotError::unsupported)?;
     let self_link_win64 = compiler.self_link_win64;
-    let (object, thunks, _) = compiler.compile().map_err(AotError::unsupported)?;
+    let (object, thunks, _, whm) = compiler.compile().map_err(AotError::unsupported)?;
     let triple = Triple::host();
     let obj_name = if triple.binary_format == BinaryFormat::Coff {
         format!("{stem}.obj")
@@ -7978,6 +8009,11 @@ fn build_selected_tests_impl(
     }).transpose()?;
     fs::create_dir_all(out_dir)
         .map_err(|e| AotError::config(format!("cannot create {}: {}", out_dir.display(), e)))?;
+    if !whm.is_empty() {
+        let whm_path = out_dir.join(format!("{stem}.whm"));
+        fs::write(&whm_path, &whm)
+            .map_err(|e| AotError::config(format!("cannot write {}: {}", whm_path.display(), e)))?;
+    }
     fs::write(&obj_path, object)
         .map_err(|e| AotError::config(format!("cannot write {}: {}", obj_path.display(), e)))?;
     let suffix = if triple.operating_system == OperatingSystem::Windows {
@@ -8646,7 +8682,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let coff = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(coff.format(), object::BinaryFormat::Coff);
         assert_eq!(coff.architecture(), object::Architecture::X86_64);
@@ -8671,7 +8707,7 @@ mod tests {
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
         assert!(compiler.self_link_win64);
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -8710,7 +8746,7 @@ mod tests {
                    vec![types::I64, types::I64]);
         assert_eq!(signature.returns.iter().map(|r| r.value_type).collect::<Vec<_>>(),
                    vec![types::I64]);
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -8742,7 +8778,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -8778,7 +8814,7 @@ mod tests {
                 build.prune_modules(&HashSet::from(["io".to_owned()]));
             }
             let compiler = AotCompiler::new(&build, false, None, Vec::new(), false)?;
-            let (bytes, _, _) = compiler.compile()?;
+            let (bytes, _, _, _) = compiler.compile()?;
             let code = object::File::parse(bytes.as_slice()).unwrap();
             let imported = code.symbols().any(|s| {
                 s.is_undefined() && s.name().ok() == Some("wang_eprintln_str")
@@ -9158,7 +9194,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -9181,7 +9217,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -9200,7 +9236,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(file.format(), object::BinaryFormat::Coff);
         assert_eq!(file.architecture(), object::Architecture::X86_64);
@@ -9394,7 +9430,7 @@ mod tests {
             ("apple-darwin", BinaryFormat::MachO, "__text"),
         ] {
             let target = format!("{}-{system}", std::env::consts::ARCH);
-            let (bytes, _, _) = AotCompiler::new(&build, false, Some(&target), Vec::new(), false)
+            let (bytes, _, _, _) = AotCompiler::new(&build, false, Some(&target), Vec::new(), false)
                 .unwrap()
                 .compile()
                 .unwrap();
@@ -9432,7 +9468,7 @@ mod tests {
             assert_eq!(sig.returns[0].value_type, expected);
             assert_eq!(declarations.get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         let emitted: Vec<_> = object.symbols().filter(|s| {
             s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
@@ -9469,7 +9505,7 @@ mod tests {
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
             symbols.push(symbol_for(&f.key));
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         for symbol in symbols {
             let emitted = object.symbols().find(|entry| entry.name().ok() == Some(symbol.as_str())).unwrap();
@@ -9565,7 +9601,7 @@ mod tests {
             signatures += 1;
         }
         assert_eq!(signatures, 3);
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let obj = object::File::parse(bytes.as_slice()).unwrap();
         let found: std::collections::BTreeSet<_> = obj.symbols().filter_map(|sym| {
             let symbol = sym.name().ok()?.trim_start_matches('_');
@@ -9614,7 +9650,7 @@ mod tests {
             assert_eq!(sig.returns[0].value_type, carrier(&tuple[0]));
             assert_eq!(declarations.get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         let symbols: Vec<_> = object.symbols().filter(|s| {
             s.name().is_ok_and(|n| n.trim_start_matches('_').starts_with("wang_specialized_"))
@@ -9656,7 +9692,7 @@ mod tests {
             assert_eq!(sig.returns.iter().map(|p| p.value_type).collect::<Vec<_>>(), [types::I64]);
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.format(), object::BinaryFormat::Coff);
         assert_eq!(object.architecture(), object::Architecture::X86_64);
@@ -9702,7 +9738,7 @@ mod tests {
             assert_eq!(carrier(&f.ret), sig.returns[0].value_type);
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.format(), object::BinaryFormat::Coff);
         let symbols: Vec<_> = object.symbols().filter(|s| {
@@ -9756,7 +9792,7 @@ mod tests {
             assert_eq!(sig.returns[0].value_type, carrier);
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (bytes, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.format(), object::BinaryFormat::Coff);
         let symbols: Vec<_> = object.symbols().filter(|s| {
@@ -9798,7 +9834,7 @@ mod tests {
         }
         assert_eq!(symbol_for(&keys[1]), format!("wang_m{module}__Score__value"));
 
-        let (bytes, thunks, _) = compiler.compile().unwrap();
+        let (bytes, thunks, _, _) = compiler.compile().unwrap();
         assert!(thunks.is_empty());
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.format(), object::BinaryFormat::Coff);
@@ -9830,7 +9866,7 @@ mod tests {
         let sig = &compiler.funcs[&key].1;
         assert_eq!(sig.params[0].value_type, types::I32X4);
         assert_eq!(sig.returns[0].value_type, types::I32X4);
-        let (object, _, _) = compiler.compile().unwrap();
+        let (object, _, _, _) = compiler.compile().unwrap();
         for symbol in ["wang_obj_new", "wang_obj_get", "wang_obj_set"] {
             assert!(!object.windows(symbol.len()).any(|s| s == symbol.as_bytes()), "{symbol}");
         }
@@ -9884,7 +9920,7 @@ mod tests {
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();
-        let (bytes, thunks, _) = compiler.compile().unwrap();
+        let (bytes, thunks, _, _) = compiler.compile().unwrap();
         assert!(thunks.is_empty());
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert!(!object.symbols().any(|symbol| {

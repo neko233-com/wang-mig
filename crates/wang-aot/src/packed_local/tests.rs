@@ -152,7 +152,7 @@ fn paired_pod_places_lower_to_distinct_bounded_win64_stack_slots() {
     }
 
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (bytes, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _, _) = compiler.compile().unwrap();
     let object = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(object.architecture(), Architecture::X86_64);
     for (name, _, _) in cases {

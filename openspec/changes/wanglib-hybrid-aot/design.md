@@ -1,7 +1,8 @@
-# WangLib Hybrid AOT 设计（P0 已落地）
+# WangLib Hybrid AOT 设计（最终版热更方案）
 
+> **定位**：AOT 原生 + 内嵌 WangVM 解释执行 `wanglib/2` 就是最终版热更，Hybrid AOT/WangLib 是唯一正式热更路径，原生优先、按最高性能设计；不使用「第二代/二代热更」表述。
 > 状态口径：`[已落地]` 有源码与通过的测试；`[设计]` 是目标契约，尚未接入现有 CLI / AOT 管线。
-> P0 代码：`crates/wang-core/src/hybrid/`（`abi.rs` / `image.rs` / `stackmap.rs` / `bytecode.rs` / `container.rs` / `wire.rs`），单测 23 项。
+> 已落地代码：`crates/wang-core/src/hybrid/`（`abi.rs` / `image.rs` / `stackmap.rs` / `bytecode.rs` / `container.rs` / `wire.rs` / `lower.rs` / `build.rs` / `vm.rs`）、`crates/wang-cli`（`wang build-lib --format 2`）、`crates/wang-aot`（`aot_entry.rs` / `aot_stackmap.rs` / `aot_hybrid.rs` 及发射流程接入）。
 
 ## 1. 目标与非目标
 

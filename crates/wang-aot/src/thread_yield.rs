@@ -125,7 +125,7 @@ mod tests {
         for (source, expected) in [(root, 1), (unused, 0)] {
             let build = crate::tests::in_memory_build(source);
             let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-            let (bytes, _, _) = compiler.compile().unwrap();
+            let (bytes, _, _, _) = compiler.compile().unwrap();
             let file = object::File::parse(bytes.as_slice()).unwrap();
             let undefined = file.symbols().filter(|s| {
                 s.is_undefined() && s.name().ok() == Some("SwitchToThread")
