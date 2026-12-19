@@ -873,3 +873,22 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `libraries/libraries.json` 登记 6 个新库（共 33 个外部库）；六新库独立仓库均打 `v0.1.0` tag；离线目录定向回归 VM/native/AOT 均 6/6。
 - 下一步优先级：P0 官方库全量 33 库三模式回归 + BlackEngine Workspace 接入 AssetIndex/ImportQueue 压测；P1 AES-GCM / ChaCha20-Poly1305 / Ed25519 与 wang-mongo TLS/SCRAM/update/aggregate；P2 更多游戏资源库（glTF/ASEprite/LZ4）与 Windows 最新 Wang 全链路回归。
 - 全量回归：官方库目录 33 库 VM 33/33、native 33/33、AOT 33/33（jobs=8）全部通过。
+
+### 2026-12-19 · 语言自身全量验收回归（Rust workspace / VM / native / Cranelift / 官方库）
+
+- Rust workspace 验收：修正 11 个失败/陈旧 target 与平台假设；`cargo test --workspace --all-targets --locked --offline -j 8` 全绿；`wang format . --check` 1023 文件 0 格式问题；`docs/foundation.md` 补齐全部 capability contract scope；`Cargo.toml` 的 `cranelift-codegen` 仅启用 `x86` + `arm64` 后端（跨平台 AOT 测试可用且不引入无关架构）。
+- AOT 名称迁移修复：`checked_ordered_scalar_method` 模板归属校验兼容 `First.Pick` 任意泛型方法名与 `m0::First::Pick` 键；官方 `win64_deadline_production_assets` 临时目录加原子序号避免并行测试撞名。
+- 线程栈：测试 worker 与 `wang-worker-*` 调度线程栈提升到 16 MiB，修复自举编译深度递归在默认 2 MiB 工作线程栈上 SIGABRT（VM strict suite 56688/56688 通过）。
+- AOT SIMD 修复：`t_cp_count` 的 AVX2/SSE2/NEON 向量块可能在 UTF-8 多字节标量中间截断，尾段现跳过 continuation byte 再计数；新增 `StringUnicodeTrim.test.wang` 覆盖 15/31 ASCII + 多字节及 emoji 边界；修复 `DateTime`/`cli.center` 等 native 失败。
+- AOT POSIX 补齐：新增 `wang_posix_atomic`（125-133 五种 memory order 校验与 load/store/fetch/CAS），`posix_fs.inc` 支持原子写自动建父目录、按路径组件排序 walk、`ReadChunk` 使用 UTF-8 lossy 解码；修复 `CheckedAtomicOrders`/`AtomicTextSave`/`FsWalkInventory`/`TextByteIngress` native 全通过。
+- AOT JSON 补齐：解析完整 u64（`9223372036854775808`..`18446744073709551615`）为独立 int 标签，Stringify 保留原文，`AsI64` 饱和到 `INT64_MAX`（对齐 VM），修复 `tools/progress`、`tools/retention` native 失败；新增 `JsonScalarKinds.test.wang` u64 边界回归。
+- 全量验收：macOS arm64 disposable checkout 的 `mac-platform.ps1 -NoDocker` 门禁逐项通过（build / Rust workspace / built-in vectors / format / VM 56688 / conformance serial+parallel / scripts / archive / Cranelift parity / native 56722 passed 328 files / script benchmarks 3 项×9 runs）；脚本基准首次因本机缺 Go 失败，安装 Go 1.27.5 后 `benchmarks/script/run.ps1` 通过。
+- 官方库最新构建全量：`verify-libraries.ps1 -Mode vm|native|aot -Jobs 8` 均 33/33 通过。
+- 下一步优先级与收益：P0 在 Windows 真机重跑 `verify-main.ps1` + 重新生成 `runtime-types-x64-windows.obj`（覆盖 MSVC/PE AOT，收益最高，当前仅 macOS arm64 POSIX 真机全绿）；P1 `scripts/mac-platform.ps1` 纳入 latest source 一键重跑与 CI 化（消除人工分步验收）；P1 将 Kiri 中间件 5 服务（Redis/PG/MySQL/Kafka/Mongo）纳入日常回归（保障官方库真机语义）；P2 补充 AOT runtime C 单测（宽整数/UTF-8 边界/原子顺序）和 Windows x64 交叉 AOT 单测。
+
+### 2026-12-20 · Windows 真机 Stable 全链路门禁收口
+
+- Windows 真机 `scripts/verify-main.ps1 -Stable -CargoJobs 4` 全绿：Rust doctests、Embedded COFF metadata、Windows self-linked player、Checked test discovery、VM strict、Native strict（56691 passed / 321 files）、Builtin fixtures、README、VM/native samples、Explicit Win64 hosted link、Resumable task phases（VM/PE/Hosted）、.NET hot reload、Cross-process C records、Native byte-window backing 全部 OK；日志 `build/verify-main-stable24.log`。
+- Windows 兼容修复：checked scoped-leaf 陈旧测试夹具改回未证明图；`library_profile_tests` 并发缓存槽原子递增；git-next 下 `GIT_CONFIG_GLOBAL` 用空串替换 `NUL`，受限环境块补 `SystemDrive` 并按大小写无关 key 排序，静默空 stderr 只读 Git 查询重试；`local_path_lock` 使用当前不支持版本 4；`sandbox_fs` 与 `Fs.symlink` 清理无符号链接权限时的残留占位目录，Windows 已创建 reparse point 但 API 报错时按实际链接成功返回；`typed_child` 调度探针夹具统一在断言后放行；并发 archive replace 对暂时性 Win32 共享/访问错误重试；`closing` 通道版本断言兼容并行测试推进全局版本；`fixture_process` 对已退出子进程容忍 Job 分配失败并短重试；nested Git drain 上限调为 5s 以容忍并行负载下短生命周期 Git helpers。
+- Windows 真机继续验证：`verify-windows-resumable-tasks.ps1` 在 PowerShell 7.7.1（.NET 11 `StartSuspended`/`Resume`）下完整通过 VM、PE、Hosted 全部 resumable 夹具与竞态；`scheduled_workers` 线程清点改为按基线扣除四门控线程，兼容宿主注入线程。
+- 下一步优先级与收益（用户新增需求，P0）：官方 `blackengine-asset` Manager 对标 YooAsset 3.0.7 全场景（编辑器/运行时、资源清单、依赖图、版本/补丁、校验、热更、加载缓存、卸载策略、事件与错误恢复），并实现智能分包、边玩边下与微信小游戏 AB 分包/首包/分包加载；同时补齐 LZ4、glTF、ASEprite 游戏资源库（LZ4 可先落地高压缩比块编解码与流式帧，收益最高、可直接接入 AB 包）。
