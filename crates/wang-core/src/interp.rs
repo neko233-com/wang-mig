@@ -3999,7 +3999,10 @@ impl<H: Host> Vm<H> {
                     }
                     self.admit_builtin(name, module, span)?;
                 }
-                self.launch_task(module, function, values, None, scoped, true, span)
+                // Checked leaf admission only changes worker dispatch; an
+                // ordinary Launch/LaunchScoped must not start catching Panic
+                // just because the same worker also has a fallible site.
+                self.launch_task(module, function, values, None, scoped, false, span)
             }
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             CallTarget::Builtin("Task.Launch") => {
