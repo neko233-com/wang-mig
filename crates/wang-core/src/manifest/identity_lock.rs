@@ -65,16 +65,24 @@ pub(super) fn offline_git_command(root: &Path, args: &[&str]) -> Command {
 }
 
 pub(super) fn git_read(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = offline_git_command(root, args).output()
-        .map_err(|_| "cannot run Git for checked identity".to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "cannot read Git {} in the installed identity cache: {}",
-            args[0],
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+    // git-next on Windows can exit 1 with empty stderr under transient
+    // process startup pressure; read-only queries are safe to retry.
+    for attempt in 0..8 {
+        let output = offline_git_command(root, args).output()
+            .map_err(|_| "cannot run Git for checked identity".to_string())?;
+        if output.status.success() {
+            return Ok(output.stdout);
+        }
+        if !output.stderr.is_empty() || attempt == 7 {
+            return Err(format!(
+                "cannot read Git {} in the installed identity cache: {} (exit {:?})",
+                args[0],
+                String::from_utf8_lossy(&output.stderr).trim(),
+                output.status.code()
+            ));
+        }
     }
-    Ok(output.stdout)
+    unreachable!()
 }
 
 pub(crate) fn resolve(

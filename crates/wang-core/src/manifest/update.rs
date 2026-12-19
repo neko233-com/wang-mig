@@ -178,10 +178,15 @@ fn typed_slot_name(repo: &Path) -> Result<&str, String> {
 }
 
 pub(super) fn named_read(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = offline_named_command(repo).args(args).output()
-        .map_err(|_| "cannot run Git for the typed dependency cache")?;
-    if !output.status.success() { return Err("cannot read the typed Git cache".into()); }
-    Ok(output.stdout)
+    for attempt in 0..8 {
+        let output = offline_named_command(repo).args(args).output()
+            .map_err(|_| "cannot run Git for the typed dependency cache")?;
+        if output.status.success() { return Ok(output.stdout); }
+        if !output.stderr.is_empty() || attempt == 7 {
+            return Err("cannot read the typed Git cache".into());
+        }
+    }
+    unreachable!()
 }
 
 fn check_named_origin(repo: &Path, name: &str, origin: &str) -> Result<(), String> {

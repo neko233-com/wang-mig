@@ -72,8 +72,10 @@ impl Case {
         ] {
             vars.insert(key, value.into());
         }
+        let mut entries: Vec<_> = vars.into_iter().collect();
+        entries.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
         let mut environment = Vec::new();
-        for (key, value) in vars {
+        for (key, value) in entries {
             environment.extend(key.encode_utf16());
             environment.push('=' as u16);
             environment.extend(value.encode_wide());
