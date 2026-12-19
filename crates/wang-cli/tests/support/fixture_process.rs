@@ -60,16 +60,28 @@ pub fn run(command: &mut Command) -> Output {
         .spawn()
         .unwrap();
     let mut owned = FixtureProcess { job, child };
-    // SAFETY: the process handle comes directly from this spawn, never a PID
-    // lookup. If a tiny fixture already exited it needs no assignment.
-    let assigned =
-        unsafe { AssignProcessToJobObject(owned.job.as_raw_handle(), owned.child.as_raw_handle()) };
-    if assigned == 0 {
+    let assign_until = Instant::now() + Duration::from_secs(2);
+    loop {
+        // SAFETY: the process handle comes directly from this spawn, never a
+        // PID lookup.
+        let assigned = unsafe {
+            AssignProcessToJobObject(owned.job.as_raw_handle(), owned.child.as_raw_handle())
+        };
+        if assigned != 0 {
+            break;
+        }
         let err = std::io::Error::last_os_error();
+        // A tiny fixture can already be terminating, where assignment is
+        // refused even though the child needs no job membership. Polling also
+        // covers the short window before its exit status becomes observable.
+        if owned.child.try_wait().unwrap().is_some() {
+            break;
+        }
         assert!(
-            owned.child.try_wait().unwrap().is_some(),
+            Instant::now() < assign_until,
             "assign fixture job: {err}"
         );
+        std::thread::sleep(Duration::from_millis(1));
     }
     let deadline = Instant::now() + Duration::from_secs(45);
     let status = loop {
