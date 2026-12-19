@@ -17,6 +17,7 @@ pub mod container;
 pub mod image;
 pub mod lower;
 pub mod stackmap;
+pub mod vm;
 mod wire;
 
 pub use abi::{

@@ -135,7 +135,7 @@ fn each_build_snapshots_its_policy_even_with_unchanged_source() {
     assert_eq!(package.policy.allow, ["Io"]);
     assert_eq!(package.policy.deny, ["Fs", "Math"]);
 
-    cmd_build_lib(&fixture.0, Some(&archive), "server", false).unwrap();
+    cmd_build_lib(&fixture.0, Some(&archive), "server", false, "1").unwrap();
     assert_eq!(fs::read(&archive).unwrap(), default);
 }
 
@@ -184,7 +184,7 @@ fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
     let expected = ["main.wang", "decimal.wang", "bigint.wang"];
     fixture.build(None).unwrap();
     let first = checked_outputs(&fixture, &expected);
-    cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false).unwrap();
+    cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false, "1").unwrap();
     assert_eq!(checked_outputs(&fixture, &expected), first);
 }
 
@@ -192,7 +192,7 @@ fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
 // library, uses provenance, or starts the archive watcher.
 fn publish_pair(fixture: &Fixture, direct: bool) -> Result<(), String> {
     if direct {
-        cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false)
+        cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false, "1")
     } else {
         fixture.build(None)
     }

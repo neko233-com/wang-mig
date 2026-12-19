@@ -316,6 +316,10 @@ enum Command {
         /// Include independently verifiable source claims (server only; no build hooks).
         #[arg(long)]
         provenance: bool,
+        /// Archive format: 1 = source archive (default, existing behavior),
+        /// 2 = wanglib/2 hybrid bytecode image.
+        #[arg(long, default_value = "1")]
+        format: String,
     },
     /// Compare ordinary .wanglib bytes against a fresh local-only check; no hooks or execution.
     VerifyLib(verify_lib::Options),
@@ -702,8 +706,8 @@ fn main() {
         }
         Command::VerifyLib(options) => exit(verify_lib::run(options)),
         Command::ArchiveInterface(options) => exit(archive_interface::run(options)),
-        Command::BuildLib { path, out, target, provenance } => {
-            cmd_build_lib(&path, out.as_deref(), &target, provenance)
+        Command::BuildLib { path, out, target, provenance, format } => {
+            cmd_build_lib(&path, out.as_deref(), &target, provenance, &format)
         }
         Command::Build {
             path,
@@ -1231,22 +1235,95 @@ fn finish_vm_result(
     }
 }
 
-fn cmd_build_lib(path: &Path, out: Option<&Path>, target: &str, provenance: bool) -> Result<(), String> {
+/// `.wanglib` 归档格式选择。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibArchiveFormat {
+    /// 现有源码归档（`WANGLIB\x01`，装载时重新检查编译）。
+    Source,
+    /// wanglib/2 混合镜像（WBC 字节码 + 标量签名镜像）。
+    Hybrid,
+}
+
+fn parse_lib_archive_format(value: &str) -> Result<LibArchiveFormat, String> {
+    match value {
+        "1" => Ok(LibArchiveFormat::Source),
+        "2" => Ok(LibArchiveFormat::Hybrid),
+        other => Err(format!("unknown archive format `{other}`; use 1 or 2")),
+    }
+}
+
+fn cmd_build_lib(
+    path: &Path,
+    out: Option<&Path>,
+    target: &str,
+    provenance: bool,
+    format: &str,
+) -> Result<(), String> {
+    let format = parse_lib_archive_format(format)?;
     let target = wang_core::wanglib::ArchiveTarget::parse_library_option(target)?;
     let project = Project::discover(path)?;
     if provenance {
+        if format != LibArchiveFormat::Source {
+            return Err("--provenance is only supported with --format 1".into());
+        }
         return wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ());
     }
     with_lifecycle(&project, None, || {
-        if target == wang_core::wanglib::ArchiveTarget::Server {
-            // A pre-build hook may have changed the project manifest.
-            let active = Project::discover(path)?;
-            return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
-                pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
-            }).map(|_| ());
+        match format {
+            LibArchiveFormat::Source => {
+                if target == wang_core::wanglib::ArchiveTarget::Server {
+                    // A pre-build hook may have changed the project manifest.
+                    let active = Project::discover(path)?;
+                    return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
+                        pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
+                    }).map(|_| ());
+                }
+                cmd_build_lib_inner(path, out, target, None)
+            }
+            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target),
         }
-        cmd_build_lib_inner(path, out, target, None)
     })
+}
+
+/// Resolve the output file the same way the source-archive packer does:
+/// an explicit `.wanglib` path wins; otherwise the stem is derived from the
+/// package name (default directory `build/`).
+fn lib_output_path(out: Option<&Path>, build: &Build) -> PathBuf {
+    match out {
+        Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => path.to_path_buf(),
+        Some(dir) => dir.join(format!("{}.wanglib", build.name)),
+        None => PathBuf::from("build").join(format!("{}.wanglib", build.name)),
+    }
+}
+
+fn cmd_build_lib_lib2(
+    path: &Path,
+    out: Option<&Path>,
+    target: wang_core::wanglib::ArchiveTarget,
+) -> Result<(), String> {
+    let build = compile_with(path, None).map_err(|_| "build failed".to_string())?;
+    let (_image, bytes, report) = wang_core::hybrid::build_lib2(&build, target)
+        .map_err(|e| format!("wanglib/2 build failed: {e}"))?;
+    let out_path = lib_output_path(out, &build);
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {}", parent.display(), e))?;
+    }
+    std::fs::write(&out_path, &bytes)
+        .map_err(|e| format!("cannot write {}: {}", out_path.display(), e))?;
+    println!(
+        "wanglib/2: wrote {} ({} module(s), {} KB)",
+        out_path.display(),
+        build.program.modules.len(),
+        bytes.len() / 1024
+    );
+    println!(
+        "  lowered: {}; aot-only: {}; skipped: {}",
+        report.lowered.len(),
+        report.aot_only.len(),
+        report.skipped_functions,
+    );
+    Ok(())
 }
 
 fn cmd_build_lib_inner(

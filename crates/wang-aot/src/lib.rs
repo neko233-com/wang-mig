@@ -102,6 +102,16 @@ mod value_struct;
 mod inline_sum;
 mod float_literal;
 mod linq;
+mod aot_entry;
+mod aot_stackmap;
+mod aot_hybrid;
+pub use aot_entry::{
+    AotEntryTable, ENTRY_MAGIC, EntryDecodeError, MethodAotEntry, TrampolineKind,
+};
+pub use aot_stackmap::{
+    AotStackMapTable, MethodStackMap, STACKMAP_MAGIC, StackMapTableError,
+};
+pub use aot_hybrid::{AotHybridMeta, HYBRID_META_MAGIC, HybridMetaDecodeError};
 
 const RUNTIME_C: &str = include_str!("runtime.c");
 const RUNTIME_TYPES_C: &str = include_str!("runtime_types.c");

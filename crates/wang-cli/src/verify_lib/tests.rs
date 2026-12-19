@@ -96,7 +96,7 @@ fn relocated_local_graph_detects_one_changed_byte_in_a_path_dependency() {
     let original = fixture.project("base");
     let moved = fixture.project("moved");
     let opts = fixture.options(moved.clone());
-    cmd_build_lib(&original, Some(&opts.archive), "server", false).unwrap();
+    cmd_build_lib(&original, Some(&opts.archive), "server", false, "1").unwrap();
     let sidecar = opts.archive.with_extension("pack.json");
     let original_report = fs::read(&sidecar).unwrap();
     let bytes = fs::read(&opts.archive).unwrap();

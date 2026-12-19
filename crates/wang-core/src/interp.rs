@@ -26,6 +26,8 @@ mod owned_record;
 mod owned_sleep;
 #[cfg(test)]
 mod payload_copy_tests;
+#[cfg(test)]
+mod hybrid;
 mod root_cli_bridge;
 #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod managed_task;
@@ -698,6 +700,8 @@ pub struct Vm<H: Host> {
     pub(crate) net: NetRegistry,
     /// Modules permitted by the project policy. `None` = unrestricted.
     allowed_modules: Option<BTreeSet<String>>,
+    /// 已加载的 wanglib/2 hybrid 模块注册表（含方法槽表与热更改绑）。
+    hybrid: crate::hybrid::vm::HybridRegistry,
 }
 
 impl<H: Host> Vm<H> {
@@ -787,6 +791,7 @@ impl<H: Host> Vm<H> {
             #[cfg(not(target_arch = "wasm32"))]
             net: NetRegistry::new(),
             allowed_modules: None,
+            hybrid: crate::hybrid::vm::HybridRegistry::new(),
         }
     }
 
@@ -2107,6 +2112,45 @@ impl<H: Host> Vm<H> {
                 Err(vec![err.diagnostic(&project)])
             }
         }
+    }
+
+    /// 加载一个 `wanglib/2` 模块（字节流）。重复加载同一镜像会按代际改绑方法槽。
+    pub fn load_hybrid_module(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<crate::hybrid::vm::LoadSummary, RuntimeError> {
+        self.hybrid.load(bytes).map_err(hybrid_err)
+    }
+
+    /// 热更：重新加载 `wanglib/2` 模块，方法槽表改绑到新代代码；旧代库归档保留。
+    pub fn reload_hybrid_module(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<crate::hybrid::vm::LoadSummary, RuntimeError> {
+        self.hybrid.load(bytes).map_err(hybrid_err)
+    }
+
+    /// 按导出名调用已加载 hybrid 模块的导出方法。
+    pub fn call_hybrid_export(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, RuntimeError> {
+        let bc_args = args
+            .iter()
+            .map(to_bc_value)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut host = crate::hybrid::vm::NullHost;
+        let result = self
+            .hybrid
+            .call_export(name, &bc_args, &mut host)
+            .map_err(hybrid_err)?;
+        Ok(from_bc_value(result))
+    }
+
+    /// 当前已注册的 hybrid 导出名。
+    pub fn hybrid_exports(&self) -> Vec<String> {
+        self.hybrid.export_names()
     }
 
     fn join_coroutines(&mut self) {
@@ -5297,4 +5341,41 @@ fn value_from_annotation(ty: &Type, literal: &AnnoValue, path: &str) -> Result<V
             ty
         )),
     }
+}
+
+// ------------------------- hybrid 模块值适配 -------------------------
+
+type BcValue = crate::hybrid::bytecode::Value;
+
+fn to_bc_value(value: &Value) -> Result<BcValue, RuntimeError> {
+    Ok(match value {
+        Value::Void => BcValue::I64(0),
+        Value::Bool(b) => BcValue::Bool(*b),
+        Value::Int(i) => BcValue::I64(*i),
+        Value::UInt(u) => BcValue::I64(*u as i64),
+        Value::Float(f) => BcValue::F64(*f),
+        Value::Ptr(p) => BcValue::Ref(*p),
+        other => {
+            return Err(RuntimeError::new(
+                0,
+                Span::default(),
+                format!("hybrid 调用不支持参数类型 `{}`", other.type_name()),
+            ))
+        }
+    })
+}
+
+fn from_bc_value(value: BcValue) -> Value {
+    match value {
+        BcValue::I32(i) => Value::Int(i as i64),
+        BcValue::I64(i) => Value::Int(i),
+        BcValue::F64(f) => Value::Float(f),
+        BcValue::Bool(b) => Value::Bool(b),
+        BcValue::Ref(0) => Value::Void,
+        BcValue::Ref(h) => Value::Ptr(h),
+    }
+}
+
+fn hybrid_err(e: crate::hybrid::vm::VmModuleError) -> RuntimeError {
+    RuntimeError::new(0, Span::default(), format!("hybrid 模块错误: {e}"))
 }
