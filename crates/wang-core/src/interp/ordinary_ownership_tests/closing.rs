@@ -90,7 +90,11 @@ fn close_cancels_only_real_owned_work_and_returns_the_original_error() {
         assert_eq!(closing.status, DrainStatus::Quiet);
         assert_eq!(closing.diagnostics.len(), 1);
         assert_original(&closing.diagnostics[0], &first);
-        assert_eq!(probe_pair_park(), (0, observed_version), "scope close did not publish a channel change");
+        let (parked, version) = probe_pair_park();
+        assert_eq!(parked, 0, "scope close did not release the owned selector wait");
+        // Other parallel library tests may advance the process-wide channel
+        // version; this scope close must only ever leave it unchanged or newer.
+        assert!(version >= observed_version, "shared channel version regressed");
         assert!(matches!(call(&mut control, "ready_count", vec![ready]), Value::Int(1)));
         assert!(matches!(call(&mut control, "done", vec![foreign.clone()]), Value::Bool(false)));
         let (reserved, live, after) = ledger.snapshot();

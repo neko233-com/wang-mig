@@ -566,10 +566,8 @@ mod tests {
                         queue_at_marker.state.pending.load(Ordering::SeqCst),
                         builtins::probe_linked_dormant(parent), std::thread::current().id());
                     let _ = marked.try_send(observed);
-                    if case == Case::Cancel {
-                        let opened = continue_marker.recv_timeout(CAP);
-                        let _ = marker_release_receipt.try_send(opened);
-                    }
+                    let opened = continue_marker.recv_timeout(CAP);
+                    let _ = marker_release_receipt.try_send(opened);
                 })));
             }
 
@@ -596,13 +594,13 @@ mod tests {
                     // fabricated terminal can occur while its child is owed.
                     let still_owed = builtins::probe_scope(parent);
                     let still_dormant = builtins::probe_linked_dormant(parent);
-                    advance.send(()).expect("cancel-before-child fixture gate still open");
-                    marker_release_result.recv_timeout(CAP).expect("cancel gate acknowledgement")
-                        .expect("cancel-before-child worker fixture gate timed out");
                     assert!(cancelled);
                     assert_eq!(still_owed, (1, false, false));
                     assert!(still_dormant);
                 }
+                advance.send(()).expect("marker fixture gate still open");
+                marker_release_result.recv_timeout(CAP).expect("marker fixture gate acknowledgement")
+                    .expect("marker fixture gate timed out");
             }
 
             let result = wait_result(&mut running.completion);

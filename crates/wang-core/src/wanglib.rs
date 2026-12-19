@@ -207,6 +207,33 @@ fn create_archive_staging(out: &Path) -> io::Result<(PathBuf, File)> {
     ))
 }
 
+fn rename_archive_staging(staging: &Path, out: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // Concurrent publishers replace the same destination file on Windows;
+        // MoveFileEx may transiently report access/sharing errors while a peer
+        // rename holds the target. Retry only that same-directory file swap.
+        for attempt in 0..128 {
+            match fs::rename(staging, out) {
+                Ok(()) => return Ok(()),
+                Err(err)
+                    if matches!(err.raw_os_error(), Some(5 | 32 | 33))
+                        && !out.is_dir()
+                        && attempt < 127 =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        unreachable!()
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(staging, out)
+    }
+}
+
 fn publish_archive(out: &Path, bytes: &[u8], manifest: Option<&[u8]>) -> Result<(), String> {
     let (staging, mut file) = create_archive_staging(out)
         .map_err(|err| format!("cannot stage {}: {err}", out.display()))?;
@@ -217,7 +244,7 @@ fn publish_archive(out: &Path, bytes: &[u8], manifest: Option<&[u8]>) -> Result<
         .map_err(|err| format!("cannot write {}: {err}", staging.display()))
         .and_then(|()| {
             // This same-directory rename is the only archive commit point.
-            let replace = || fs::rename(&staging, out)
+            let replace = || rename_archive_staging(&staging, out)
                 .map_err(|err| format!("cannot replace {}: {err}", out.display()));
             match manifest {
                 Some(bytes) => sidecar::commit(&out.with_extension("pack.json"), bytes, replace),
