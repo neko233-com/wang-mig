@@ -389,6 +389,40 @@ jobs:
           & $exe version
           & $exe run examples/Hello.wang
 
+  mac-platform:
+    if: inputs.scope == 'macos' || inputs.scope == 'full'
+    name: macOS full platform gate
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Require a real Apple Silicon runner
+        shell: bash
+        run: test "$(uname -m)" = arm64
+
+      - name: Report benchmark toolchain
+        shell: bash
+        run: |
+          uname -sm
+          rustc --version
+          node --version
+          go version
+          pwsh --version
+
+      - name: Run latest-source macOS platform gate
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/mac-platform.ps1 -NoDocker
+
   docs:
     if: inputs.scope == 'full'
     name: Required docs audit

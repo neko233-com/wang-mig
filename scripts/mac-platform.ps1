@@ -1,5 +1,6 @@
 #requires -Version 7.4
-# Run only in the disposable checkout created by verify-wang-mac.ps1.
+# Run in the disposable checkout created by verify-wang-mac.ps1, a clean CI
+# checkout, or the temporary copy created by verify-mac-latest.ps1.
 param([switch]$NoDocker)
 $ErrorActionPreference = 'Stop'
 $env:PATH = "$HOME/.cargo/bin:$HOME/.docker/bin:$HOME/.kiri/bin:/Applications/Docker.app/Contents/Resources/bin:" + $env:PATH
@@ -64,7 +65,10 @@ Gate 'Darwin arm64 build' {
     file $cli
     Expect (& $cli run examples/Hello.wang) 'hello wang, total = 10'
 }
-Gate 'Darwin Rust workspace' { cargo test --workspace --locked --target $target --no-fail-fast }
+if (!$NoDocker) {
+    Gate 'Kiri middleware' { pwsh -NoProfile -File ./scripts/verify-middleware.ps1 -Wang $cli }
+}
+Gate 'Darwin Rust workspace' { cargo test --workspace --all-targets --locked --target $target --no-fail-fast }
 if (Test-Path $cli) {
     Gate 'Darwin built-in vectors' { pwsh -NoProfile -File ./scripts/generate-builtin-tests.ps1 -Check }
     Gate 'Darwin Wang formatting' { & $cli format . --check }
