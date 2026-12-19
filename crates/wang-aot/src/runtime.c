@@ -2097,11 +2097,11 @@ fs_i64 wang_thread_id(void) {
     return t ? t->worker_id : 1;
 }
 
-int64_t wang_available_parallelism(void) {
+fs_i64 wang_available_parallelism(void) {
     char buf[32];
     fs_dword n = GetEnvironmentVariableA("NUMBER_OF_PROCESSORS", buf, (fs_dword)sizeof(buf));
     if (n == 0 || n >= sizeof(buf)) return 1;
-    int64_t value = 0;
+    fs_i64 value = 0;
     for (fs_dword i = 0; i < n; ++i) {
         if (buf[i] < '0' || buf[i] > '9') return 1;
         value = value * 10 + (buf[i] - '0');
