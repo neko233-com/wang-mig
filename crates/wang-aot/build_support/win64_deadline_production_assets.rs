@@ -327,8 +327,13 @@ mod qualification {
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             let label = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-            let dir = std::env::temp_dir().join(format!("wang-deadline-assets-{}-{label}", std::process::id()));
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "wang-deadline-assets-{}-{label}-{seq}", std::process::id()
+            ));
             fs::create_dir(&dir).unwrap();
             Self(dir)
         }

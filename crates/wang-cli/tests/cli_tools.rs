@@ -1708,7 +1708,7 @@ fn build_bin_unsupported_feature_fails_in_default_and_explicit_native() {
     let source = dir.join("main.wang");
     std::fs::write(
         &source,
-        "fn main() {\n    let p = Reflect.New(\"ReflectProbe\");\n    Io.Println(p);\n}\n",
+        "class ReflectProbe {\n    hp: int;\n}\n\nfn main() {\n    let p = Reflect.New(\"ReflectProbe\");\n    Io.Println(p);\n}\n",
     )
     .expect("write unsupported source");
     for backend in ["native", "default"] {

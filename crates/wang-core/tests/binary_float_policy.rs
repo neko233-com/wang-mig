@@ -9,7 +9,7 @@ use wang_core::{
 fn importing_integer_binary_does_not_grant_or_require_math() {
     let root = std::env::current_dir().unwrap();
     let mut manifest = Manifest::synthetic("binary-float-policy", "main.wang");
-    manifest.modules.allow = ["binary", "binary_float", "Bytes", "Panic", "Math"]
+    manifest.modules.allow = ["binary", "binary_float", "Bytes", "List", "Simd", "Panic", "Math"]
         .into_iter()
         .map(str::to_owned)
         .collect();

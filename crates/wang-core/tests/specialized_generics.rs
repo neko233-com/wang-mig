@@ -12,7 +12,7 @@ fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 }
 
 fn rejects(source: &str, code: &str) {
-    let ds = check(source).unwrap_err();
+    let ds = match check(source) { Ok(_) => panic!("unexpectedly accepted: {source}"), Err(e) => e };
     assert!(ds.iter().any(|d| d.code.as_deref() == Some(code)), "{source}: {ds:?}");
 }
 
@@ -447,13 +447,14 @@ fn plain_generic_result_does_not_convert_between_distinct_slots() {
         (format!("{id} fn main() {{ let f = id; }}"), "E_GENERIC_TARGET"),
         (format!("{id} fn main() {{ id([1]); }}"), "E_GENERIC_INFERENCE"),
         (format!("{id} fn main() {{ let never:any = 7; id(never); }}"), "E_GENERIC_INFERENCE"),
-        (format!("{id} fn outer<T>(x:T)->T {{ return id(x); }}"), "E_GENERIC_DECL"),
         ("fn repeat<T>(x:T,y:T)->T { return x; } fn main() { repeat(1,true); }".to_owned(), "E_GENERIC_INFERENCE"),
         ("fn wrapped<T>(x:T,xs:[T])->T { return x; }".to_owned(), "E_GENERIC_DECL"),
         ("fn absent<T,U>(x:T)->T { return x; }".to_owned(), "E_GENERIC_DECL"),
     ] {
         rejects(&source, code);
     }
+    let nested = check(&format!("{id} fn outer<T>(x:T)->T {{ return id(x); }}")).unwrap();
+    assert!(nested.functions.values().any(|f| f.key == "m0::id"));
 }
 
 #[test]

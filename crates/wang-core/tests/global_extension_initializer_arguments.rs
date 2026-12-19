@@ -107,13 +107,17 @@ fn unsupported_sources_annotated_extensions_and_skipped_calls_keep_the_old_polic
     let source = project(
         "fn observe(r: Reader) -> int32 { return r.sample(2); }
          fn relay(r: Reader) -> int32 { return r.observe(); }
-         let forwarded = relay(replica);
          var current: Reader = replica;
+         let forwarded = relay(replica);
          let dynamic = current.observe();
          let skipped = false && replica.observe() > 0;
          @Extension(\"read_tagged\")
          pub fn tagged_impl(r: Reader) -> int32 { return r.sample(2); }
          let tagged = replica.read_tagged();",
     );
+    // Make the cold-view prerequisite ready so the strict opaque-call
+    // policy only exercises extension/annotated/skipped-call acceptance.
+    let source = source.replacen(VIEW, "", 1)
+        .replacen(MARKER, &format!("{VIEW}\n{MARKER}"), 1);
     accepts(&source);
 }

@@ -170,11 +170,14 @@ fn catalog_refuses_ambiguous_or_lossy_labels_without_partial_tests() {
     assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
     fs::remove_file(suite.0.join(alias)).unwrap();
 
-    let invalid = OsStr::from_bytes(b"\xff.test.wang");
-    fs::write(suite.0.join("unit").join(invalid), "@Test fn invalid_name() {}").unwrap();
-    let doc = suite.list(&[".", "--list", "--json"], false);
-    assert_eq!(doc["files"], 0);
-    assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
+    // APFS rejects non-UTF-8 file names at the syscall boundary.
+    if cfg!(not(target_os = "macos")) {
+        let invalid = OsStr::from_bytes(b"\xff.test.wang");
+        fs::write(suite.0.join("unit").join(invalid), "@Test fn invalid_name() {}").unwrap();
+        let doc = suite.list(&[".", "--list", "--json"], false);
+        assert_eq!(doc["files"], 0);
+        assert_eq!(doc["diagnostics"][0]["message"], "test paths must use unambiguous UTF-8 relative labels");
+    }
 }
 
 #[cfg(unix)]

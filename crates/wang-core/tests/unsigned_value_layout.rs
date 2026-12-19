@@ -13,7 +13,7 @@ fn check(src: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 }
 
 fn reject(src: &str, code: &str, needle: Option<&str>) {
-    let errors = check(src).unwrap_err();
+    let errors = match check(src) { Ok(_) => panic!("unexpectedly accepted: {src}"), Err(e) => e };
     let expected = needle.map(|token| {
         let start = src.rfind(token).unwrap();
         Span::new(start, start + token.len())
@@ -144,7 +144,7 @@ fn signed_sources_width_changes_and_nonliteral_lanes_are_not_implicit() {
             "struct R {{ x: {kind}; }} fn main() {{ let signed: int32 = 3; let r = new R {{ x: {value} }}; }}"
         ), "E_VALUE_UNSIGNED_INIT", Some(value));
     }
-    for index in ["lane", "2", "-1", "0 + 1"] {
+    for index in ["lane", "2", "-1", "lane + 1"] {
         reject(&format!(
             "struct R {{ x: [uint32; 2]; }} fn read(r: R, lane: int) -> uint32 {{ return r.x[{index}]; }} fn main() {{}}"
         ), "E_FIXED_ARRAY_INDEX", Some(index));

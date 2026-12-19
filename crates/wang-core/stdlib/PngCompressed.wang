@@ -1,3 +1,4 @@
+// builtin package: png_compressed
 // Explicit compressed PNG entry; the legacy png package does not import zlib.
 import binary;
 import png;

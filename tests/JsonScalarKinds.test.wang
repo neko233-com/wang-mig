@@ -66,6 +66,19 @@ fn ordinary_integer_reads_evaluate_once() {
     AssertEq(Json.Stringify(calls), r#"["17","-8"]"#);
 }
 
+@Test
+fn unsigned_boundaries_preserve_text_and_saturate_as_i64() {
+    let text = "[9223372036854775808,18446744073709551615]";
+    let a = Json.Parse(text);
+    let max: int64 = 9223372036854775807;
+    AssertEq(Json.Type(Json.Get(a, "[0]")), "int");
+    AssertEq(Json.Type(Json.Get(a, "[1]")), "int");
+    AssertEq(Json.AsI64(Json.Get(a, "[0]")), max);
+    AssertEq(Json.AsI64(Json.Get(a, "[1]")), max);
+    AssertEq(Json.AsString(Json.Get(a, "[1]")), "18446744073709551615");
+    AssertEq(Json.Stringify(a), text);
+}
+
 fn main() {
     scalar_tags_do_not_coerce();
     signed_boundaries_round_trip();

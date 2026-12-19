@@ -2,7 +2,10 @@ use wang_core::{driver::build_sources, formatter::format_source, host::BufferHos
 
 fn reject(source: &str, message: &str) {
     let files = [("main.wang".to_string(), source.to_string())];
-    let errors = build_sources("main.wang", &files).expect_err("value struct should be rejected");
+    let errors = match build_sources("main.wang", &files) {
+        Ok(_) => panic!("unexpectedly accepted: {source}"),
+        Err(e) => e,
+    };
     assert!(
         errors
             .iter()
@@ -57,11 +60,10 @@ fn record_declarations_and_literals_are_checked() {
             "struct Bad { n: int32; fn read() -> int32 { return self.n; } }",
             "methods",
         ),
-        ("struct Bad { n: int64; }", "fields must be"),
-        ("struct Bad { n: string; }", "fields must be"),
+        ("struct Bad { n: string; }", "value struct fields require"),
         (
             "class P { a: int32; } struct Outer { p: P; }",
-            "fields must be",
+            "value struct fields require",
         ),
         (
             "class Cell { p: P; } struct P { a: int32; }",

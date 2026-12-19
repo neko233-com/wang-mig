@@ -14,7 +14,7 @@ fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 }
 
 fn rejects(source: &str, code: &str) -> Diagnostic {
-    let issues = check(source).unwrap_err();
+    let issues = match check(source) { Ok(_) => panic!("unexpectedly accepted: {source}"), Err(e) => e };
     issues
         .iter()
         .find(|issue| issue.code.as_deref() == Some(code))
@@ -126,10 +126,14 @@ fn readonly_pairs_reject_incomplete_arguments_and_dynamic_escapes() {
     for context in [
         "let global = new Duo { x:1, y:true };",
         "async fn work() { let d = new Duo { x:1, y:true }; }",
-        "fn main() { let d:Duo<int32,bool> = new Duo { x:1, y:true }; }",
     ] {
         rejects(&format!("{PLAIN} {context}"), "E_GENERIC_CLASS_TARGET");
     }
+    let annotated = check(&format!("{PLAIN} fn main() {{ let d:Duo<int32,bool> = new Duo {{ x:1, y:true }}; Io.Println(d.x); Io.Println(d.y); }}")).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(annotated, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "1\ntrue\n");
     for field in ["x", "y"] {
         let code = format!("{PLAIN} fn main() {{ var d = new Duo {{ x:1, y:2 }}; d.{field} = 3; }}");
         assert!(check(&code).unwrap_err().iter().any(|d| d.message.contains("readonly")));

@@ -1214,6 +1214,7 @@ int64_t wang_str_concat_imm(int64_t ah, int64_t bh) {
 /* JSON number/boolean slot encoders (defined with the slot classifier below;
  * the parser needs them earlier). */
 static slot_t t_json_int(int64_t v);
+static slot_t t_json_u64(uint64_t v);
 static slot_t t_json_bool(int b);
 
 typedef struct TJsonParser {
@@ -1256,9 +1257,21 @@ static void jp_ws(TJsonParser *j) {
 #define T_JSON_BOOL_BITS 3
 
 typedef struct TJsonWide {
-    int64_t tag; /* 7: signed values too wide for the immediate encoding */
-    int64_t value;
+    int64_t tag; /* 7: signed, 8: unsigned above INT64_MAX */
+    uint64_t value;
 } TJsonWide;
+
+static slot_t t_json_u64(uint64_t v) {
+    if (v <= (uint64_t)INT64_MAX) return t_json_int((int64_t)v);
+    TJsonWide *wide = (TJsonWide *)t_alloc(sizeof(TJsonWide));
+    if (!wide) {
+        wang_fail("json integer allocation failed", sizeof("json integer allocation failed") - 1);
+        return 0;
+    }
+    wide->tag = 8;
+    wide->value = v;
+    return (slot_t)(intptr_t)wide;
+}
 
 static slot_t t_json_int(int64_t v) {
     if (v < -(1LL << 61) || v >= (1LL << 61)) {
@@ -1312,7 +1325,7 @@ static int t_json_kind(slot_t s) {
     if (tag == 6) {
         return T_JSON_FLOAT;
     }
-    if (tag == 7) return T_JSON_NUM;
+    if (tag == 7 || tag == 8) return T_JSON_NUM;
     return T_JSON_STR;
 }
 
@@ -1337,7 +1350,10 @@ int64_t wang_json_as_i64(int64_t s) {
     if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
         return (int64_t)((TJsonFloat *)(intptr_t)s)->value;
     }
-    if (t_json_kind((slot_t)s) == T_JSON_NUM) return ((TJsonWide *)(intptr_t)s)->value;
+    if (t_json_kind((slot_t)s) == T_JSON_NUM) {
+        const TJsonWide *wide = (const TJsonWide *)(intptr_t)s;
+        return wide->tag == 8 ? INT64_MAX : (int64_t)wide->value;
+    }
     return 0;
 }
 
@@ -1380,10 +1396,16 @@ double wang_json_as_f64(int64_t s) {
     if ((u & 3u) == T_JSON_BOOL_BITS) {
         return (double)((u >> 2) & 1u);
     }
+    if ((u & 3u) == 1u) {
+        return (double)s;
+    }
     if (t_json_kind((slot_t)s) == T_JSON_FLOAT) {
         return ((TJsonFloat *)(intptr_t)s)->value;
     }
-    if (t_json_kind((slot_t)s) == T_JSON_NUM) return (double)wang_json_as_i64(s);
+    if (t_json_kind((slot_t)s) == T_JSON_NUM) {
+        const TJsonWide *wide = (const TJsonWide *)(intptr_t)s;
+        return wide->tag == 8 ? (double)wide->value : (double)(int64_t)wide->value;
+    }
     return 0.0;
 }
 
@@ -1610,9 +1632,19 @@ static void t_j_write(TStrBuf *b, slot_t s, int sorted) {
             }
             break;
         }
-        default:
-            t_j_write_num(b, wang_json_as_i64((int64_t)s));
+        default: {
+            uint64_t u = (uint64_t)s;
+            if ((u & 3u) == T_JSON_INT_BITS) {
+                t_j_write_num(b, t_json_int_value(s));
+            } else if ((u & 3u) == 1u) {
+                t_j_write_num(b, (int64_t)s);
+            } else {
+                const TJsonWide *wide = (const TJsonWide *)(intptr_t)s;
+                if (wide->tag == 8) t_write_magnitude(b, wide->value, 0);
+                else t_j_write_num(b, (int64_t)wide->value);
+            }
             break;
+        }
     }
 }
 
@@ -1876,7 +1908,19 @@ static int t_json_equal(slot_t a, slot_t b) {
             }
             return 1;
         }
-        case T_JSON_NUM: return wang_json_as_i64(a) == wang_json_as_i64(b);
+        case T_JSON_NUM: {
+            uint64_t ua = (uint64_t)a, ub = (uint64_t)b;
+            int pa = a != 0 && (ua & 3u) == 0;
+            int pb = b != 0 && (ub & 3u) == 0;
+            if (pa || pb) {
+                if (!pa || !pb) return 0;
+                const TJsonWide *x = (const TJsonWide *)(intptr_t)a;
+                const TJsonWide *y = (const TJsonWide *)(intptr_t)b;
+                if (x->tag != y->tag) return 0;
+                return x->value == y->value;
+            }
+            return wang_json_as_i64(a) == wang_json_as_i64(b);
+        }
         case T_JSON_FLOAT: return wang_json_as_f64(a) == wang_json_as_f64(b);
         case T_JSON_STR: return t_slot_eq(a, b, 1);
         default: return 0;
@@ -2246,7 +2290,9 @@ static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 
 /* MSVC freestanding cannot include emmintrin.h (it pulls CRT headers such as
    malloc.h). Keep the portable scalar path there; GCC/Clang and NEON targets
-   still use the SIMD paths below. */
+   still use the SIMD paths below. WANG_RUNTIME_SCALAR_ONLY is a test-only
+   switch that exercises the same fallback on SIMD-capable hosts. */
+#if !defined(WANG_RUNTIME_SCALAR_ONLY)
 #if defined(__SSE2__) && !defined(_MSC_VER)
 #include <emmintrin.h>
 #define T_HAVE_SSE2 1
@@ -2257,6 +2303,7 @@ static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
 #include <arm_neon.h>
 #define T_HAVE_NEON 1
+#endif
 #endif
 
 static int t_ctz32(unsigned v) {
@@ -2334,6 +2381,12 @@ static int64_t t_cp_count_avx2(const char *d, int64_t n) {
         unsigned mask = (unsigned)_mm_movemask_epi8(is_cont) & 0xFFFFu;
         c += 16 - (int64_t)t_popcount32(mask);
         i += 16;
+    }
+    /* The final vector chunk may split a UTF-8 scalar. Its leading byte was
+       already counted; skip trailing continuation bytes instead of counting
+       them as separate scalars in the scalar tail. */
+    while (i < n && (((unsigned char)d[i]) & 0xC0) == 0x80) {
+        ++i;
     }
     while (i < n) {
         int k = t_cp_len((unsigned char)d[i]);
@@ -2473,6 +2526,11 @@ static int64_t t_cp_count(const char *d, int64_t n) {
         c += 16 - (int64_t)vaddvq_u8(vshrq_n_u8(is_cont, 7));
     }
 #endif
+    /* A partial vector chunk can end inside a multibyte scalar; finish its
+       continuation bytes without counting another scalar. */
+    while (i < n && (((unsigned char)d[i]) & 0xC0) == 0x80) {
+        ++i;
+    }
     while (i < n) {
         int k = t_cp_len((unsigned char)d[i]);
         if (k > n - i) {
@@ -3323,7 +3381,7 @@ int64_t wang_json_checked_i64(slot_t value) {
 double wang_json_checked_f64(slot_t value) {
     switch (t_json_kind(value)) {
         case T_JSON_NUM:
-            return (double)wang_json_as_i64(value);
+            return wang_json_as_f64(value);
         case T_JSON_FLOAT: {
             const double number = ((const TJsonFloat *)(intptr_t)value)->value;
             const uint64_t exponent = 0x7ff0000000000000ULL;

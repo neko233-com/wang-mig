@@ -223,6 +223,10 @@ impl ClTy {
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod ordered_atomic_tests;
+#[cfg(all(test, not(windows)))]
+mod runtime_c_tests;
+#[cfg(test)]
+mod windows_cross_tests;
 
 /// Maps a `sys.*` builtin to the runtime dispatch opcode and argument count.
 /// The opcodes mirror the `T_SYS_*` enum in `runtime_types.c`.
@@ -4076,12 +4080,14 @@ impl<'a> AotCompiler<'a> {
         let nominal = self.program.structs.get(owner).ok_or(INCONSISTENT)?;
         let scalar = |ty: &Type| matches!(ty,
             Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str);
+        let template_owned = template.key.rsplit_once("::").is_some_and(|(owner_key, short)| {
+            owner_key == owner && template.name.rsplit('.').next() == Some(short)
+        });
         if actual != key || nominal.key != *owner || nominal.is_value
             || !nominal.type_params.is_empty() || !nominal.implements.is_empty()
             || self.expr_type(receiver.id)? != Type::Struct(owner.clone())
             || instance.key != key || instance.key.rsplit_once("::") != Some((owner.as_str(), instance.name.as_str()))
-            || template.key != origin.template
-            || template.key.rsplit_once("::") != Some((owner.as_str(), template.name.as_str()))
+            || template.key != origin.template || !template_owned
             || template.module != instance.module || !template.is_specialization_template()
             || instance.is_pub || instance.is_async || instance.is_extern || instance.body.is_none()
             || !instance.type_params.is_empty() || !instance.annotations.is_empty()
@@ -4096,8 +4102,12 @@ impl<'a> AotCompiler<'a> {
         let matches_slot = |written: &Type, concrete: &Type| {
             scalar(concrete) && match written {
                 Type::GenericSlot { declaration, ordinal } => declaration == &template.key
-                    && origin.concrete_types.get(*ordinal) == Some(concrete),
-                _ => written == concrete,
+                    && origin.concrete_types.get(usize::from(*ordinal)) == Some(concrete),
+                Type::TypeParam => {
+                    template.type_params.iter().any(|name| name.as_str() == "T")
+                        && concrete == &origin.concrete_types[0]
+                }
+                _ => false,
             }
         };
         // The destination context may erase the expression type. The exact
@@ -5820,7 +5830,7 @@ fn map_method(
             let platform = self.module.isa().triple().operating_system;
             let windows = platform == OperatingSystem::Windows;
             let zero = builder.ins().iconst(types::I64, 0);
-            if windows && wang_core::ir::OrderedAtomicOp::from_builtin(name).is_some() {
+            if wang_core::ir::OrderedAtomicOp::from_builtin(name).is_some() {
                 let program = self.program;
                 let resolved = program.resolutions.get(call_site.id as usize)
                     .and_then(|res| Call::lower(call_site, res))
@@ -5842,7 +5852,8 @@ fn map_method(
                         values[i] = carried;
                     }
                 }
-                let dispatch = self.hosted_import("wang_win_atomic", &[types::I64; 5], &[types::I64])?;
+                let atomic_symbol = if windows { "wang_win_atomic" } else { "wang_posix_atomic" };
+                let dispatch = self.hosted_import(atomic_symbol, &[types::I64; 5], &[types::I64])?;
                 let opcode = builder.ins().iconst(types::I64, op.opcode());
                 return self
                     .call_runtime(builder, dispatch, &[opcode, values[0], values[1], values[2], order])
@@ -8847,6 +8858,7 @@ mod tests {
         assert_eq!(body.dfg.insts[body.layout.last_inst(exit).unwrap()].opcode(), Opcode::Return);
     }
 
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn checked_ordinary_helper_failure_checks_before_later_operand_and_releases_owner() {
         use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
@@ -8925,6 +8937,7 @@ mod tests {
     }
 
 
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn native_checked_task_scalar_assertions_record_exact_binary_failure_before_cleanup() {
         use cranelift_codegen::ir::{ExternalName, Inst, InstructionData, Opcode, ValueDef};
@@ -9033,6 +9046,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
     #[test]
     fn native_checked_task_minimum_arithmetic_repairs_only_the_signed_overflow_pair() {
         use cranelift_codegen::ir::{ExternalName, InstructionData, Inst, Opcode, ValueDef};

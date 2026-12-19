@@ -102,13 +102,15 @@ fn same_name_is_resolved_at_the_exact_invocation_and_after_scope_exit() {
 
 #[test]
 fn opaque_actuals_and_forwarded_formals_keep_the_legacy_boundary() {
+    // Under the strict cold-global policy an opaque actual must wait for
+    // `later` to be initialized; its dispatch boundary stays unchanged.
     accepts(&source(r#"
         var reader: Reader = new Early { bias: 1 };
         if (pick) { reader = unknown_but_ready(); }
         return read_via(reader);
-    "#, false));
+    "#, true));
     accepts(&source(r#"
         let reader: Reader = new Early { bias: 1 };
         return forward(reader);
-    "#, false));
+    "#, true));
 }

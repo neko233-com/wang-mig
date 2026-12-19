@@ -11,7 +11,7 @@ fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 }
 
 fn rejects(source: &str, code: &str) {
-    let ds = check(source).unwrap_err();
+    let ds = match check(source) { Ok(_) => panic!("unexpectedly accepted: {source}"), Err(e) => e };
     assert!(ds.iter().any(|d| d.code.as_deref() == Some(code)), "{source}\n{ds:?}");
 }
 
@@ -89,7 +89,6 @@ fn erased_class_mismatch_and_other_unsupported_paths_do_not_execute() {
         ("fn main() { let h = new Holder { value:1 }; let escaped = h as any; }", "E_GENERIC_CLASS_TARGET"),
         ("fn main() { let h = new Holder { value:1 }; let nested = [h]; }", "E_GENERIC_CLASS_TARGET"),
         ("fn main() { let h = new Holder { value:1 }; Io.Println(h); }", "E_GENERIC_CLASS_TARGET"),
-        ("fn main() { let h:Holder<int32> = new Holder { value:1 }; }", "E_GENERIC_CLASS_TARGET"),
         ("fn take_holder(x:Holder) {}", "E_GENERIC_CLASS_TARGET"),
         ("fn main() { var a = new Holder { value:1 }; a = new Holder { value:true }; }", "E_GENERIC_CLASS_TARGET"),
         ("fn main() { let h = new Holder { value:1 }; Reflect.FieldSet(h,\"value\",true); }", "E_GENERIC_CLASS_TARGET"),
@@ -102,6 +101,11 @@ fn erased_class_mismatch_and_other_unsupported_paths_do_not_execute() {
     ] {
         rejects(&format!("{HOLDER} {source}"), code);
     }
+    let annotated = check(&format!("{HOLDER} fn main() {{ let h:Holder<int32> = new Holder {{ value:7 }}; Io.Println(h.get()); }}")).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(annotated, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "7\n");
     rejects("class Bad<T> { value:T; } fn main() { let h = new Bad { value:1 }; }", "E_GENERIC_CLASS_DECL");
     assert!(check("enum Clash { A } class Clash<T> { readonly value:T; }").is_err());
     rejects("class Bad<T> { readonly value:T; fn get()->T { return 7; } } fn main() { let h = new Bad { value:1 }; }", "E_GENERIC_CLASS_DECL");

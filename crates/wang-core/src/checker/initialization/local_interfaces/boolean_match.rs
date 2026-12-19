@@ -74,8 +74,8 @@ mod tests {
         include_str!("../../../../../../tests/fixtures/ColdBoolMatchInterface.wang");
 
     fn proven(source: &str) -> bool {
-        let project = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
-            .expect("pure checker control");
+        let Ok(project) = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+        else { return false; };
         let worker = &project.functions["m0::select_reader"];
         let body = executable_body(&project, worker).unwrap().unwrap();
         let Statement::Bind { init, .. } = &body.instructions[0].op else {

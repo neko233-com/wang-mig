@@ -99,8 +99,10 @@ fn busy_live_frame_is_retryable_but_ended_or_wrong_scalar_slot_is_not() {
     vm.run_function(0, "expire", vec![]).unwrap();
     reject(&mut vm, checked(LIVE), &old, "original frame already ended");
 
-    let broken = checked(&LIVE.replace("41 as int64", "\"not an int\""));
-    let mut vm = Vm::new(BufferHost::new());
-    vm.load(broken.clone(), false).unwrap();
-    reject(&mut vm, checked(LIVE), &broken, "actual hot arena slot payload");
+    let broken = LIVE.replace("41 as int64", "\"not an int\"");
+    let errors = build_sources("main.wang", &[("main.wang".into(), broken)])
+        .err()
+        .expect("typed hot arena slot rejects a mismatched payload before execution");
+    assert!(errors.iter().any(|error| error.message.contains("type mismatch")
+        && error.message.contains("arenaref")), "{errors:?}");
 }

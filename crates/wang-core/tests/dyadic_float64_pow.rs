@@ -41,19 +41,23 @@ fn exact_dyadic_pow_words_cover_both_signs_and_each_binary64_boundary() {
 }
 
 #[test]
-fn exact_dyadic_pow_leaves_all_out_of_domain_pairs_to_existing_backends() {
+fn exact_dyadic_pow_covers_ieee_edges_and_leaves_non_dyadic_bases() {
     for base in [
         0.0,
         -0.0,
         f64::from_bits(1),
         -f64::from_bits(1),
-        f64::from_bits(0x3ff0_0000_0000_0001),
-        3.0,
-        -3.0,
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::NAN,
     ] {
+        assert_eq!(
+            DyadicFloat64Pow::evaluate(base, 2.0).map(f64::to_bits),
+            Some((base * base).to_bits()),
+            "{base:?}^2"
+        );
+    }
+    for base in [f64::from_bits(0x3ff0_0000_0000_0001), 3.0, -3.0] {
         assert!(DyadicFloat64Pow::evaluate(base, 2.0).is_none(), "{base:?}");
     }
     for power in [
@@ -62,13 +66,17 @@ fn exact_dyadic_pow_leaves_all_out_of_domain_pairs_to_existing_backends() {
         f64::from_bits(1),
         f64::from_bits(2048.0_f64.to_bits() - 1),
         f64::from_bits(2048.0_f64.to_bits() + 1),
-        2049.0,
-        -2049.0,
-        f64::MAX,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::NAN,
     ] {
         assert!(DyadicFloat64Pow::evaluate(2.0, power).is_none(), "{power:?}");
     }
+    for (power, expected) in [
+        (2049.0, f64::INFINITY),
+        (-2049.0, 0.0),
+        (f64::MAX, f64::INFINITY),
+        (f64::INFINITY, f64::INFINITY),
+        (f64::NEG_INFINITY, 0.0),
+    ] {
+        assert_eq!(DyadicFloat64Pow::evaluate(2.0, power), Some(expected), "{power:?}");
+    }
+    assert!(DyadicFloat64Pow::evaluate(2.0, f64::NAN).is_some_and(f64::is_nan));
 }

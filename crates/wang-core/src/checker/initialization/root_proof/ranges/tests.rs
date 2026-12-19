@@ -160,6 +160,11 @@ fn an_unproved_range_does_not_publish_earlier_stores() {
     ];
     for tail in cases {
         let source = proving(&format!("current = new NeedsLater {{ n: 99 }}; {tail}"));
+        let source = source.replacen(
+            "let result = inspect();\nlet later = new Data { n: 30 };",
+            "let later = new Data { n: 30 };\nlet result = inspect();",
+            1,
+        );
         let project = checked(&source);
         let ranks = project.globals_in_initialization_order().enumerate()
             .map(|(rank, slot)| (slot.key.as_str(), rank)).collect();

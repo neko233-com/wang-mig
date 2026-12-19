@@ -18,3 +18,15 @@ fn trim_preserves_nul_and_neighbors_without_normalization() {
     AssertEq("\u{00A0}\0\u{3000}".Trim().Len(), 1);
     AssertEq("".Trim(), "");
 }
+
+@Test
+fn scalar_len_handles_multibyte_split_across_simd_chunks() {
+    AssertEq("0123456789abcd字".Len(), 15);
+    AssertEq("0123456789abcde字".Len(), 16);
+    AssertEq("0123456789abcdef字".Len(), 17);
+    AssertEq("0123456789abcde🌱".Len(), 16);
+    AssertEq("0123456789abcdefghijklmnopqrstu字".Len(), 32);
+    let text = "\t2024 September\u{3000}";
+    AssertEq(text.Len(), 16);
+    AssertEq(text.Trim().Len(), 14);
+}

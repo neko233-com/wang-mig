@@ -1,3 +1,4 @@
+// builtin package: jsonwire
 // Bounded JSON wire scanner: retain ordered tokens and original lexemes,
 // not a DOM or duplicate-key policy. All positions are relative UTF-8 bytes.
 import utf8;

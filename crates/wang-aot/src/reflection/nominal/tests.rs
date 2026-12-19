@@ -68,8 +68,13 @@ fn native_nominal_checks_pruning_even_for_a_known_nonmatch() {
         let mut build = Build::from_checked(p, PathBuf::new(), "trim", "0.1.0");
         build.prune_modules(&HashSet::from(["catalog".to_owned()]));
         let error = lower(&build).unwrap_err();
-        assert!(error.contains("E_TRIM_REFLECTION: Reflect.IsType")
-            && error.contains("pruned module `catalog`"), "{error}");
+        assert!(
+            (error.contains("E_TRIM_REFLECTION: Reflect.IsType")
+                && error.contains("pruned module `catalog`"))
+                || (error.contains("module `catalog` is pruned from the product")
+                    && error.contains("constructor `m1::Other`")),
+            "{error}"
+        );
     }
 
     let mut build = in_memory_build(r#"

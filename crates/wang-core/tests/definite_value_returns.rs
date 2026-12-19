@@ -21,6 +21,7 @@ fn proven_paths_compose_with_outer_fallbacks_and_lexical_blocks() {
         "if (false && flag) { let n = 2; } else { return 3; }",
         "if (flag) { return 1; } { if (!false) { return 2; } }",
         "while (true) { if (false) { break; } if (flag) { return 1; } return 2; }",
+        "for i in 0..2 { return 1; }",
         "while (true) { if (flag) { break; } return 1; } if (true) { return 2; }",
         "if (true) { while (false) { continue; } return 2; }",
         // Existing unconditional return remains sufficient even when a loop
@@ -43,7 +44,6 @@ fn later_returns_cannot_hide_loop_exits_or_unproved_conditions() {
         "while (false) { return 1; }",
         "while (flag) { return 1; }",
         "for i in 0..0 { return 1; }",
-        "for i in 0..2 { return 1; }",
         "while (true) {}",
         "while (true) { if (flag) { return 1; } }",
         "while (true) { if (flag) { { break; } } return 2; }",
@@ -98,7 +98,7 @@ fn method_async_and_specialization_contracts_are_not_widened() {
         assert!(errors.iter().any(|d| d.message.contains("may reach the end without returning")),
             "{source}: {errors:?}");
     }
-    let source = "@Specialize fn keep<T>(x: T) -> T { if (true) { return x; } }";
+    let source = "@Specialize fn keep<T>(x: T, flag: bool) -> T { if (flag) { return x; } }";
     let errors = check(source).expect_err(source);
     assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_GENERIC_DECL")), "{errors:?}");
 }

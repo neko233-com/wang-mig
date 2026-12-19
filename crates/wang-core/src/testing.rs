@@ -339,6 +339,10 @@ fn discover_cases_in(
     Ok(cases)
 }
 
+/// Test workers run full VM programs, including self-hosted compiler passes.
+/// Match a native main-thread-sized stack instead of the 2 MiB OS thread default.
+pub const TEST_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
 /// Bounded file-level work queue shared with native. Drain every worker even
 /// after a panic. The caller prints reports in discovery order, not finish order.
 pub fn parallel_files<T: Send>(
@@ -353,6 +357,7 @@ pub fn parallel_files<T: Send>(
         for _ in 0..jobs.clamp(1, 256).min(files.len()) {
             workers.push(
                 std::thread::Builder::new()
+                    .stack_size(TEST_WORKER_STACK_BYTES)
                     .spawn_scoped(scope, || {
                         let mut batch = Vec::new();
                         loop {
@@ -609,6 +614,7 @@ fn run_checked_file(
         } else {
             handles.push(
                 std::thread::Builder::new()
+                    .stack_size(TEST_WORKER_STACK_BYTES)
                     .spawn(work)
                     .map_err(|e| format!("cannot spawn test worker: {e}"))?,
             );

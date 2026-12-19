@@ -72,7 +72,7 @@ fn bitcasts_obey_math_policy_and_raw_soa_remains_available_without_math() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut manifest = Manifest::synthetic("f2-policy", "probe.wang");
     manifest.modules.allow = [
-        "soa", "binary", "Bytes", "Panic", "Simd", "AssertEq", "Math",
+        "soa", "binary", "Bytes", "List", "Panic", "Simd", "AssertEq", "Math",
     ]
     .into_iter()
     .map(str::to_owned)

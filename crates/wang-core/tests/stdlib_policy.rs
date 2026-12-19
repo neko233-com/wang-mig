@@ -15,7 +15,7 @@ fn script(src: &str, profile: Option<&str>) -> Result<Build, Vec<Diagnostic>> {
     // the implementation would not prove that the import edge was checked.
     manifest.modules.allow = [
         "baseenc", "bigint", "binary", "checksum", "framing", "decimal", "flags", "heap", "timer",
-        "csvstream", "uri", "utf8", "Bytes", "List", "Map", "Panic", "ToString", "Assert",
+        "csvstream", "uri", "utf8", "Bytes", "List", "Map", "Simd", "Panic", "ToString", "Assert",
     ]
         .into_iter().map(String::from).collect();
     manifest.modules.profiles.insert("limited".into(), ModuleProfile {
@@ -212,7 +212,7 @@ fn framing_archive_does_not_require_server_or_transport() {
     assert!(errors[0].message.contains("binary"));
     let build = script(src, None).unwrap();
     let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["framing", "binary"]);
+    assert_eq!(pkg.required, vec!["framing", "binary", "Simd"]);
     assert_eq!(pkg.program.modules.len(), 3);
     for name in ["server", "Net", "Sys", "fs"] {
         assert!(!pkg.policy.is_allowed(name, None));

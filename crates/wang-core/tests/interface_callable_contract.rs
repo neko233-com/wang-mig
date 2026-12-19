@@ -101,7 +101,7 @@ fn interface_implements_resolves_public_edges_and_deduplicates_nominal_keys() {
     "#;
     let check_imports = |entry: &str| build_sources("main.wang", &[
         ("main.wang".into(), entry.into()),
-        ("peer.wang".into(), "pub interface Reader { fn sample() -> int32; } interface Hidden { fn sample() -> int32; }".into()),
+        ("peer.wang".into(), "pub interface Reader { fn sample() -> int32; } interface hidden { fn sample() -> int32; }".into()),
         ("other.wang".into(), "pub interface Reader { fn sample() -> int32; }".into()),
     ]);
     let good = check_imports(main).expect("three distinct exact interface identities");
@@ -118,7 +118,7 @@ fn interface_implements_resolves_public_edges_and_deduplicates_nominal_keys() {
         assert_eq!(errors[0].code.as_deref(), Some(code), "{errors:?}");
     }
     for (target, message) in [
-        ("left.Hidden", "interface `left.Hidden` is private"),
+        ("left.hidden", "interface `left.hidden` is private"),
         ("left.Missing", "implements unknown interface `left.Missing`"),
         ("missing.Reader", "unknown module alias `missing`"),
     ] {

@@ -20,6 +20,9 @@ impl LocalWorkspaceRoot {
         if !absolute.is_absolute() {
             return Err(OUTSIDE.into());
         }
+        // Canonicalize first so platform root aliases (for example macOS
+        // /var -> /private/var) are resolved before the ordinary-path walk.
+        let absolute = absolute.canonicalize().map_err(|_| OUTSIDE.to_owned())?;
         let mut plain = PathBuf::new();
         let mut names = 0;
         for component in absolute.components() {
@@ -50,7 +53,7 @@ impl LocalWorkspaceRoot {
         if names == 0 || !plain.is_absolute() {
             return Err(OUTSIDE.into());
         }
-        plain.canonicalize().map(Self).map_err(|_| OUTSIDE.into())
+        Ok(Self(plain))
     }
 
     pub fn path(&self) -> &Path {

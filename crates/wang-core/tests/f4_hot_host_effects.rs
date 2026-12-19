@@ -164,8 +164,11 @@ mod staged_io {
 
     impl Scratch {
         fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
             let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let dir = std::env::temp_dir().join(format!("wang-hot-{}-{stamp}", std::process::id()));
+            let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("wang-hot-{}-{stamp}-{seq}", std::process::id()));
             fs::create_dir(&dir).unwrap();
             let own = Self(dir.join("state.txt"));
             fs::write(&own.0, "original").unwrap();

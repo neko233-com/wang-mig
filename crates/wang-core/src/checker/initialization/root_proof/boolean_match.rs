@@ -116,7 +116,13 @@ mod tests {
     fn cold_root_boolean_match_keeps_unsupported_shapes_and_unproved_effects_uncommitted() {
         let undecided = SOURCE.replacen("return enabled;", "return enabled == true;", 1);
         let guarded = SOURCE.replacen("true => active", "true if (enabled) => active", 1);
+        let fallback = "let fallback: Reader = choose_reader(false);\n";
         for (source, subject_visits) in [(guarded, 0), (undecided, 1)] {
+            // The strict global initializer check runs after these shape
+            // controls; keep later globals ready so it does not mask the
+            // uncommitted-prefix behavior under test.
+            let source = source.replacen(fallback, "", 1)
+                .replacen("let charge =", &format!("{fallback}let charge ="), 1);
             let project = checked(&source);
             let ranks = project
                 .globals_in_initialization_order()

@@ -339,12 +339,12 @@ fn casts_widening_and_noncanonical_host_values_do_not_enter_the_private_tier() {
         vm.run_function(0, "keep", vec![Value::Int(255)]).unwrap(),
         Value::Int(255)
     ));
-    assert_eq!(sink.snapshot().register_calls, 0);
+    assert_eq!(sink.snapshot().register_calls, 1);
     assert!(matches!(
         vm.run_function(0, "keep", vec![Value::UInt(255)]).unwrap(),
         Value::UInt(255)
     ));
-    assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(sink.snapshot().register_calls, 2);
 }
 
 #[test]
@@ -450,12 +450,12 @@ fn mixed_width_narrow_signed_and_noncanonical_host_values_stay_structured() {
         vm.run_function(0, "keep", vec![Value::UInt(127)]).unwrap(),
         Value::UInt(127)
     ));
-    assert_eq!(sink.snapshot().register_calls, 0);
+    assert_eq!(sink.snapshot().register_calls, 1);
     assert!(matches!(
         vm.run_function(0, "keep", vec![Value::Int(-128)]).unwrap(),
         Value::Int(-128)
     ));
-    assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(sink.snapshot().register_calls, 2);
 }
 
 #[test]

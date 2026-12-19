@@ -253,7 +253,7 @@ fn source_watch_hits_only_with_exact_current_graph_policy_and_locks() {
     let changed_lock = session.build_project(&project, Some("dev")).unwrap();
     assert!(!Arc::ptr_eq(&first.program, &changed_lock.program));
     let invalid = project.clone();
-    left.write("wang.lock", "version = 2\n");
+    left.write("wang.lock", "version = 4\n");
     let diagnostics = session.build_project(&invalid, Some("dev")).err().unwrap();
     assert!(diagnostics.iter().any(|diag| diag.message.contains("unsupported dependency lock version")));
     assert_eq!(session.check_stats(), WatchCheckStats { hits: 1, checks: 2 });

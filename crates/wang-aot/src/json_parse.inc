@@ -77,26 +77,46 @@ static int jp_digit(TJsonParser *j) {
 
 static int jp_number(TJsonParser *j, slot_t *out) {
     int neg = jp_take(j, '-');
-    uint64_t mantissa = 0;
-    int fractional = 0, scale = 0;
     if (!jp_digit(j)) return 0;
+    int64_t start = j->i;
     if (!jp_take(j, '0')) {
-        while (jp_digit(j)) {
-            if (mantissa > 999999999999999999ULL) return 0;
-            mantissa = mantissa * 10 + (j->p[j->i++] - '0');
-        }
+        while (jp_digit(j)) ++j->i;
     }
+    int64_t end = j->i;
+    int fractional = (j->i < j->len && (j->p[j->i] == '.' || j->p[j->i] == 'e' || j->p[j->i] == 'E'));
+    if (!fractional) {
+        uint64_t value = 0;
+        for (int64_t k = start; k < end; ++k) {
+            unsigned digit = (unsigned)(j->p[k] - '0');
+            if (value > (UINT64_MAX - digit) / 10) return 0;
+            value = value * 10 + digit;
+        }
+        if (neg) {
+            const uint64_t min_magnitude = (uint64_t)INT64_MAX + 1ULL;
+            if (value > min_magnitude) return 0;
+            if (value == 0) *out = wang_json_from_f64(-0.0);
+            else if (value == min_magnitude) *out = t_json_int(INT64_MIN);
+            else *out = t_json_int(-(int64_t)value);
+        } else {
+            *out = value <= (uint64_t)INT64_MAX ? t_json_int((int64_t)value) : t_json_u64(value);
+        }
+        return *out != 0;
+    }
+    uint64_t mantissa = 0;
+    for (int64_t k = start; k < end; ++k) {
+        if (mantissa > 999999999999999999ULL) return 0;
+        mantissa = mantissa * 10 + (uint64_t)(j->p[k] - '0');
+    }
+    int scale = 0;
     if (jp_take(j, '.')) {
-        fractional = 1;
         if (!jp_digit(j)) return 0;
         while (jp_digit(j)) {
             if (mantissa > 999999999999999999ULL || scale < -400) return 0;
-            mantissa = mantissa * 10 + (j->p[j->i++] - '0');
+            mantissa = mantissa * 10 + (uint64_t)(j->p[j->i++] - '0');
             --scale;
         }
     }
     if (jp_take(j, 'e') || jp_take(j, 'E')) {
-        fractional = 1;
         int negative = jp_take(j, '-'), exp = 0;
         if (!negative) jp_take(j, '+');
         if (!jp_digit(j)) return 0;
@@ -106,23 +126,12 @@ static int jp_number(TJsonParser *j, slot_t *out) {
         }
         scale += negative ? -exp : exp;
     }
-    if (!fractional) {
-        if (mantissa > (1ULL << 63) - (neg ? 0ULL : 1ULL)) return 0;
-        /* Preserve negative zero. Subtract before converting so even the
-         * magnitude of INT64_MIN never overflows a signed intermediate. */
-        if (neg && mantissa == 0) *out = wang_json_from_f64(-0.0);
-        else if (neg) *out = t_json_int(-((int64_t)(mantissa - 1)) - 1);
-        else *out = t_json_int((int64_t)mantissa);
-    } else {
-        if (scale > 308 || scale < -308) return 0;
-        double factor = 1;
-        for (int i = 0; i < (scale < 0 ? -scale : scale); ++i) factor *= 10;
-        double v = scale < 0 ? (double)mantissa / factor : (double)mantissa * factor;
-        if (v > 1.7976931348623157e308) return 0;
-        *out = wang_json_from_f64(neg ? -v : v);
-    }
-    /* A number is tagged or boxed, never the zero slot reserved for null.
-     * The native test wrapper can return after a recorded allocation failure. */
+    if (scale > 308 || scale < -308) return 0;
+    double factor = 1;
+    for (int i = 0; i < (scale < 0 ? -scale : scale); ++i) factor *= 10;
+    double v = scale < 0 ? (double)mantissa / factor : (double)mantissa * factor;
+    if (v > 1.7976931348623157e308) return 0;
+    *out = wang_json_from_f64(neg ? -v : v);
     return *out != 0;
 }
 

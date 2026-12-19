@@ -129,7 +129,10 @@ impl OwnedScheduler {
             worker_exit_fence: Mutex::new(None),
         });
         let worker_state = state.clone();
-        let worker = std::thread::Builder::new().name("wang-worker-0".into()).spawn(move || {
+        let worker = std::thread::Builder::new()
+            .name("wang-worker-0".into())
+            .stack_size(crate::testing::TEST_WORKER_STACK_BYTES)
+            .spawn(move || {
             crate::builtins::set_worker_thread_id(2);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 worker_loop(|| {
@@ -1256,6 +1259,7 @@ fn spawn_worker(
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name(format!("wang-worker-{index}"))
+        .stack_size(crate::testing::TEST_WORKER_STACK_BYTES)
         .spawn(move || {
             crate::builtins::set_worker_thread_id(index as i64 + 2);
             worker_loop(|| rx.lock().expect("scheduler receiver poisoned").recv(), state, index)

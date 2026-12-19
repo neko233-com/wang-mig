@@ -224,3 +224,74 @@ invalid:
     pthread_mutex_unlock(&p_monitor);
     return t_sys_err("InvalidState", "invalid sync handle or operation", "");
 }
+
+
+static int t_posix_atomic_order(slot_t raw) {
+    static const struct { const char *name; size_t len; } names[] = {
+        { "relaxed", 7 }, { "acquire", 7 }, { "release", 7 },
+        { "acq_rel", 7 }, { "seq_cst", 7 }
+    };
+    TWangStr *str = (TWangStr *)(intptr_t)raw;
+    if (str != NULL && str->data != NULL) {
+        for (int i = 0; i < (int)(sizeof(names) / sizeof(names[0])); ++i) {
+            if (str->len == names[i].len && memcmp(str->data, names[i].name, str->len) == 0) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+/* Ordered atomics are serialized by the POSIX monitor, which is at least as
+ * strong as each requested order. The order names are still validated so a
+ * typo or unsupported load/store order is rejected exactly like Windows. */
+slot_t wang_posix_atomic(int64_t op, slot_t id, slot_t a, slot_t b, slot_t raw_order) {
+    int order = t_posix_atomic_order(raw_order);
+    switch (op) {
+        case 125: case 131:
+            if (order < 0 || order == 2 || order == 3)
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic load", "");
+            break;
+        case 126: case 132:
+            if (order < 0 || order == 1 || order == 3)
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic store", "");
+            break;
+        case 127: case 128: case 129: case 133:
+            if (order < 0)
+                return t_sys_err("InvalidArgument", "invalid memory order for atomic read-modify-write", "");
+            break;
+        default: return t_sys_err("InvalidState", "unknown atomic operation", "");
+    }
+    enum PKind kind = (op >= 131) ? P_BOOL : P_I64;
+    pthread_mutex_lock(&p_monitor);
+    PSync *s = p_find(id, kind);
+    if (!s) {
+        pthread_mutex_unlock(&p_monitor);
+        return t_sys_err("InvalidState", "unknown atomic handle", "");
+    }
+    slot_t result = 0;
+    switch (op) {
+        case 125: result = t_sys_ok(t_json_int(s->value)); break;
+        case 126: s->value = a; result = t_sys_ok(0); break;
+        case 127:
+            result = t_sys_ok(t_json_int(s->value));
+            s->value = (int64_t)((uint64_t)s->value + (uint64_t)a);
+            break;
+        case 128:
+            result = t_sys_ok(t_json_int(s->value));
+            s->value = (int64_t)((uint64_t)s->value - (uint64_t)a);
+            break;
+        case 129:
+            if (s->value == a) { s->value = b; result = t_sys_ok(t_json_bool(1)); }
+            else result = t_sys_ok(t_json_bool(0));
+            break;
+        case 131: result = t_sys_ok(t_json_bool(s->value != 0)); break;
+        case 132: s->value = a != 0 ? 1 : 0; result = t_sys_ok(0); break;
+        case 133:
+            if ((s->value != 0) == (a != 0)) { s->value = b != 0 ? 1 : 0; result = t_sys_ok(t_json_bool(1)); }
+            else result = t_sys_ok(t_json_bool(0));
+            break;
+    }
+    pthread_mutex_unlock(&p_monitor);
+    return result;
+}

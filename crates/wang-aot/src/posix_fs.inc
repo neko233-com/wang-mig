@@ -243,8 +243,10 @@ static slot_t px_stream(int64_t op, slot_t a, slot_t b, slot_t c) {
     int err = n < 0 ? errno : 0;
     slot_t value = 0;
     if (!err) {
+        TStrBuf chunk = {buf, (int64_t)n, cap};
+        slot_t data = t_utf8_lossy(chunk);
         value = wang_map_new();
-        wang_json_set(value, px_string("data"), t_sys_str(buf, n));
+        wang_json_set(value, px_string("data"), data);
         wang_json_set(value, px_string("eof"), t_json_bool(!n));
     }
     free(buf);
@@ -269,8 +271,23 @@ static slot_t px_metadata(const struct stat *s) {
 }
 
 typedef struct { char **items; size_t len, cap; } PXNames;
+static int px_compare_path(const char *a, const char *b) {
+    /* Component order: descendants of "a" sort before sibling "a-copy". */
+    while (*a && *b) {
+        if (*a == '/' || *b == '/') {
+            if (*a == '/' && *b != '/') return -1;
+            if (*a != '/' && *b == '/') return 1;
+        }
+        if (*a != *b) return (unsigned char)*a < (unsigned char)*b ? -1 : 1;
+        ++a;
+        ++b;
+    }
+    if (*a == *b) return 0;
+    return *a ? 1 : -1;
+}
+
 static int px_compare(const void *a, const void *b) {
-    return strcmp(*(const char *const *)a, *(const char *const *)b);
+    return px_compare_path(*(const char *const *)a, *(const char *const *)b);
 }
 
 /* Never descend into a symlink, including when removing a whole tree.
@@ -533,7 +550,8 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
     if (err) return px_error(err, path);
     PXPath p;
     int allow_link = (op == T_SYS_FS_STAT && !b) || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL;
-    err = px_parent(full, &p, op == T_SYS_FS_MKDIR_ALL, allow_link);
+    int mkdirs = op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_WRITE_TEXT_ATOMIC;
+    err = px_parent(full, &p, mkdirs, allow_link);
     if (!err) {
         err = px_operate(op, p, full, a, b, &result);
         close(p.parent);

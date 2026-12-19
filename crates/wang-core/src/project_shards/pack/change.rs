@@ -1,6 +1,6 @@
 //! Deterministic asset invalidation between two admitted pack descriptors.
 
-use super::{invalid, AssetFingerprint, AssetId, GroupId, GroupRecord, PackDescriptor};
+use super::{AssetFingerprint, AssetId, GroupId, GroupRecord, PackDescriptor};
 use std::{cmp::Ordering, io, iter::FusedIterator};
 
 /// Exact declared content and its indexed position in one stable group.
@@ -51,7 +51,7 @@ impl PackDescriptor {
     /// change even when the asset bytes and its group-relative offset do not.
     pub fn resource_changes_to<'a>(&'a self, next: &'a Self) -> io::Result<ResourceAssetChanges<'a>> {
         if self.namespace != next.namespace {
-            return Err(invalid("resource asset changes require one exact shared namespace"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "resource asset changes require one exact shared namespace"));
         }
         let (previous, next) = if self.digest == next.digest {
             (&[][..], &[][..])
