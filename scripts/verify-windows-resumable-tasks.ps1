@@ -574,13 +574,18 @@ try {
                         if ($scheduled) {
                             Read-Marker $proc 'scheduled converged'
                             Read-Marker $proc 'scheduled alternate pending'
+                            # Baseline holds main, four gated targets, and any
+                            # host-injected threads. After the four gates and
+                            # the parked resumable retire, only main, the
+                            # injected set, and the new gated target remain.
+                            $expectedScoped = $before.Count - 3
                             $deadline = [Diagnostics.Stopwatch]::StartNew()
                             do {
                                 $scoped = Get-Ids $proc
-                                if ($mode -ne 'PE' -or $scoped.Count -eq 2) { break }
-                                Start-Sleep -Milliseconds 1 # only main and the explicitly gated target remain
+                                if ($mode -ne 'PE' -or $scoped.Count -eq $expectedScoped) { break }
+                                Start-Sleep -Milliseconds 1 # only main, host threads and the explicitly gated target remain
                             } while ($deadline.Elapsed.TotalSeconds -lt 5)
-                            if ($mode -eq 'PE' -and $scoped.Count -ne 2) { throw 'PE inherited wait kept a worker' }
+                            if ($mode -eq 'PE' -and $scoped.Count -ne $expectedScoped) { throw "PE inherited wait kept a worker: expected=$expectedScoped scoped=$($scoped.Count) baseline=$($before.Count) inventory=$($inventory -join ',')" }
                             $inventory += $scoped.Count
                             [IO.File]::WriteAllText("$state/$prefix-release-scope", '')
                         }
