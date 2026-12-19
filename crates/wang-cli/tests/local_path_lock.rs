@@ -85,13 +85,13 @@ fn offline_get_checks_local_child_locks_without_writing_a_local_only_root_lock()
     assert!(!lock.exists(), "a path override is not a Git edge");
     fs::write(app.join("wang.toml"), manifest).unwrap();
 
-    let incompatible = b"version = 2\n";
+    let incompatible = b"version = 4\n";
     fs::write(&child_lock, incompatible).unwrap();
     let bad_check = wang(root, &["check", ".", "--error-format", "json"]);
     assert_eq!(bad_check.status.code(), Some(1), "{bad_check:?}");
     let diag: serde_json::Value = serde_json::from_slice(&bad_check.stderr).unwrap();
     let message = diag["message"].as_str().unwrap();
-    assert!(message.contains("unsupported dependency lock version 2")
+    assert!(message.contains("unsupported dependency lock version 4")
         && message.contains("library") && message.contains("wang.lock"), "{diag}");
     for args in versions {
         let missing = wang(root, args);
