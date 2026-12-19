@@ -7184,14 +7184,35 @@ static void t_win_rt_set(slot_t m, const char *key, slot_t value) {
     wang_json_set((int64_t)m, t_sys_str(key, (int64_t)strlen(key)), value);
 }
 
+/* Freestanding Windows PEs only import kernel32 symbols, so parse the
+   environment value locally instead of pulling in CRT strtol. */
+static int64_t t_win_parse_positive(const char *data, int64_t len, int64_t fallback) {
+    if (!data || len <= 0) return fallback;
+    int64_t i = 0;
+    while (i < len && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n')) ++i;
+    int negative = 0;
+    if (i < len && (data[i] == '+' || data[i] == '-')) {
+        negative = data[i] == '-';
+        ++i;
+    }
+    int64_t value = 0;
+    int digits = 0;
+    while (i < len && data[i] >= '0' && data[i] <= '9') {
+        int digit = data[i] - '0';
+        if (value > (9223372036854775807LL - digit) / 10) return fallback;
+        value = value * 10 + digit;
+        digits = 1;
+        ++i;
+    }
+    return digits && !negative && value > 0 ? value : fallback;
+}
+
 static int64_t t_win_env_i64(const char *name, int64_t fallback) {
     slot_t value = t_win_env(name, (int64_t)strlen(name));
     if (!value) return fallback;
     TWangStr *s = (TWangStr *)(intptr_t)value;
     if (!s->data || !s->len) return fallback;
-    char *end = 0;
-    long parsed = strtol(s->data, &end, 10);
-    return end != s->data && parsed > 0 ? (int64_t)parsed : fallback;
+    return t_win_parse_positive(s->data, s->len, fallback);
 }
 
 static slot_t t_win_rt_platform(void) {
