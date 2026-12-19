@@ -48,6 +48,7 @@ impl Fixture {
         }
         vars.insert("WANG_HOME", root.join("cache").into());
         for key in ["SYSTEMROOT", "WINDIR"] { vars.insert(key, system.clone().into()); }
+        vars.insert("SystemDrive", env::var_os("SystemDrive").unwrap_or_else(|| "C:".into()));
         vars.insert("PATH", env::join_paths([git.parent().unwrap().to_owned(), system.join("System32")]).unwrap());
         vars.insert("GIT_CONFIG_GLOBAL", empty.into());
         for (key, value) in [
@@ -60,8 +61,10 @@ impl Fixture {
         ] {
             vars.insert(key, value.into());
         }
+        let mut entries: Vec<_> = vars.into_iter().collect();
+        entries.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
         let mut environment = Vec::new();
-        for (key, value) in vars {
+        for (key, value) in entries {
             environment.extend(key.encode_utf16());
             environment.push('=' as u16);
             environment.extend(value.encode_wide());
