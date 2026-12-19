@@ -15,6 +15,7 @@ pub mod foundation;
 pub mod editor;
 pub mod edit_plan;
 pub mod formatter;
+pub mod hybrid;
 pub mod host;
 mod hot_schema;
 pub mod interp;

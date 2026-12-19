@@ -11,6 +11,14 @@
 - **超快编译与并行/SIMD**：workspace 多成员构建默认并行（`WANG_BUILD_JOBS` 可调）；热点字节/字符串扫描优先 SSE2/NEON 等真实 SIMD（解释器 `simd_bytes` 与 AOT C 运行时同步维护）；打包速度改动必须给出实测前后耗时。
 - **100% 落地 PLAN 与引擎能力**：Wang 语言、官方库、BlackEngine 引擎与最新能力配套推进；不以规划代替实测。
 
+## 0.1 混合 AOT 与 WangLib 规范（2026-12-19，不可逆地基）
+
+- **Wang 语言必须在兄弟目录**：引擎/消费方仓库的 `../wang` 是唯一约定位置；不存在就浅克隆 `git clone --depth 1 https://github.com/neko233-com/wang.git ../wang`，禁止把语言仓库嵌进引擎仓库。
+- **唯一真源**：`CheckedProject` / checked typed HIR 是两个后端的唯一来源；`wanglib/2`（`WANGLIB\x02`）是发行形态的完整镜像 + WBC v1 字节码 + safepoint 栈图 + 可选源码，`wanglib/1` 源码归档不兼容，按魔数分流。
+- **P0 地基代码在 `crates/wang-core/src/hybrid/`**：`abi.rs`（WyABI v1、`classify`、`MethodTable`、代际 `HandleTable`）、`image.rs`（`wangmeta`、`compute_struct_layout`、`layout_hash`、`InstantiationTable`）、`stackmap.rs`（safepoint + 根扫描）、`bytecode.rs`（WBC v1、双遍验证器、参考解释器）、`container.rs`（`wanglib/2`）。规范全文：`openspec/changes/wanglib-hybrid-aot/design.md`。
+- **红线**：改调用约定/布局必须递增 `WY_ABI_VERSION`；AOT 与 VM 必须共用 `classify`、`compute_struct_layout`、`layout_hash`，不得各自推导；`wangmeta` 不裁剪，泛型定义全量保留、闭合按 `InstantiationTable` 按需实例化；跨 AOT/VM 长期存活的引用只放 `HandleTable`；解释器写引用前槽位必须是 `Ref` 并有 safepoint 栈图；热更覆盖范围仅限镜像 `exports` 公共 API，`MethodTable::rebind` 的 generation 必须严格递增。
+- **持续开发节奏**：不写「强制一小时」。单轮交付不足 10 分钟就继续推进到至少 10 分钟；多个任务连续做，不做一个就停；每项任务必须有验收与收敛条件，不做无意义超时拖延。
+
 ## 1. 从哪个文档开始
 
 1. [实现策略](docs/implementation-policy.md) → [25 项基础契约](docs/foundation.md) → [当前计划](PLAN.md)。

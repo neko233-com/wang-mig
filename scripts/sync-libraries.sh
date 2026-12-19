@@ -28,7 +28,7 @@ while IFS=$'\t' read -r name rel remote; do
   target="$ROOT/$rel"
   if [[ ! -d "$target" ]]; then
     echo "[clone] $name"
-    if ! git clone "$remote" "$target"; then
+    if ! git clone --depth 1 "$remote" "$target"; then
       failures+=("$name")
       echo "[missing] cannot clone $name" >&2
     fi
@@ -44,7 +44,7 @@ while IFS=$'\t' read -r name rel remote; do
     continue
   fi
   echo "[pull] $name"
-  if ! git -C "$target" fetch --tags origin || ! git -C "$target" pull --ff-only; then
+  if ! git -C "$target" fetch --depth 1 --tags origin || ! git -C "$target" pull --ff-only; then
     failures+=("$name")
     echo "[diverged] $name; resolve manually" >&2
   fi

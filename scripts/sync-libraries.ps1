@@ -21,7 +21,7 @@ foreach ($lib in $catalog.libraries) {
 
     if (-not (Test-Path -LiteralPath $target)) {
         Write-Host "[clone] $name -> $target"
-        & git clone $remote $target
+        & git clone --depth 1 $remote $target
         if ($LASTEXITCODE -ne 0) {
             $failures += $name
             Write-Warning "[missing] cannot clone $name from $remote"
@@ -50,7 +50,7 @@ foreach ($lib in $catalog.libraries) {
     }
 
     Write-Host "[pull] $name from $origin"
-    & git -C $target fetch --tags origin
+    & git -C $target fetch --depth 1 --tags origin
     if ($LASTEXITCODE -ne 0) {
         $failures += $name
         Write-Warning "[missing] cannot fetch $name from $origin"
