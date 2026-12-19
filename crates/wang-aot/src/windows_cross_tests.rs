@@ -20,10 +20,8 @@ fn win64_object(source: &str) -> Vec<u8> {
         false,
     )
     .unwrap();
-    assert!(
-        !compiler.self_link_win64,
-        "a non-Windows host must produce a relocatable cross object"
-    );
+    // On a Windows x64 host this is the local self-link lane, but codegen still
+    // returns a relocatable COFF object before the PE link phase.
     let (bytes, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);

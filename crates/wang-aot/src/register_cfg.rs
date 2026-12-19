@@ -651,7 +651,7 @@ mod tests {
         let build = crate::tests::in_memory_build(source);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
         for key in [
-            "floating", "boolean", "literal", "contextual", "with_call", "with_division", "with_range",
+            "floating", "literal", "contextual", "with_call", "with_division", "with_range",
         ] {
             let key = format!("m0::{key}");
             assert!(checked_scalar_register_graph(
@@ -659,6 +659,14 @@ mod tests {
             ).is_none(), "{key} unexpectedly admitted");
             assert_eq!(lower(&mut compiler, &key).1, 0, "{key} must keep structured lowering");
         }
+        // Exact Bool-to-integer conversion is now executed by the shared
+        // scalar register emitter rather than the structured fallback.
+        let boolean = "m0::boolean";
+        let graph = checked_scalar_register_graph(
+            compiler.program, &compiler.program.functions[boolean],
+        ).expect("exact Bool-to-int8 uses the checked scalar graph");
+        let expected = graph.instructions().len();
+        assert_eq!(lower(&mut compiler, boolean).1, expected);
     }
 
     fn successors(func: &Function, block: Block) -> Vec<Block> {
@@ -1499,16 +1507,16 @@ mod tests {
         "#;
         let build = crate::tests::in_memory_build(source);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let graph = checked_scalar_register_graph(&build.program, &build.program.functions["m0::collect"]).unwrap();
+        assert!(CheckedLoops::checked(&graph).unwrap().terminal_numeric);
+        let (func, emitted) = lower(&mut compiler, "m0::collect");
+        assert_eq!(emitted, graph.instructions().len(), "emit the whole checked scalar graph");
         let runtime_id = |id| match id {
             RuntimeId::Slot(index) => compiler.runtime.imports[index].bound.unwrap().as_u32(),
             RuntimeId::Bound(id) => id.as_u32(),
         };
         let fail = runtime_id(compiler.runtime.fail);
         let cancel = runtime_id(compiler.runtime.cancel_check);
-        let graph = checked_scalar_register_graph(&build.program, &build.program.functions["m0::collect"]).unwrap();
-        assert!(CheckedLoops::checked(&graph).unwrap().terminal_numeric);
-        let (func, emitted) = lower(&mut compiler, "m0::collect");
-        assert_eq!(emitted, graph.instructions().len(), "emit the whole checked scalar graph");
 
         let calls = func.layout.blocks().flat_map(|block|
             direct_calls(&func, block).into_iter().map(move |(inst, id)| (block, inst, id)))
@@ -1586,8 +1594,6 @@ mod tests {
         "#;
         let build = crate::tests::in_memory_build(source);
         let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let cancel = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
-            .and_then(|entry| entry.bound).unwrap().as_u32();
         let width = Integer::Signed(IntTy::I32);
         for key in ["m0::fold_range", "m0::fold_while"] {
             let graph = checked_scalar_register_graph(&build.program, &build.program.functions[key]).unwrap();
@@ -1598,6 +1604,8 @@ mod tests {
                 ScalarRegisterOp::Binary { operator: BinOp::Add, width: Some(actual), .. }
                     if *actual == width)));
             let (func, count) = lower(&mut compiler, key);
+            let cancel = compiler.runtime.imports.iter().find(|entry| entry.name == "wang_cancel_check")
+                .and_then(|entry| entry.bound).expect("lowered loop binds its cancel poll").as_u32();
             assert_eq!(count, graph.instructions().len(), "entire checked graph is emitted");
             let calls = func.layout.blocks().flat_map(|bb| direct_calls(&func, bb))
                 .map(|(_, target)| target).collect::<Vec<_>>();
