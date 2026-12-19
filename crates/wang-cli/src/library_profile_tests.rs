@@ -1,9 +1,10 @@
 //! Exercise both CLI dispatch paths without starting a watcher, VM or subprocess.
 use super::{cmd_build, cmd_build_lib, cmd_check};
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{fs, io::ErrorKind, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
 use wang_core::wanglib;
 
 const MATH: &str = "fn main() { let x = Math.Round(1.5); }";
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 const POLICY: &str = r#"
 [modules]
 allow = ["Math", "Io"]
@@ -22,10 +23,11 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(source: &str, policy: &str) -> Self {
+        let base = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
         let root = (0..128)
-            .find_map(|slot| {
+            .find_map(|offset| {
                 let dir = std::env::temp_dir()
-                    .join(format!("wang-lib-profile-{}-{slot}", std::process::id()));
+                    .join(format!("wang-lib-profile-{}-{}", std::process::id(), base + offset));
                 match fs::create_dir(&dir) {
                     Ok(()) => Some(dir),
                     Err(err) if err.kind() == ErrorKind::AlreadyExists => None,
