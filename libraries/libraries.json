@@ -705,6 +705,28 @@
       "aot": true,
       "tests": 5,
       "description": "Pure Wang LZ4 raw block compression/decompression with bounded decoder; no frame/xxhash/dictionary layer"
+    },
+    {
+      "name": "wang-gltf",
+      "path": "libraries/wang-gltf",
+      "remote": "https://github.com/neko233-com/wang-gltf.git",
+      "tag": "v0.1.0",
+      "local_only": true,
+      "status": "partial",
+      "aot": true,
+      "tests": 4,
+      "description": "glTF 2.0 JSON loader: scenes/nodes/meshes/materials/animation/skin/camera, data URI and accessor decode; no .glb container or sparse accessors"
+    },
+    {
+      "name": "wang-aseprite",
+      "path": "libraries/wang-aseprite",
+      "remote": "https://github.com/neko233-com/wang-aseprite.git",
+      "tag": "v0.1.0",
+      "local_only": true,
+      "status": "partial",
+      "aot": true,
+      "tests": 3,
+      "description": "ASEprite binary sprite parser: frames/layers/cels/tags/palette/slices, zlib cel decode and RGBA compositing; no tilemap cels"
     }
   ]
 }
