@@ -63,7 +63,7 @@
 - B2 已落地（2026-12-20，commit 590b0e4 / 97493d8，Linux x64 VM+native）：
   1. `Result<string,int32>` / `Result<byte[],int32>` / `Result<int32,string>` owned payload：VM `Value::OwnedResult`，AOT refcounted `WangResultBox`（`wang_result_*`），构造/match/`Result.Try`/`IsOk/IsErr/UnwrapOr/ErrorOr` 全链路；`Fs.read_text_try` / `try_read_text_result`。
   2. 回归：`tests/ErrorsStringResult.test.wang` VM 4/4、native 4/4；`f2_inline_result` 6/6、`f2_scalar_sums` 4/4、`f2_wide_result` 5/5、`wang-aot --lib result` 16/16、`f5_query_diagnostics` 4/4。
-  3. 未完成：闭包组合子（当前 Wang 无闭包捕获值模型，属语言特性缺口）、Net 其余读写 Result 化。
+  3. 已完成：`Result.Map`/`MapErr`/`AndThen`/`OrElse` 命名函数引用回调、Net 其余读写 Result 化（`TryTcpSend/TryTcpRecv/TryTcpExchange`）；未完成：匿名闭包捕获模型、string/bytes owned 载荷回调组合子。
 - B3/B5/B6 本轮已复验：`numeric_failure_edges` 6/6、`scoped_task_contract` 8/8、`hot_transactions` 3/3、`hotswap` 2/2、`resumable_task_parity` 5/5、`archive_interface` 27/27；`input_robustness mutation_campaign` 100000 rounds（21.13s，0 crash/hang）通过。`Task<Class>` 类型化任务、闭包、Windows/MSI、H01 static musl、H02 Kiri 超饱和、真实 HTTPS 包源、真机 GPU / macOS / iOS / Android 仍未实现或环境 blocked。
 - 下一批：B3/B4/B5/B6 中可在当前 Linux 环境落地的代码项；外部平台项保持 blocked。
 

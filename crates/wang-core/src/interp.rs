@@ -4287,6 +4287,53 @@ impl<H: Host> Vm<H> {
                 let values = self.eval_args(module, scopes, atomic.operands())?;
                 crate::builtins::call_checked_ordered_atomic(self, atomic.op(), &values, module, span)
             }
+            CallTarget::ResultCombinator { name, input, output, callback_module, callback_name } => {
+                let name = name;
+                let input = input;
+                let output = output;
+                let callback_module = callback_module;
+                let callback_name = callback_name;
+                let [receiver, callback] = plan.arguments() else {
+                    return Err(RuntimeError::new(module, span, "invalid Result combinator operands"));
+                };
+                let value = self.eval(module, scopes, receiver)?;
+                if value.inline_layout() != Some(input) {
+                    return Err(RuntimeError::new(module, span, "Result combinator input layout mismatch"));
+                }
+                let variant = value.inline_variant()
+                    .ok_or_else(|| RuntimeError::new(module, span, "Result combinator expects a Result"))?;
+                let payload = value.inline_payload();
+                let call_callback = match name {
+                    "Result.Map" | "Result.AndThen" => variant == crate::types::InlineVariant::Ok,
+                    "Result.MapErr" | "Result.OrElse" => variant == crate::types::InlineVariant::Err,
+                    _ => false,
+                };
+                if !call_callback {
+                    return Value::sum_value(output, variant, payload.as_ref())
+                        .ok_or_else(|| RuntimeError::new(module, span, "Result combinator output layout mismatch"));
+                }
+                let callback_value = self.eval(module, scopes, callback)?;
+                if !matches!(&callback_value, Value::Fn(f) if f.module == callback_module && f.name == callback_name) {
+                    return Err(RuntimeError::new(module, span, "Result combinator callback must be the checked named function"));
+                }
+                let Some(payload) = payload else {
+                    return Err(RuntimeError::new(module, span, "Result combinator payload missing"));
+                };
+                let mapped = self.call_function(callback_module, callback_name, vec![payload.clone()], span)?;
+                match name {
+                    "Result.Map" => Value::sum_value(output, crate::types::InlineVariant::Ok, Some(&mapped))
+                        .ok_or_else(|| RuntimeError::new(module, span, "Result.Map output layout mismatch")),
+                    "Result.MapErr" => Value::sum_value(output, crate::types::InlineVariant::Err, Some(&mapped))
+                        .ok_or_else(|| RuntimeError::new(module, span, "Result.MapErr output layout mismatch")),
+                    "Result.AndThen" | "Result.OrElse" => {
+                        if mapped.inline_layout() != Some(output) {
+                            return Err(RuntimeError::new(module, span, "Result combinator callback returned the wrong Result layout"));
+                        }
+                        Ok(mapped)
+                    }
+                    _ => Err(RuntimeError::new(module, span, "unknown Result combinator")),
+                }
+            }
             CallTarget::Builtin(name) => {
                 let values = self.eval_args(module, scopes, plan.operands())?;
                 if name == "Reflect.FieldSet" {

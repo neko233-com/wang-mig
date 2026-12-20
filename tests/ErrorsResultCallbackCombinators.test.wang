@@ -1,0 +1,30 @@
+fn double(x: int32) -> int32 { return x * 2; }
+fn to_flag(x: int32) -> bool { return x > 0; }
+fn neg_err(e: int32) -> int16 { return (0 - e) as int16; }
+fn half_step(x: int32) -> Result<int32, int32> {
+    if (x < 0) { return Result.Error(9); }
+    return Result.Ok(x + 1);
+}
+fn recover(e: int32) -> Result<int32, int32> {
+    return Result.Ok(e + 100);
+}
+@Test
+fn combinator_smoke() {
+    let a = Result.Map(Result.Ok(21), double);
+    AssertEq(Result.UnwrapOr(a, 0), 42);
+    let b = Result.Map(Result.Error(7), double);
+    AssertEq(Result.ErrorOr(b, 0), 7);
+    let c = Result.Map(Result.Ok(5), to_flag);
+    AssertEq(Result.UnwrapOr(c, false), true);
+    let d = Result.MapErr(Result.Error(7), neg_err);
+    AssertEq(Result.ErrorOr(d, 0), -7);
+    let e = Result.AndThen(Result.Ok(4), half_step);
+    AssertEq(Result.UnwrapOr(e, 0), 5);
+    let f = Result.AndThen(Result.Ok(-1), half_step);
+    AssertEq(Result.ErrorOr(f, 0), 9);
+    let g = Result.OrElse(Result.Error(3), recover);
+    AssertEq(Result.UnwrapOr(g, 0), 103);
+    let h = Result.OrElse(Result.Ok(8), recover);
+    AssertEq(Result.UnwrapOr(h, 0), 8);
+}
+fn main() { combinator_smoke(); Io.Println("Result callback combinators passed"); }

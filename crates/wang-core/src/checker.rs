@@ -305,6 +305,13 @@ pub enum Res {
     Builtin {
         name: String,
     },
+    ResultCombinator {
+        name: String,
+        input: crate::types::InlineSum,
+        output: crate::types::InlineSum,
+        callback_module: usize,
+        callback_name: String,
+    },
     Compute { op: crate::ir::Compute },
     IntegerShift { op: IntegerShift },
     Fma32 { op: Fma32 },
@@ -925,6 +932,7 @@ fn check_profile(
         profile,
         ordinary_nominal_bounds: profile == ExecutorProfile::Ordinary || stock_ordinary_branch,
         typed_tasks: Default::default(),
+        allow_result_fn_ref: 0,
         modules,
         entry,
         types: vec![Type::Void; total],
@@ -1217,6 +1225,7 @@ struct Checker {
     nominal_bounds: nominal_bound::NominalBounds,
     class_specialization: generic_class::ClassSpecialization,
     checking_channel_payload: bool,
+    allow_result_fn_ref: usize,
 }
 
 impl Checker {
@@ -3307,7 +3316,7 @@ impl Checker {
         if let Some(family) = actual.inline_sum() {
             let context = if self.in_global_init { Some("global initializers") }
                 else if self.async_depth > 0 { Some("async functions") }
-                else if actual.direct_inline_sum().is_none() { Some("inferred containers or function values") }
+                else if actual.direct_inline_sum().is_none() && self.allow_result_fn_ref == 0 { Some("inferred containers or function values") }
                 else if !self.generic_params.is_empty()
                     && (family.owns_rc() || matches!(family.carrier(), crate::types::SumCarrier::SplitU64))
                 {
@@ -3650,8 +3659,9 @@ impl Checker {
                 let direct_wang = matches!(self.resolutions.get(e.id as usize),
                     Some(Res::Fn { is_extern: false, .. }));
                 let result_combinator = matches!(self.resolutions.get(e.id as usize),
-                    Some(Res::Builtin { name }) if matches!(name.as_str(),
-                        "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"));
+                        Some(Res::Builtin { name }) if matches!(name.as_str(),
+                            "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"))
+                    || matches!(self.resolutions.get(e.id as usize), Some(Res::ResultCombinator { .. }));
                 if !direct_wang && !result_combinator {
                     if let Some(family) = self.sum_argument(args) {
                         return self.reject_sum(module, e.span, family, "erased, indirect, builtin or method arguments");
@@ -5833,6 +5843,7 @@ impl Checker {
             }
             Ok(None) => {}
         }
+        let mut result_combinator: Option<Res> = None;
         let ret = match name {
             "Io.Print" | "Io.Println" | "Io.Eprintln" => {
                 if args.len() != 1 {
@@ -6996,6 +7007,98 @@ impl Checker {
                         let ft = self.check_expr(fallback, Some(&errp.ty()));
                         if ft.is_error() { Type::Error } else { errp.ty() }
                     }
+                    "Result.Map" | "Result.MapErr" | "Result.AndThen" | "Result.OrElse" => {
+                        let [r, callback] = args else {
+                            self.error(module, span, format!("`{name}` expects two arguments"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let rt = self.check_expr(r, None);
+                        let Type::InlineSum(input @ InlineSum::Result(okp, errp)) = rt else {
+                            if !rt.is_error() {
+                                self.error(module, r.span, format!(
+                                    "`{name}` expects a Result operand, found `{rt}`"
+                                ));
+                            }
+                            return Some(Type::Error);
+                        };
+                        if input.has_owned_payload() {
+                            self.error_code(module, span, "E_RESULT_COMBINATOR_OWNED",
+                                format!("`{name}` currently requires scalar Result payloads; unwrap string/bytes payloads explicitly"));
+                            return Some(Type::Error);
+                        }
+                        self.allow_result_fn_ref += 1;
+                        let ct = self.check_expr(callback, None);
+                        self.allow_result_fn_ref -= 1;
+                        let Type::Fn(cparams, cret) = ct.clone() else {
+                            self.error(module, callback.span, format!(
+                                "`{name}` expects a named function reference, found `{ct}`"
+                            ));
+                            return Some(Type::Error);
+                        };
+                        let (arg_ty, want_ok) = match name {
+                            "Result.Map" | "Result.AndThen" => (okp.ty(), okp.ty()),
+                            _ => (errp.ty(), errp.ty()),
+                        };
+                        if cparams.len() != 1 || !assignable(&cparams[0], &arg_ty) {
+                            self.error(module, callback.span, format!(
+                                "`{name}` callback must take one `{arg_ty}` value"
+                            ));
+                            return Some(Type::Error);
+                        }
+                        let Some(Res::FnRef { module: cm, name: cn }) = self.resolutions.get(callback.id as usize).cloned() else {
+                            self.error(module, callback.span, format!(
+                                "`{name}` requires a named function reference callback"
+                            ));
+                            return Some(Type::Error);
+                        };
+                        let want_same = match name {
+                            "Result.Map" | "Result.MapErr" => None,
+                            "Result.AndThen" => Some((false, errp)),
+                            _ => Some((true, okp)),
+                        };
+                        let layout = if let Some((same_ok, keep)) = want_same {
+                            let Type::InlineSum(outer @ InlineSum::Result(o2, e2)) = *cret.clone() else {
+                                self.error(module, callback.span, format!(
+                                    "`{name}` callback must return a Result, found `{cret}`"
+                                ));
+                                return Some(Type::Error);
+                            };
+                            let same = if same_ok { o2 == keep } else { e2 == keep };
+                            if !same {
+                                let label = if same_ok { "Ok" } else { "Error" };
+                                self.error(module, callback.span, format!(
+                                    "`{name}` callback must preserve the input {label} payload type"
+                                ));
+                                return Some(Type::Error);
+                            }
+                            outer
+                        } else {
+                            let built = if name == "Result.Map" {
+                                InlineSum::from_result_types(&cret, &errp.ty())
+                            } else {
+                                InlineSum::from_result_types(&okp.ty(), &cret)
+                            };
+                            let Some(layout) = built else {
+                                self.error(module, callback.span, format!(
+                                    "`{name}` callback returns unsupported Result payload `{cret}`"
+                                ));
+                                return Some(Type::Error);
+                            };
+                            layout
+                        };
+                        let _ = want_ok;
+                        if layout.has_owned_payload() {
+                            self.error_code(module, span, "E_RESULT_COMBINATOR_OWNED",
+                                format!("`{name}` currently requires scalar Result payloads; unwrap string/bytes payloads explicitly"));
+                            return Some(Type::Error);
+                        }
+                        result_combinator = Some(Res::ResultCombinator {
+                            name: name.to_owned(), input, output: layout,
+                            callback_module: cm, callback_name: cn,
+                        });
+                        Type::InlineSum(layout)
+                    }
                     _ => {
                         self.error(module, span, format!("builtin namespace `Result` has no function `{}`", &name[7..]));
                         Type::Error
@@ -7025,7 +7128,11 @@ impl Checker {
         {
             self.error(module, span, format!("`{name}` cannot accept SIMD vector arguments (`int32x4` or `float32x4`)"));
         }
-        self.set_res(id, Res::Builtin { name: name.to_owned() });
+        if let Some(res) = result_combinator {
+            self.set_res(id, res);
+        } else {
+            self.set_res(id, Res::Builtin { name: name.to_owned() });
+        }
         Some(ret)
     }
 }

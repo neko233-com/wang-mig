@@ -239,6 +239,8 @@ impl Scan {
                         | CallTarget::ReadWindow { module, reader: name }
                         | CallTarget::WriteWindow { module, writer: name } => Some(format!("m{module}::{name}")),
                         CallTarget::UserMethod { key, .. } => Some(key.to_string()),
+                        CallTarget::ResultCombinator { callback_module, callback_name, .. } =>
+                            Some(format!("m{callback_module}::{callback_name}")),
                         CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. }
                         | CallTarget::IntegerShift(_) | CallTarget::Fma32 | CallTarget::Simd(_) | CallTarget::InlineSum { .. }
                         | CallTarget::PayloadCase(_) | CallTarget::InterfaceMethod { .. } => None,

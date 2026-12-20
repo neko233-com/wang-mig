@@ -413,9 +413,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
         Type::InlineSum(layout) => inline_sum::register(*layout),
-        Type::RcOption(_) => {
-            return Err("AOT does not support the optional class reference carrier yet".into());
-        }
+        Type::RcOption(_) => ClTy::I64,
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
@@ -4444,6 +4442,65 @@ impl<'a> AotCompiler<'a> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
         match plan.target {
+            CallTarget::ResultCombinator { name, input, output, .. } => {
+                use wang_core::types::{InlineSum, InlineVariant};
+                let [receiver, callback] = args else {
+                    return Err("AOT Result combinator expects two operands".into());
+                };
+                if input.has_owned_payload() || output.has_owned_payload() {
+                    return Err("AOT Result combinator requires scalar Result payloads".into());
+                }
+                let key = self.fn_key_of(callback)
+                    .ok_or_else(|| format!("AOT `{name}` requires a named function callback"))?;
+                let (callee_id, sig) = self.funcs.get(&key).cloned()
+                    .ok_or_else(|| format!("AOT callback `{key}` was not compiled"))?;
+                if sig.params.len() != 1 || sig.returns.len() != 1 {
+                    return Err(format!("AOT callback `{key}` must take and return one value"));
+                }
+                let callee = self.module.declare_func_in_func(callee_id, builder.func);
+                let rty = self.expr_type(receiver.id)?;
+                let raw = self.expr(builder, state, receiver)?;
+                let release_raw = state.temps.contains(&raw);
+                let want = match name {
+                    "Result.Map" | "Result.AndThen" => InlineVariant::Ok,
+                    _ => InlineVariant::Err,
+                };
+                let matched = inline_sum::is_variant(builder, input, raw, want);
+                let call_block = builder.create_block();
+                let pass_block = builder.create_block();
+                let done = builder.create_block();
+                builder.append_block_param(done, types::I64);
+                builder.ins().brif(matched, call_block, &[], pass_block, &[]);
+                builder.switch_to_block(call_block);
+                let (payload, _codec) = inline_sum::payload(builder, input, raw, want)?;
+                let arg = self.coerce_sig_arg(builder, payload, sig.params[0].value_type);
+                let call = builder.ins().call(callee, &[arg]);
+                let mapped_raw = builder.inst_results(call)[0];
+                let mapped = self.coerce_sig_arg(builder, mapped_raw, types::I64);
+                let called = match name {
+                    "Result.Map" => inline_sum::pack(builder, output, InlineVariant::Ok, Some(mapped))?,
+                    "Result.MapErr" => inline_sum::pack(builder, output, InlineVariant::Err, Some(mapped))?,
+                    "Result.AndThen" | "Result.OrElse" => mapped,
+                    _ => return Err("AOT unknown Result combinator".into()),
+                };
+                builder.ins().jump(done, &[BlockArg::Value(called)]);
+                builder.switch_to_block(pass_block);
+                let variant = match name {
+                    "Result.Map" => InlineVariant::Err,
+                    "Result.MapErr" => InlineVariant::Ok,
+                    "Result.AndThen" => InlineVariant::Err,
+                    _ => InlineVariant::Ok,
+                };
+                let (payload, _codec) = inline_sum::payload(builder, input, raw, variant)?;
+                let passed = inline_sum::pack(builder, output, variant, Some(payload))?;
+                builder.ins().jump(done, &[BlockArg::Value(passed)]);
+                builder.switch_to_block(done);
+                let result = builder.block_params(done)[0];
+                if release_raw {
+                    self.own(builder, drop_op(&rty).unwrap_or(0), raw, None);
+                }
+                Ok(result)
+            }
             CallTarget::Function { module, name, .. }
             | CallTarget::Extension { module, name, .. } => {
                 if let Some(proof) = wang_core::ir::checked_direct_temporary_call(self.program, call_expr) {
@@ -7846,7 +7903,7 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_) | CallTarget::Fma32
+                CallTarget::Builtin(_) | CallTarget::ResultCombinator { .. } | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_) | CallTarget::Fma32
                 | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)

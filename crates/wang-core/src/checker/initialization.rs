@@ -602,6 +602,9 @@ impl<'a, 'm> Scan<'a, 'm> {
             // These checked operations have no synchronous unnamed Wang
             // body. Spawn's operands were visited before leaving the scan;
             // runtime worker launch is not a call into this cold frame.
+            CallTarget::ResultCombinator { callback_module, callback_name, .. } => {
+                self.project.functions.get(&format!("m{callback_module}::{callback_name}"))
+            }
             CallTarget::Builtin(_) | CallTarget::BuiltinMethod { .. }
             | CallTarget::IntegerShift(_) | CallTarget::Fma32 | CallTarget::Simd(_)
             | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => return CallEffect::NoInvoke,
