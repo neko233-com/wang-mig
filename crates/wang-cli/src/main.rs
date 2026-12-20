@@ -1666,6 +1666,9 @@ fn profile_rows(state: &AnalysisState, top: usize) -> Vec<serde_json::Value> {
                 "calls": entry.calls,
                 "total_ms": total_ms,
                 "avg_us": avg_us,
+                "module": entry.module,
+                "start": entry.start,
+                "end": entry.end,
             })
         })
         .collect()
@@ -1693,6 +1696,8 @@ fn analysis_json(
         "error_detail": state.error_detail,
         "elapsed_ms": elapsed,
         "profile": profile_rows(state, top),
+        "edges": state.edges,
+        "allocations": state.allocations,
     });
     if let Some(stdout) = stdout {
         doc["stdout"] = serde_json::Value::String(stdout.to_string());

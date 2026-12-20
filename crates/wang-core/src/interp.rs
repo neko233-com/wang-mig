@@ -1300,7 +1300,23 @@ impl<H: Host> Vm<H> {
         module: usize,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        self.require_committed_effect(PublicationEffect::Builtin(name), module, span)
+        self.require_committed_effect(PublicationEffect::Builtin(name), module, span)?;
+        // Execution-time backstop: the checked program's referenced module set
+        // was already re-checked at load, but a narrowed policy installed after
+        // load (or a future lazy/plugin admission) must still deny a disabled
+        // namespace at call time. The open default (`None`) stays unrestricted.
+        if let Some(allowed) = &self.allowed_modules {
+            let root = name.split('.').next().unwrap_or(name);
+            if !allowed.contains(root) {
+                return Err(RuntimeError::new(
+                    module,
+                    span,
+                    format!("builtin module `{root}` is disabled by the project module policy"),
+                )
+                .with_code("E_MODULE_DENIED"));
+            }
+        }
+        Ok(())
     }
 
     #[inline]
@@ -2483,7 +2499,10 @@ impl<H: Host> Vm<H> {
         }
         let result = run(self);
         if let Some((shared, tag, started)) = profile {
-            Profiler::record_shared(&shared, &tag, &f.key, started.elapsed());
+            Profiler::record_shared(
+                &shared, &tag, &f.key, started.elapsed(),
+                f.module, f.span.start, f.span.end,
+            );
         }
         if let Some(sink) = &analysis {
             sink.exit();

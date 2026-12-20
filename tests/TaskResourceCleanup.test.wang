@@ -1,0 +1,95 @@
+fn ready_child(ready: Channel<int>, release: Channel<int>, results: Channel<int>) {
+    ready.Send(1);
+    let value = release.Receive();
+    results.Send(value);
+}
+
+fn panic_child() {
+    Panic("cleanup-failure");
+}
+
+fn sibling(release: Channel<int>, results: Channel<int>) {
+    let value = release.Receive();
+    results.Send(value);
+}
+
+fn failure_tree(release: Channel<int>, results: Channel<int>, tasks: Channel<Task>) {
+    tasks.Send(Task.LaunchFallible(panic_child));
+    tasks.Send(Task.LaunchScoped(sibling, release, results));
+}
+
+fn marker(results: Channel<int>, value: int) {
+    results.Send(value);
+}
+
+// Positive: a completed scoped child publishes its result, and the parent
+// joins the whole scope before the result is observed.
+@Test
+fn completed_scoped_child_publishes_its_result() {
+    let ready: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let parent = Task.LaunchScoped(ready_child, ready, release, results);
+    AssertEq(ready.Receive(), 1);
+    release.Send(42);
+    Assert(parent.Join());
+    Assert(parent.IsCompleted());
+    AssertEq(results.Len(), 1);
+    AssertEq(results.Receive(), 42);
+}
+
+// Negative: a cancelled scoped child publishes nothing. Its pending capture
+// and scope reservation are retired without a terminal result on the result
+// channel.
+@Test
+fn cancelled_scoped_child_leaves_no_published_result() {
+    let ready: Channel<int> = Channel.Create(1);
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let parent = Task.LaunchScoped(ready_child, ready, release, results);
+    AssertEq(ready.Receive(), 1);
+    Assert(parent.Cancel());
+    Assert(!parent.Join());
+    Assert(parent.IsCancelled());
+    AssertEq(results.Len(), 0);
+}
+
+// Negative: a failed child does not cancel its sibling and publishes no
+// result to the shared result channel.
+@Test
+fn failed_child_does_not_publish_and_leaves_sibling_running() {
+    let release: Channel<int> = Channel.Create(1);
+    let results: Channel<int> = Channel.Create(1);
+    let tasks: Channel<Task> = Channel.Create(2);
+    let root = Task.LaunchScoped(failure_tree, release, results, tasks);
+    let failure = tasks.Receive();
+    let sibling_task = tasks.Receive();
+    Assert(!failure.Join());
+    Assert(failure.IsFailed());
+    Assert(!failure.IsCancelled());
+    Assert(!root.IsDone());
+    Assert(!sibling_task.IsCancelled());
+    release.Send(99);
+    Assert(!root.Join());
+    Assert(root.IsFailed());
+    Assert(!root.IsCancelled());
+    Assert(sibling_task.Join());
+    Assert(sibling_task.IsCompleted());
+    AssertEq(results.Len(), 1);
+    AssertEq(results.Receive(), 99);
+}
+
+// Retired slots from completed and cancelled children are reused: a later
+// scoped launch in the same scope still admits and completes.
+@Test
+fn retired_slots_do_not_leak_across_relaunches() {
+    let results: Channel<int> = Channel.Create(2);
+    let first = Task.LaunchScoped(marker, results, 1);
+    Assert(first.Join());
+    Assert(first.IsCompleted());
+    AssertEq(results.Receive(), 1);
+    let second = Task.LaunchScoped(marker, results, 2);
+    Assert(second.Join());
+    Assert(second.IsCompleted());
+    AssertEq(results.Receive(), 2);
+}

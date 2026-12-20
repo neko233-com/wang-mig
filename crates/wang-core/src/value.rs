@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value as JsonValue;
@@ -678,10 +678,23 @@ impl HeapRegistry {
 
 thread_local! {
     static HEAP: RefCell<HeapRegistry> = const { RefCell::new(HeapRegistry::new()) };
+    /// Total tracked Wang heap slots ever allocated on this thread. Unlike
+    /// [`heap_live_count`] this never decreases: it is the runtime evidence
+    /// for a zero-allocation contract (no allocation is charged back when a
+    /// slot dies).
+    static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
 }
 
 fn track(slot: HeapSlot) {
+    ALLOC_COUNT.with(|count| count.fetch_add(1, Ordering::Relaxed));
     HEAP.with(|heap| heap.borrow_mut().track(slot));
+}
+
+/// Total tracked Wang heap allocations on the current thread since process
+/// start. Runtime evidence for the `@NoAlloc` contract: an annotated body must
+/// not raise this counter between entry and exit.
+pub fn heap_alloc_count() -> u64 {
+    ALLOC_COUNT.with(|count| count.load(Ordering::Relaxed))
 }
 
 impl HeapSlot {

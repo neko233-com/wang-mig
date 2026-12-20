@@ -1,0 +1,33 @@
+// Nullability contract gold vector: Option<T> models absence, the exhaustive
+// match is the only unwrap, and both optional variants round-trip. VM and
+// native backends run the same checked program.
+
+fn pick(present: bool, payload: int32) -> Option<int32> {
+    if (present) {
+        return Option.Some(payload);
+    }
+    return Option.None();
+}
+
+@Test
+fn match_unwraps_some_and_defaults_none() {
+    let some = pick(true, 21);
+    let none: Option<int32> = pick(false, 99);
+    AssertEq(match (some) { Option.Some(x) => x, Option.None() => 0 }, 21);
+    AssertEq(match (none) { Option.Some(x) => x, Option.None() => -1 }, -1);
+    Assert(some == Option.Some(21));
+    Assert(none == pick(false, 1));
+    Assert(some != none);
+}
+
+@Test
+fn optional_return_round_trips_both_variants() {
+    AssertEq(match (pick(true, 5)) { Option.Some(x) => x, Option.None() => 0 }, 5);
+    AssertEq(match (pick(false, 5)) { Option.Some(x) => x, Option.None() => 0 }, 0);
+}
+
+fn main() {
+    match_unwraps_some_and_defaults_none();
+    optional_return_round_trips_both_variants();
+    Io.Println("nullability contract passed");
+}

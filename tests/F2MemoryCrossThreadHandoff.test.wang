@@ -1,0 +1,61 @@
+// Memory contract: only movable values or explicitly safe shared handles may
+// cross a task boundary. This fixture is the positive matrix: scalars, text,
+// fixed arrays, channels, task handles and `Arc<int64>` round-trip to a
+// launched worker and are observed after Join. The negative matrix (class
+// handle, `Rc`, `Weak`, arena reference, `Arc<class>`, map/set/queue, bytes,
+// memview, json, function reference) is rejected by the copyable-payload
+// transport; its runtime traps are pinned in the Rust regression tests.
+// Each worker keeps at most four arguments, matching the AOT task-launch limit.
+
+fn scalar_worker(n: int64, flag: bool, reply: Channel<int64>) {
+    var add: int64 = 0;
+    if (flag) {
+        add = 1;
+    }
+    reply.Send(n + add);
+}
+
+fn text_worker(text: string, nums: [int64], reply: Channel<int64>, echo: Channel<string>) {
+    echo.Send(text);
+    reply.Send(nums[0] + nums[1]);
+}
+
+fn arc_worker(shared: Arc<int64>, reply: Channel<int64>) {
+    reply.Send(shared.Get());
+}
+
+fn idle() {}
+
+fn task_observer(known: Task, reply: Channel<bool>) {
+    reply.Send(known.IsDone());
+}
+
+@Test
+fn movable_values_and_safe_handoffs_cross_task_boundaries() {
+    let reply: Channel<int64> = Channel.Create(4);
+    let echo: Channel<string> = Channel.Create(1);
+
+    let scalar = Task.Launch(scalar_worker, 40, true, reply);
+    AssertEq(reply.Receive(), 41);
+
+    let text = Task.Launch(text_worker, "n", [1, 2], reply, echo);
+    AssertEq(reply.Receive(), 3);
+    AssertEq(echo.Receive(), "n");
+
+    let owner: Arc<int64> = Arc.New(77);
+    let before = owner.StrongCount();
+    let arc = Task.Launch(arc_worker, owner, reply);
+    AssertEq(reply.Receive(), 77);
+
+    let known = Task.Launch(idle);
+    Assert(known.Join());
+    let observed: Channel<bool> = Channel.Create(1);
+    let observer = Task.Launch(task_observer, known, observed);
+    Assert(observed.Receive());
+
+    Assert(scalar.Join());
+    Assert(text.Join());
+    Assert(arc.Join());
+    Assert(observer.Join());
+    AssertEq(owner.StrongCount(), before);
+}

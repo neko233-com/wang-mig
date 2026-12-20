@@ -1,0 +1,32 @@
+fn blocked(gate: Channel<int>) {
+    gate.Receive();
+}
+
+// A scoped parent owns its child: it cannot finish while the child is still
+// blocked, even though no second join is issued from outside.
+@Test
+fn scoped_parent_blocks_until_its_child_releases() {
+    let gate: Channel<int> = Channel.Create(1);
+    let scoped = Task.LaunchScoped(blocked, gate);
+    Assert(!scoped.IsDone());
+    gate.Send(1);
+    Assert(scoped.Join());
+    Assert(scoped.IsCompleted());
+}
+
+// A detached (legacy) child has no parent scope link. The root proceeds
+// without joining it; any later drain when the process exits is not a
+// structured-concurrency join and does not observe the child's cancellation
+// ancestry through the launcher.
+@Test
+fn detached_child_has_no_parent_scope_link() {
+    let gate: Channel<int> = Channel.Create(1);
+    let detached = Task.Launch(blocked, gate);
+    Assert(!detached.IsDone());
+    Assert(!detached.IsCancelled());
+    // Release the detached child so the scheduler drain has no blocked work.
+    gate.Send(1);
+    Assert(detached.Join());
+    Assert(detached.IsCompleted());
+}
+

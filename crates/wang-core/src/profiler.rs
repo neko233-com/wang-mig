@@ -6,12 +6,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
-/// One profiled function: call count and inclusive wall time.
+/// One profiled function: call count and inclusive wall time, plus the
+/// checked module and source range the declaration lives in (zero when the
+/// recorder did not supply attribution).
 #[derive(Clone, Debug)]
 pub struct ProfileEntry {
     pub name: String,
     pub calls: u64,
     pub total: Duration,
+    pub module: usize,
+    pub start: u32,
+    pub end: u32,
 }
 
 /// Aggregated samples shared by a profiled VM and its admitted worker jobs.
@@ -35,13 +40,24 @@ impl SharedInner {
         }
     }
 
-    fn commit(&mut self, tag: &str, name: &str, elapsed: Duration) {
+    fn commit(
+        &mut self,
+        tag: &str,
+        name: &str,
+        elapsed: Duration,
+        module: usize,
+        start: u32,
+        end: u32,
+    ) {
         self.samples += 1;
         *self.worker_samples.entry(tag.to_string()).or_insert(0) += 1;
         let entry = self.entries.entry(name.to_string()).or_insert_with(|| ProfileEntry {
             name: name.to_string(),
             calls: 0,
             total: Duration::ZERO,
+            module,
+            start,
+            end,
         });
         entry.calls += 1;
         entry.total += elapsed;
@@ -168,22 +184,26 @@ impl Profiler {
             return;
         }
         let mut guard = self.inner.inner.lock().expect("profiler poisoned");
-        guard.commit(&self.tag, name, elapsed);
+        guard.commit(&self.tag, name, elapsed, 0, 0, 0);
     }
 
     /// Record directly into a shared sink from a worker VM that has no owned
-    /// `Profiler` instance.
+    /// `Profiler` instance. `module`/`start`/`end` attribute the declaration to
+    /// its checked module and source range.
     pub fn record_shared(
         inner: &SharedProfiler,
         tag: &str,
         name: &str,
         elapsed: Duration,
+        module: usize,
+        start: u32,
+        end: u32,
     ) {
         if !inner.should_keep() {
             return;
         }
         let mut guard = inner.inner.lock().expect("profiler poisoned");
-        guard.commit(tag, name, elapsed);
+        guard.commit(tag, name, elapsed, module, start, end);
     }
 
     /// Set the deterministic down-sampling rate on the shared sink.
@@ -551,9 +571,9 @@ mod tests {
     #[test]
     fn shared_sink_merges_tags() {
         let shared = activate_global();
-        Profiler::record_shared(&shared, "main", "m0::main", Duration::from_micros(100));
-        Profiler::record_shared(&shared, "worker-0", "m0::worker", Duration::from_micros(50));
-        Profiler::record_shared(&shared, "worker-1", "m0::worker", Duration::from_micros(50));
+        Profiler::record_shared(&shared, "main", "m0::main", Duration::from_micros(100), 0, 0, 0);
+        Profiler::record_shared(&shared, "worker-0", "m0::worker", Duration::from_micros(50), 0, 0, 0);
+        Profiler::record_shared(&shared, "worker-1", "m0::worker", Duration::from_micros(50), 0, 0, 0);
         let profiler = Profiler::attach(shared, "main");
         assert_eq!(profiler.samples(), 3);
         assert_eq!(profiler.workers(), 3);

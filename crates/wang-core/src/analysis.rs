@@ -21,6 +21,12 @@ pub struct AnalysisState {
     pub elapsed_ms: f64,
     pub profile: Vec<ProfileEntry>,
     pub updated_ms: u128,
+    /// Call-tree edges observed so far: `(caller, callee)` qualified names,
+    /// deduplicated and sorted. Reconstructs the call tree behind the profile.
+    pub edges: Vec<(String, String)>,
+    /// Total tracked Wang heap allocations on this thread at snapshot time.
+    /// Runtime evidence for the `@NoAlloc` contract.
+    pub allocations: u64,
 }
 
 impl AnalysisState {
@@ -37,6 +43,7 @@ struct PublishedAnalysis {
     view: AnalysisState,
     live_profiler: Option<Weak<SharedProfilerState>>,
     finished_profile: Option<Arc<Vec<ProfileEntry>>>,
+    edges: Vec<(String, String)>,
 }
 
 impl PublishedAnalysis {
@@ -73,6 +80,7 @@ impl AnalysisSink {
                 },
                 live_profiler: None,
                 finished_profile: None,
+                edges: Vec::new(),
             })),
             calls: Arc::new(AtomicU64::new(0)),
             register_calls: Arc::new(AtomicU64::new(0)),
@@ -90,6 +98,10 @@ impl AnalysisSink {
     pub fn enter(&self, function: &str) {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let mut published = self.state.lock().expect("analysis state poisoned");
+        let parent = published.view.stack.last().cloned();
+        if let Some(parent) = parent {
+            published.edges.push((parent, function.to_string()));
+        }
         let state = &mut published.view;
         state.stack.push(function.to_string());
         state.status = "running".to_string();
@@ -131,6 +143,8 @@ impl AnalysisSink {
         let profile = Arc::new(profile);
         let mut published = self.state.lock().expect("analysis state poisoned");
         published.live_profiler = None;
+        // Call-tree edges are structural (not a live stack) and survive finish
+        // alongside the frozen profile so a terminal report can rebuild the tree.
         let retired = published.finished_profile.replace(profile);
         let state = &mut published.view;
         state.status = status.to_string();
@@ -149,14 +163,17 @@ impl AnalysisSink {
     }
 
     pub fn snapshot(&self) -> AnalysisState {
-        let (mut state, live, mut frozen) = {
+        let (mut state, live, mut frozen, mut edges) = {
             let published = self.state.lock().expect("analysis state poisoned");
             (
                 published.view.clone(),
                 published.active_profiler(),
                 published.finished_profile.clone(),
+                published.edges.clone(),
             )
         };
+        edges.sort();
+        edges.dedup();
         if let Some(source) = live {
             // Do not hold the analysis mutex while reading/sorting profiler rows.
             let report = Profiler::report_shared(&source);
@@ -181,6 +198,8 @@ impl AnalysisSink {
         state.calls = self.calls.load(Ordering::Relaxed);
         state.register_calls = self.register_calls.load(Ordering::Relaxed);
         state.direct_register_leaf_calls = self.direct_register_leaf_calls.load(Ordering::Relaxed);
+        state.edges = edges;
+        state.allocations = crate::value::heap_alloc_count();
         state
     }
 
