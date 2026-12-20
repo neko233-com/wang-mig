@@ -1,6 +1,6 @@
 // Numbers 浮点边界金向量：NaN 规范化、符号零、次正规数下溢/翻倍、无穷直通，
 // 以及更多 FMA 单步融合与两步舍入分歧向量。VM 与 `--native` 双端对拍。
-// 注：Math.Round 两端均为半值远离零（非平局取偶）；平局取偶舍入尚未实现。
+// 注：Math.Round 两端均为平局取偶（roundTiesToEven），见 tests/NumbersRoundTiesEven.test.wang。
 
 fn fma_fused(a: uint32, b: uint32, c: uint32) -> uint32 {
     let fa = Math.Float32FromBits(a);

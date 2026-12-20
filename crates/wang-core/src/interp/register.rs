@@ -49,8 +49,9 @@ impl<H: Host> Vm<H> {
         module: usize,
         program: &Program,
         args: &[Value],
+        span: Span,
     ) -> Result<Value, RuntimeError> {
-        let word = self.with_register_frame(module, program, |words, frame| {
+        let word = self.with_register_frame(module, program, span, |words, frame| {
             for (index, value) in args.iter().enumerate() {
                 words[frame + index] = program.kinds[index]
                     .bits(value)
@@ -60,7 +61,7 @@ impl<H: Host> Vm<H> {
         program.result.value(word).ok_or_else(|| {
             RuntimeError::new(
                 module,
-                Span::default(),
+                span,
                 "invalid checked scalar register result",
             )
         })
@@ -76,7 +77,7 @@ impl<H: Host> Vm<H> {
     ) -> Result<i64, RuntimeError> {
         self.with_named_call(f, f.module, span, |vm| {
             vm.observe_invocation(f, InvocationTier::DirectRegisterLeaf, |vm| {
-                vm.with_register_frame(f.module, program, |words, frame| {
+                vm.with_register_frame(f.module, program, span, |words, frame| {
                     // Offsets remain valid even if appending the frame grew
                     // the vector. The argument snapshot is in caller registers.
                     for (ordinal, arg) in args.iter().enumerate() {
@@ -91,12 +92,13 @@ impl<H: Host> Vm<H> {
         &mut self,
         module: usize,
         program: &Program,
+        span: Span,
         initialize: impl FnOnce(&mut Vec<i64>, usize),
     ) -> Result<i64, RuntimeError> {
         let frame = self.register_words.len();
         self.register_words.resize(frame + program.kinds.len(), 0);
         initialize(&mut self.register_words, frame);
-        let outcome = self.run_register(module, program, frame);
+        let outcome = self.run_register(module, program, frame, span);
         // Includes failures in a numeric instruction or any call.
         self.register_words.truncate(frame);
         outcome
@@ -107,6 +109,7 @@ impl<H: Host> Vm<H> {
         module: usize,
         program: &Program,
         frame: usize,
+        span: Span,
     ) -> Result<i64, RuntimeError> {
         let mut pc = 0;
         loop {
@@ -279,7 +282,7 @@ impl<H: Host> Vm<H> {
                     if !program.result.canonical(word) {
                         return Err(RuntimeError::new(
                             module,
-                            Span::default(),
+                            span,
                             "invalid checked scalar register result",
                         ));
                     }

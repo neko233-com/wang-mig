@@ -8,8 +8,8 @@ fn round_quantizes_original_neighbors_and_half_ties() {
     AssertEq(rounded_bits(0x3fdf_ffff_ffff_ffff), 0);
     AssertEq(rounded_bits(0xbfdf_ffff_ffff_ffff), 0x8000_0000_0000_0000);
 
-    AssertEq(rounded_bits(0x3fe0_0000_0000_0000), 0x3ff0_0000_0000_0000);
-    AssertEq(rounded_bits(0xbfe0_0000_0000_0000), 0xbff0_0000_0000_0000);
+    AssertEq(rounded_bits(0x3fe0_0000_0000_0000), 0);
+    AssertEq(rounded_bits(0xbfe0_0000_0000_0000), 0x8000_0000_0000_0000);
     AssertEq(rounded_bits(0x3fe0_0000_0000_0001), 0x3ff0_0000_0000_0000);
     AssertEq(rounded_bits(0xbfe0_0000_0000_0001), 0xbff0_0000_0000_0000);
 

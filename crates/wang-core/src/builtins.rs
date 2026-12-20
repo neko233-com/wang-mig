@@ -2675,7 +2675,7 @@ pub fn call_builtin<H: Host>(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.ceil(),
         )),
         "Math.Round" => Ok(Value::Float(
-            as_f64(&arg(&args, 0, module, span)?, module, span)?.round(),
+            as_f64(&arg(&args, 0, module, span)?, module, span)?.round_ties_even(),
         )),
         "Math.Sin" => Ok(Value::Float(
             as_f64(&arg(&args, 0, module, span)?, module, span)?.sin(),

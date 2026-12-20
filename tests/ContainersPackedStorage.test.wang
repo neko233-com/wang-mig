@@ -1,0 +1,64 @@
+// Containers PackedList<float32> 连续存储金向量：扩容翻倍、长度/容量分离、
+// 扩容后取值与写入、独立所有者互不影响、同所有者别名共享同一后备存储。
+// 该列表是 Win64 同步帧专用路径；VM 下执行本文件，Linux native 显式报
+// unsupported，不静默回退解释器。越界下标拒绝由 AOT 边界守卫与既有 Win64
+// 定向验收覆盖，不在本文件构造陷阱用例。
+
+fn grows_and_keeps_consecutive_copies() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(0);
+    AssertEq(samples.Len(), 0);
+    AssertEq(samples.Capacity(), 0);
+
+    Assert(samples.TryPush(1.5));
+    AssertEq(samples.Len(), 1);
+    AssertEq(samples.Capacity(), 1);
+
+    Assert(samples.TryPush(-12.5));
+    AssertEq(samples.Len(), 2);
+    AssertEq(samples.Capacity(), 2);
+
+    Assert(samples.TryPush(8.0));
+    AssertEq(samples.Len(), 3);
+    AssertEq(samples.Capacity(), 4);
+
+    AssertEq(Math.Float32ToBits(samples.Get(0)), Math.Float32ToBits(1.5));
+    AssertEq(Math.Float32ToBits(samples.Get(1)), Math.Float32ToBits(-12.5));
+    AssertEq(Math.Float32ToBits(samples.Get(2)), Math.Float32ToBits(8.0));
+
+    samples.Set(0, -3.5);
+    AssertEq(Math.Float32ToBits(samples.Get(0)), Math.Float32ToBits(-3.5));
+}
+
+fn independent_owners_do_not_share_storage() {
+    let first: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(first.TryPush(1.0));
+    let second: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(second.TryPush(9.25));
+    Assert(first.TryPush(2.0));
+    AssertEq(first.Len(), 2);
+    AssertEq(second.Get(0), 9.25);
+}
+
+fn alias_shares_one_owner_not_copied_elements() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(1);
+    let other = samples;
+    Assert(samples.TryPush(1.5));
+    Assert(other.TryPush(2.0));
+    other.Set(0, -3.5);
+    AssertEq(samples.Get(0), -3.5);
+    AssertEq(samples.Len(), 2);
+}
+
+@Test
+fn packed_float32_storage_growth_copy_and_owner_identity_hold() {
+    grows_and_keeps_consecutive_copies();
+    independent_owners_do_not_share_storage();
+    alias_shares_one_owner_not_copied_elements();
+}
+
+fn main() {
+    grows_and_keeps_consecutive_copies();
+    independent_owners_do_not_share_storage();
+    alias_shares_one_owner_not_copied_elements();
+    Io.Println("containers packed storage passed");
+}

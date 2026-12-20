@@ -9,6 +9,8 @@ use wang_core::ir::{
 use wang_core::value::Int32x4;
 
 mod reduction;
+#[cfg(test)]
+mod float_reduction_tests;
 #[cfg(all(test, windows, target_arch = "x86_64", target_env = "msvc"))]
 mod windows_contract;
 

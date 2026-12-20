@@ -153,6 +153,54 @@ fn main() { let v = Simd.Int32x4(1, 2, 3, 4); reduce(v); }
     );
 }
 
+#[cfg(not(windows))]
+#[test]
+fn win64_only_canonical_float_arithmetic_is_rejected_on_hosted_backend() {
+    let build = crate::tests::in_memory_build(
+        r#"
+fn kernel(a: float32x4, b: float32x4) -> float32x4 {
+    return Simd.AddFloat32Canonical(a, b);
+}
+fn main() {
+    let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+    Io.Println(Simd.LaneFloat32(kernel(v, v), 0));
+}
+"#,
+    );
+    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
+        .expect("checked source must construct a compiler");
+    let err = compiler
+        .compile()
+        .expect_err("canonical float math must not lower on the hosted backend");
+    assert!(
+        err.contains("requires the ordinary default Win64 backend"),
+        "unexpected rejection: {err}"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn win64_only_packed_list_is_rejected_on_hosted_backend() {
+    let build = crate::tests::in_memory_build(
+        r#"
+fn exercise() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(samples.TryPush(1.5));
+}
+fn main() { exercise(); }
+"#,
+    );
+    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
+        .expect("checked source must construct a compiler");
+    let err = compiler
+        .compile()
+        .expect_err("packed list must not lower on the hosted backend");
+    assert!(
+        err.contains("checked synchronous Win64 frame"),
+        "unexpected rejection: {err}"
+    );
+}
+
 #[test]
 fn accepted_wrap_and_result_source_still_compiles_to_aot() {
     let build = crate::tests::in_memory_build(

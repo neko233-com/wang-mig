@@ -122,7 +122,7 @@ pub fn replay_scalar_frames(
             Value::Int(i64::from(row.time_input)),
             Value::Int(i64::from(row.random_input)),
         ];
-        let value = vm.invoke_register(module, &program, &args).map_err(|err| {
+        let value = vm.invoke_register(module, &program, &args, function.span).map_err(|err| {
             ScalarReplayFailure::Trap {
                 frame,
                 diagnostic: err.diagnostic(project),

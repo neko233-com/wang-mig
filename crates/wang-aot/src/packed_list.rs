@@ -600,3 +600,6 @@ mod integer_lane_tests;
 
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod float_packet_tests;
+
+#[cfg(test)]
+mod cross_storage_tests;

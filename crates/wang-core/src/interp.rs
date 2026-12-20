@@ -27,6 +27,8 @@ mod owned_sleep;
 #[cfg(test)]
 mod payload_copy_tests;
 #[cfg(test)]
+mod errors_location_tests;
+#[cfg(test)]
 mod hybrid;
 mod root_cli_bridge;
 #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -2412,7 +2414,7 @@ impl<H: Host> Vm<H> {
             InvocationTier::Structured
         };
         let flow = self.observe_invocation(f, tier, |vm| match program {
-            Some(program) => vm.invoke_register(f.module, program, &args).map(Flow::Return),
+            Some(program) => vm.invoke_register(f.module, program, &args, f.span).map(Flow::Return),
             None => vm.invoke_structured(f, args, receiver, body, caller),
         })?;
         Ok(match flow {

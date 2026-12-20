@@ -3,7 +3,7 @@ fn projection_uses_floating_point_math() {
     let half_angle = 45.0 * Math.Pi() / 180.0;
     Assert(Math.Abs(Math.Tan(half_angle) - 1.0) < 1e-12);
     AssertEq(Math.Pow(3, 2), 9.0);
-    AssertEq(Math.Round(-2.5), -3.0);
+    AssertEq(Math.Round(-2.5), -2.0);
     AssertEq(Math.Iabs(-3), 3);
     AssertEq(Math.Imax(-5, -4), -4);
 }

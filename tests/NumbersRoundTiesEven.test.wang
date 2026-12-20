@@ -1,0 +1,30 @@
+// Math.Round 平局取偶（IEEE 754 roundTiesToEven）VM / native 双端金向量。
+
+fn rounded_bits(bits: uint64) -> uint64 {
+    return Math.Float64ToBits(Math.Round(Math.Float64FromBits(bits)));
+}
+
+@Test
+fn round_halfway_ties_to_even() {
+    AssertEq(rounded_bits(0x3fe0_0000_0000_0000), 0);
+    AssertEq(rounded_bits(0xbfe0_0000_0000_0000), 0x8000_0000_0000_0000);
+    AssertEq(rounded_bits(0x3ff8_0000_0000_0000), 0x4000_0000_0000_0000);
+    AssertEq(rounded_bits(0xbff8_0000_0000_0000), 0xc000_0000_0000_0000);
+    AssertEq(rounded_bits(0x4004_0000_0000_0000), 0x4000_0000_0000_0000);
+    AssertEq(rounded_bits(0xc004_0000_0000_0000), 0xc000_0000_0000_0000);
+    AssertEq(rounded_bits(0x400c_0000_0000_0000), 0x4010_0000_0000_0000);
+    AssertEq(rounded_bits(0xc00c_0000_0000_0000), 0xc010_0000_0000_0000);
+}
+
+@Test
+fn round_non_ties_round_nearest_and_preserve_zero_nonfinite() {
+    AssertEq(rounded_bits(0x3fe0_0000_0000_0001), 0x3ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xbfe0_0000_0000_0001), 0xbff0_0000_0000_0000);
+    AssertEq(rounded_bits(0x4003_ffff_ffff_ffff), 0x4000_0000_0000_0000);
+    AssertEq(rounded_bits(0xc003_ffff_ffff_ffff), 0xc000_0000_0000_0000);
+    AssertEq(rounded_bits(0xbfd9_9999_9999_999a), 0x8000_0000_0000_0000);
+    AssertEq(rounded_bits(0), 0);
+    AssertEq(rounded_bits(0x7ff0_0000_0000_0000), 0x7ff0_0000_0000_0000);
+    AssertEq(rounded_bits(0xfff0_0000_0000_0000), 0xfff0_0000_0000_0000);
+    AssertEq(rounded_bits(0x4330_0000_0000_0000), 0x4330_0000_0000_0000);
+}

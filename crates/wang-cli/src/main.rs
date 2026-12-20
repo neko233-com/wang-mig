@@ -58,6 +58,8 @@ mod run_diagnostics;
 mod run_batch_watch;
 mod run_start;
 mod test_list;
+mod test_result;
+mod diagnostic_explain;
 mod verify_lib;
 mod retention;
 mod script;
@@ -150,6 +152,11 @@ enum Command {
         #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
         #[arg(long, value_name = "RELATIVE_FILE", requires = "affected")]
         changed: Vec<PathBuf>,
+    },
+    /// Look up a registered diagnostic code and its explanation; no source is read.
+    Explain {
+        /// Stable diagnostic code, for example `E_PAYLOAD_ENUM_DECL`.
+        code: String,
     },
     /// Inspect logical value layouts, not VM object or C ABI sizes.
     Layout {
@@ -468,6 +475,11 @@ enum Command {
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
+        /// Emit one executed-test result document (`wang-tests-result/1`) to
+        /// stdout. The existing `--json` flag only lists declarations; this
+        /// flag really runs the selected test functions on the VM.
+        #[arg(long, conflicts_with_all = ["list", "list_groups", "native", "workspace_member", "all"])]
+        result_json: bool,
     },
     /// Run a task from wang.tasks.toml (Taskfile-style CI shortcuts).
     Task {
@@ -651,6 +663,10 @@ fn main() {
         Command::References { path, symbol, json } => {
             return references::run(references::Options { path, symbol, json })
         }
+        Command::Explain { code } => {
+            diagnostic_explain::run(&code, false);
+            Ok(())
+        }
         Command::PackageGraph(input) => return package_graph::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::Module { command } => exit(module_trust::run(command)),
@@ -808,6 +824,18 @@ fn main() {
             } else {
                 test_list::query(&path, filter.as_deref(), group.as_deref(), profile.as_deref(), json);
             }
+            Ok(())
+        }
+        Command::Test {
+            path, filter, group, profile, result_json: true, ..
+        } => {
+            test_result::run(
+                &path,
+                filter.as_deref(),
+                group.as_deref(),
+                profile.as_deref(),
+                false,
+            );
             Ok(())
         }
         Command::Test {
