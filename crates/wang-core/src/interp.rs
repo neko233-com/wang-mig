@@ -29,6 +29,8 @@ mod payload_copy_tests;
 #[cfg(test)]
 mod errors_location_tests;
 #[cfg(test)]
+mod bounds_location_tests;
+#[cfg(test)]
 mod hybrid;
 mod root_cli_bridge;
 #[cfg(all(feature = "private-win64-managed-task-vm", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -155,6 +157,28 @@ impl RuntimeError {
 }
 
 const MAX_CALL_DEPTH: usize = 512;
+
+/// Resolves a memview-relative offset against the current backing length.
+/// A window whose recorded range no longer fits the backing (owner cleared or
+/// reallocated shorter) is rejected with a clean runtime trap instead of
+/// reaching a raw `Vec` index out of bounds.
+pub(crate) fn memview_backing_position(
+    view: &crate::value::MemView,
+    offset: usize,
+    backing_len: usize,
+) -> Result<usize, String> {
+    let at = view.offset + offset;
+    if at >= backing_len {
+        Err(format!(
+            "memview window {}..{} no longer covers backing length {}",
+            view.offset,
+            view.offset + view.len,
+            backing_len
+        ))
+    } else {
+        Ok(at)
+    }
+}
 
 #[derive(Clone, Copy)]
 enum InvocationTier {
@@ -3819,8 +3843,12 @@ impl<H: Host> Vm<H> {
                     }
                     (IndexKind::View, Value::MemView(view)) => {
                         let data = view.data.borrow();
-                        kind.checked_offset(i, view.len)
-                            .map(|offset| Value::Int(data[view.offset + offset] as i64))
+                        let offset = kind
+                            .checked_offset(i, view.len)
+                            .map_err(|bounds| self.index_bounds_failure(module, expr.span, bounds))?;
+                        let at = memview_backing_position(&view, offset, data.len())
+                            .map_err(|message| RuntimeError::new(module, expr.span, message))?;
+                        Ok(Value::Int(data[at] as i64))
                     }
                     (_, other) => return Err(RuntimeError::new(
                         module,
@@ -4424,8 +4452,10 @@ impl<H: Host> Vm<H> {
                                 ),
                             ));
                         }
+                        let at = memview_backing_position(&view, i as usize, d.len())
+                            .map_err(|message| RuntimeError::new(module, span, message))?;
                         let byte = value.as_u64().unwrap_or(0) as u8;
-                        d[view.offset + i as usize] = byte;
+                        d[at] = byte;
                         Ok(())
                     }
                     other => Err(RuntimeError::new(

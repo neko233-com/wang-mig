@@ -359,7 +359,11 @@ impl<H: Host> Vm<H> {
             }
             (PackedOp::Get | PackedOp::Set, [Value::Int(index), value]) => {
                 if !(0..count).contains(&index) {
-                    return Err(RuntimeError::new(module, span, plan.owner.index_error()));
+                    return Err(RuntimeError::new(
+                        module,
+                        span,
+                        format!("{} (index {}, length {})", plan.owner.index_error(), index, count),
+                    ));
                 }
                 let at = (PackedF32::HEADER + index * PackedF32::WIDTH) as usize;
                 let lane = &mut data[at..at + 4];
