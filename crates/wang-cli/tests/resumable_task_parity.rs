@@ -359,7 +359,7 @@ fn local_deadline_prologue_and_ready_result_agree_on_source_archive_and_pe() {
 
     let dir = Scratch::new();
     fs::write(dir.0.join("entry.wang"), source).unwrap();
-    let pack = wang(&dir.0, &["build-lib", "entry.wang", "-o", "wave.wanglib"]);
+    let pack = wang(&dir.0, &["build-lib", "--format", "1", "entry.wang", "-o", "wave.wanglib"]);
     assert!(pack.status.success(), "{pack:?}");
     let archive = wang(&dir.0, &["run", "wave.wanglib"]);
     assert_eq!(archive.status.code(), Some(0), "{archive:?}");

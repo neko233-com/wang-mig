@@ -58,7 +58,7 @@ fn checked_nontrapping_float_has_source_archive_and_standalone_win64_pe_parity()
     assert_eq!(source.stdout, EXPECTED);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "main.wang", "-o", "float-proof.wanglib"]);
+    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "float-proof.wanglib"]);
     let archive = run(wang, dir, &["run", "float-proof.wanglib"]);
     assert_eq!(archive.stdout, EXPECTED);
     let notice = std::str::from_utf8(&archive.stderr).unwrap();

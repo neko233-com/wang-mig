@@ -1,5 +1,5 @@
-//! `build-lib --format 1|2` wiring: format 1 keeps the existing source archive,
-//! format 2 writes a decodable wanglib/2 hybrid image with a lowering summary.
+//! `build-lib --format 1|2` wiring: format 2 is the default wanglib/2 hybrid
+//! image; format 1 remains as a deprecated legacy source archive.
 
 #[allow(dead_code)]
 mod support;
@@ -97,23 +97,45 @@ fn format_two_accepts_mobile_target() {
 }
 
 #[test]
-fn format_one_keeps_source_archive() {
+fn format_one_keeps_source_archive_with_deprecation_warning() {
     let scratch = Scratch::new("lib1-format");
     let out = scratch.run(&["build-lib", "main.wang", "--format", "1", "-o", "lib1.wanglib"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("lib1.wanglib")).unwrap();
     assert_eq!(&bytes[..8], b"WANGLIB\x01", "source archive magic");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("deprecated"), "{stderr}");
+    assert!(stderr.contains("--format 2"), "{stderr}");
 }
 
 #[test]
-fn default_format_is_source_archive() {
-    let scratch = Scratch::new("lib1-default");
+fn default_format_is_wanglib2() {
+    let scratch = Scratch::new("lib2-default");
     let out = scratch.run(&["build-lib", "main.wang", "-o", "lib1.wanglib"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("lib1.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x01", "default must stay format 1");
+    assert_eq!(&bytes[..8], b"WANGLIB\x02", "default must be wanglib/2");
+    let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
+    assert!(!image.code.methods.is_empty(), "lowered methods present");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("lowered:"), "{stdout}");
+}
+
+#[test]
+fn build_mode_lib_default_format_is_wanglib2() {
+    let scratch = Scratch::new("build-lib2-default");
+    let out = scratch.run(&[
+        "build", "main.wang", "--target", "native", "--mode", "lib", "-o", "b.wanglib",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let bytes = fs::read(scratch.0.join("b.wanglib")).unwrap();
+    assert_eq!(&bytes[..8], b"WANGLIB\x02", "default must be wanglib/2");
+    let sidecar = fs::read(scratch.0.join("b.pack.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
+    assert_eq!(doc["archive_format"], 2);
 }
 
 #[test]

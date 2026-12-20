@@ -369,7 +369,7 @@ The native C host installs the checked ABI2 archive and its baked module policy 
 
 ### 5.1 插件边界
 
-`.wanglib` 是源码归档，由 `wang_host` 内的 VM 执行；它不能替换已经编译进 AOT 二进制的函数体。当前插件机制是“AOT 宿主 + 解释执行的业务模块”，不是原生函数级热补丁。要做到原生函数级热替换，需要模块级动态库、ABI 版本、活跃帧保护，仍在后续计划。
+`.wanglib` 的默认 format 2（`wanglib/2`）是混合 AOT 容器（`WANGLIB\x02`，含 Cranelift 镜像与 WyABI 入口），由支持 wanglib/2 的宿主装载并热替换；旧 `--format 1` 源码归档仅用于兼容解释执行宿主，已废弃。无论哪种归档都不能替换已经编译进宿主的 AOT 函数体。当前插件机制是“AOT 宿主 + 可热更的业务模块”，不是宿主函数级原生热补丁；模块级跨代热替换由 wanglib/2 宿主侧代际分派与 GC 生命周期 API 承载。
 
 iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；桌面/服务端可以在此之上再加 DLL/SO。
 

@@ -168,7 +168,7 @@ fn numeric_extrema_match_bits_in_source_cold_archive_and_win64_pe() {
     let source = dir.join("main.wang");
     fs::write(&source, include_str!("support/MathExtrema.wang")).unwrap();
     check("VM", run(dir, cli, "run main.wang"), &expected, false);
-    run(dir, cli, "build-lib main.wang -o extrema.wanglib");
+    run(dir, cli, "build-lib --format 1 main.wang -o extrema.wanglib");
     let exe = build(dir);
 
     let cold = dir.join("cold");

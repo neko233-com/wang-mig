@@ -58,7 +58,7 @@ fn source_archive_and_actual_default_pe_have_the_same_golden_binary32_cast_bits(
     assert_eq!(source.stdout, expected);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "main.wang", "-o", "cast.wanglib"]);
+    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "cast.wanglib"]);
     let archive = run(wang, dir, &["run", "cast.wanglib"]);
     assert_eq!(archive.stdout, expected);
     let notice = std::str::from_utf8(&archive.stderr).unwrap();

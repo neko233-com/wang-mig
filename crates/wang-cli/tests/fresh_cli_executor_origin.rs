@@ -78,7 +78,7 @@ fn source_and_reopened_abi2_have_the_same_program_result_but_separate_diagnostic
     fs::write(&source, PROGRAM).unwrap();
     check_routes(&workspace, "main.wang", false);
 
-    let built = cli(&workspace, &["build-lib", "main.wang", "-o", "fixture.wanglib"]);
+    let built = cli(&workspace, &["build-lib", "--format", "1", "main.wang", "-o", "fixture.wanglib"]);
     assert!(built.status.success(), "{built:?}");
     fs::rename(workspace.join("fixture.wanglib"), cold.join("fixture.wanglib")).unwrap();
     fs::remove_file(&source).unwrap();

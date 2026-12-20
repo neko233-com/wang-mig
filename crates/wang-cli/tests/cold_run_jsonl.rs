@@ -66,7 +66,7 @@ fn launch(dir: &Path, exe: &Path, args: &str, expected: i32) -> Capture {
 
 fn package(dir: &Path, cold: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    launch(dir, cli, "build-lib . -o app.wanglib", 0);
+    launch(dir, cli, "build-lib --format 1 . -o app.wanglib", 0);
     fs::copy(dir.join("app.wanglib"), cold.join("app.wanglib")).unwrap();
     let archive = fs::read(cold.join("app.wanglib")).unwrap();
     assert_eq!(archive, fs::read(dir.join("app.wanglib")).unwrap());

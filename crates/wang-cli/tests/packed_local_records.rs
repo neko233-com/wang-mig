@@ -83,7 +83,7 @@ fn physical_source_archive_and_win64_pe_match_for_packed_rows() {
     assert_eq!(vm.stdout, b"129\n");
     assert!(vm.stderr.is_empty(), "{vm:?}");
 
-    let pack = wang(dir, &["build-lib", "main.wang", "-o", "packed.wanglib"]);
+    let pack = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "packed.wanglib"]);
     assert!(pack.status.success(), "{pack:?}");
     let archive = wang(dir, &["run", "packed.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -166,7 +166,7 @@ fn checked_row_replacement_physical_vm_archive_and_pe_match() {
     assert_eq!(point["fields"][1]["offset"], 8);
     let build = wang(
         dir,
-        &["build-lib", "main.wang", "-o", "replacement.wanglib"],
+        &["build-lib", "--format", "1", "main.wang", "-o", "replacement.wanglib"],
     );
     assert!(build.status.success(), "{build:?}");
     let native = default_pe(dir, "main.wang", "native");

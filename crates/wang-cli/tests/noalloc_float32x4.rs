@@ -90,7 +90,7 @@ fn noalloc_simd_position_step_in_source_archive_and_default_pe() {
     assert_eq!(analysis["live_slots"], 0);
     assert_eq!(analysis["stdout"], "");
 
-    wang(dir, &["build-lib", "main.wang", "-o", "positions.wanglib"]);
+    wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "positions.wanglib"]);
     let archive = wang(dir, &["run", "positions.wanglib"]);
     assert!(archive.stdout.is_empty(), "{archive:?}");
 

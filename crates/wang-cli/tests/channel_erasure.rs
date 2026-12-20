@@ -77,7 +77,7 @@ fn source_and_packed_sources_reject_erased_channels_before_execution() {
         &["run", "main.wang"][..],
         &["build", "main.wang", "--no-plugins", "-o", "native"][..],
         &["build-bin", "main.wang", "--backend", "vm", "-o", "vm"][..],
-        &["build-lib", "main.wang", "-o", "invalid.wanglib"][..],
+        &["build-lib", "--format", "1", "main.wang", "-o", "invalid.wanglib"][..],
     ] {
         assert_rejected(cli(dir, args));
     }
@@ -92,7 +92,7 @@ fn source_and_packed_sources_reject_erased_channels_before_execution() {
     // An older producer could have packed an unused invalid declaration.
     // Construct only that source fixture, with no channel allocation or I/O.
     fs::write(&file, "fn main() {}").unwrap();
-    let build = cli(dir, &["build-lib", "main.wang", "-o", "starter.wanglib"]);
+    let build = cli(dir, &["build-lib", "--format", "1", "main.wang", "-o", "starter.wanglib"]);
     assert!(build.status.success(), "{build:?}");
     let valid = fs::read(dir.join("starter.wanglib")).unwrap();
     const MAGIC: &[u8] = b"WANGLIB\x01";
@@ -121,7 +121,7 @@ fn valid_typed_aliases_and_one_way_erasure_work_in_vm_archive_and_native() {
     assert_eq!(vm.stdout, stdout);
     assert!(vm.stderr.is_empty(), "{vm:?}");
 
-    let packed = cli(dir, &["build-lib", "main.wang", "-o", "good.wanglib"]);
+    let packed = cli(dir, &["build-lib", "--format", "1", "main.wang", "-o", "good.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = cli(dir, &["run", "good.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");

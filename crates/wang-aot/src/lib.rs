@@ -4684,10 +4684,18 @@ impl<'a> AotCompiler<'a> {
                     }
                 }
                 if candidates.is_empty() {
-                    return Err(format!(
-                        "AOT found no implementation of `{}::{}`",
-                        interface, method
-                    ));
+                    // No linked class implements this interface. A live value of
+                    // this type cannot exist, so compile the dead path into an
+                    // explicit runtime failure instead of rejecting the whole
+                    // translation unit (e.g. optional services compiled without
+                    // their hardware provider module).
+                    self.emit_fail(
+                        builder,
+                        &format!(
+                            "no linked implementation of interface method `{interface}::{method}`"
+                        ),
+                    )?;
+                    return Ok(builder.ins().iconst(types::I64, 0));
                 }
                 // Keep dispatch order stable across hash seeds and independent builds.
                 candidates.sort_unstable_by(|left, right| left.1.cmp(&right.1));
@@ -9237,6 +9245,31 @@ mod tests {
         let build = in_memory_build(include_str!(
             "../../../tests/fixtures/CheckedMixedNumericAssertions.wang"
         ));
+        let compiler = AotCompiler::new(
+            &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
+        ).unwrap();
+        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let file = object::File::parse(bytes.as_slice()).unwrap();
+        assert_eq!(file.format(), object::BinaryFormat::Coff);
+        assert_eq!(file.architecture(), object::Architecture::X86_64);
+    }
+
+    #[test]
+    fn native_interface_without_linked_impl_compiles_to_runtime_failure() {
+        use cranelift_object::object::{self, Object};
+
+        // An optional service interface can be compiled without any linked
+        // implementation (e.g. a hardware provider module not imported). The
+        // dead dispatch path must compile and fail at runtime, not reject the
+        // whole translation unit as unsupported.
+        let build = in_memory_build(r#"
+            interface Service { fn Close(); }
+            class Holder { services: List<Service>; }
+            fn close_all(h: Holder) {
+                if (h.services.Len() > 0) { h.services.Get(0).Close(); }
+            }
+            fn main() {}
+        "#);
         let compiler = AotCompiler::new(
             &build, false, Some("x86_64-pc-windows-msvc"), Vec::new(), false,
         ).unwrap();

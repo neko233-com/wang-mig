@@ -5,7 +5,7 @@ use std::process::Command;
 pub fn build_archive(dir: &Path, source: &str) -> PathBuf {
     let output = Command::new(env!("CARGO_BIN_EXE_wang"))
         .current_dir(dir)
-        .args(["build-lib", source, "-o", "app.wanglib"])
+        .args(["build-lib", "--format", "1", source, "-o", "app.wanglib"])
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");

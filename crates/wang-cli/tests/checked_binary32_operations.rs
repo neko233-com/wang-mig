@@ -59,7 +59,7 @@ fn real_source_archive_and_default_pe_round_before_binary64_widening() {
     assert_eq!(source.stdout, EXPECTED);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "main.wang", "-o", "arithmetic.wanglib"]);
+    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "arithmetic.wanglib"]);
     let archive = run(wang, dir, &["run", "arithmetic.wanglib"]);
     assert_eq!(archive.stdout, EXPECTED);
     let notice = std::str::from_utf8(&archive.stderr).unwrap();

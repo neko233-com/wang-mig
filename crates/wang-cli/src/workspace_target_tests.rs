@@ -72,7 +72,7 @@ impl Fixture {
             all,
             None,
             "text",
-            "1",
+            Some("1"),
         )
     }
 
@@ -195,7 +195,7 @@ fn implicit_workspace_libraries_match_independent_member_builds() {
             fs::canonicalize(&member.root).unwrap().join("build")
         );
     }
-    cmd_build(&f.0, "native", None, "LiB", false, true, None, "text", "1").unwrap();
+    cmd_build(&f.0, "native", None, "LiB", false, true, None, "text", Some("1")).unwrap();
     for (member, version) in [("", "1.0.0"), ("unit", "2.0.0")] {
         let dir = f.0.join(member).join("build");
         let archive = dir.join("pair.wanglib");
@@ -241,7 +241,7 @@ fn implicit_library_preflight_rejects_blocked_or_duplicate_slots_before_writes()
     .unwrap();
     let blocked = f.0.join("unit/build");
     fs::write(&blocked, "keep").unwrap();
-    let err = cmd_build(&f.0, "native", None, "lib", false, true, None, "text", "1").unwrap_err();
+    let err = cmd_build(&f.0, "native", None, "lib", false, true, None, "text", Some("1")).unwrap_err();
     assert!(err.contains("not a plain directory"), "{err}");
     assert_eq!(fs::read_to_string(&blocked).unwrap(), "keep");
     assert!(!f.0.join("build").try_exists().unwrap());

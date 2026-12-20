@@ -17,7 +17,7 @@ wang build-lib .              -o build/app.wanglib
 |---|---|---|---|
 | `server` | native executable (`build`) | Cranelift, default mode | Headless workers and services |
 | `app` | native executable (`build`) | Cranelift; GUI subsystem for native Windows x64 MSVC | Applications |
-| `lib` | `.wanglib` source archive | interpreted, archive target `server` / `android` / `ios` | Business-code hot update |
+| `lib` | `.wanglib` (default format 2 = wanglib/2 hybrid AOT container; format 1 legacy source archive is deprecated) | Cranelift lowering + archive target `server` / `android` / `ios` | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
 `wang.pack.json`. It has two backends, selected by `--backend native|vm`

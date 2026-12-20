@@ -73,7 +73,7 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
         out.stdout
     };
     assert_eq!(invoke(&["run", "main.wang"]), expected);
-    invoke(&["build-lib", "main.wang", "-o", "probe.wanglib"]);
+    invoke(&["build-lib", "--format", "1", "main.wang", "-o", "probe.wanglib"]);
     let archive = std::fs::read(dir.join("probe.wanglib")).unwrap();
     let header: serde_json::Value = serde_json::from_slice(
         archive.strip_prefix(b"WANGLIB\x01").unwrap(),
@@ -674,7 +674,7 @@ fn check_standalone_app(name: &str, source: &str, expected: &[u8]) {
         assert_eq!(out.stdout, expected, "{name}: {cmd:?}");
     };
     check(wang().args(["run", "probe.wang"]));
-    let archive = wang().current_dir(dir).args(["build-lib", "probe.wang", "-o", "probe.wanglib"])
+    let archive = wang().current_dir(dir).args(["build-lib", "--format", "1", "probe.wang", "-o", "probe.wanglib"])
         .output().unwrap();
     assert!(archive.status.success(), "{archive:?}");
     check(wang().args(["run", "probe.wanglib"]));
@@ -750,7 +750,7 @@ fn room_timers_use_identical_frame_budgets_across_artifacts() {
         assert_eq!(out.stdout, expected.as_bytes(), "{cmd:?}");
     };
     check(wang().args(["run", "."]));
-    let archive = wang().current_dir(dir).args(["build-lib", ".", "-o", "room.wanglib"])
+    let archive = wang().current_dir(dir).args(["build-lib", "--format", "1", ".", "-o", "room.wanglib"])
         .output().unwrap();
     assert!(archive.status.success(), "{archive:?}");
     check(wang().args(["run", "room.wanglib"]));
@@ -1160,6 +1160,8 @@ fn build_lib_mode_writes_archive_and_manifest() {
         .arg(&hotpatch)
         .arg("--mode")
         .arg("lib")
+        .arg("--format")
+        .arg("1")
         .arg("-o")
         .arg(&archive)
         .output()

@@ -38,7 +38,7 @@ impl Project {
             expected
         );
         let archive = format!("{case}.wanglib");
-        Self::checked_output(self.command(&["build-lib", source, "-o", &archive]));
+        Self::checked_output(self.command(&["build-lib", "--format", "1", source, "-o", &archive]));
         assert_eq!(
             Self::checked_output(self.command(&["run", &archive])),
             expected
@@ -222,7 +222,7 @@ pub let observed: int32 = a.size();
     );
     for args in [
         &["check", "main.wang"][..],
-        &["build-lib", "main.wang", "-o", "bad.wanglib"],
+        &["build-lib", "--format", "1", "main.wang", "-o", "bad.wanglib"],
         &[
             "build-bin",
             "main.wang",

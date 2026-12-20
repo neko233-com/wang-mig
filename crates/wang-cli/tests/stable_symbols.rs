@@ -199,7 +199,7 @@ pub fn value() -> int { return 22; }
     let archive = cli(
         &first,
         &scratch,
-        &["build-lib", ".", "-o", "project.wanglib"],
+        &["build-lib", "--format", "1", ".", "-o", "project.wanglib"],
     );
     assert!(
         archive.status.success(),
@@ -564,7 +564,7 @@ fn main() { Panic("archive program must not run during provenance"); }
 "#;
 
 fn build_evidence(root: &Path, home: &Path, out: &str) {
-    let result = cli(root, home, &["build-lib", ".", "--provenance", "-o", out]);
+    let result = cli(root, home, &["build-lib", "--format", "1", ".", "--provenance", "-o", out]);
     assert!(
         result.status.success(),
         "{}",

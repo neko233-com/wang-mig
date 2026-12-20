@@ -80,7 +80,7 @@ fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
     assert_eq!(source.stdout, b"-2147483648\n", "{source:?}");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(&input.0, &["build-lib", ".", "--target", "server", "-o", "app.wanglib"]);
+    let packed = wang(&input.0, &["build-lib", "--format", "1", ".", "--target", "server", "-o", "app.wanglib"]);
     assert_eq!(packed.status.code(), Some(0), "{packed:?}");
     let bundle = input.0.join("app.wanglib");
     let bytes = fs::read(&bundle).unwrap();
@@ -132,7 +132,7 @@ fn typed_cold_failed_replacement_preserves_owner_and_runs_original_worker_failur
         "[package]\nname='typed-failure-owner'\nversion='0.1.0'\nentry='entry.wang'\n",
     ).unwrap();
 
-    let pack = ["build-lib", ".", "--target", "server", "-o", "app.wanglib"];
+    let pack = ["build-lib", "--format", "1", ".", "--target", "server", "-o", "app.wanglib"];
     let initial = wang(&input.0, &pack);
     assert_eq!(initial.status.code(), Some(0), "{initial:?}");
     let bundle = input.0.join("app.wanglib");
@@ -184,7 +184,7 @@ fn ordinary_v1_server_archive_still_runs_through_cold_dispatch() {
         input.0.join("wang.toml"),
         "[package]\nname='ordinary-v1-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
     ).unwrap();
-    let packed = wang(&input.0, &["build-lib", ".", "-o", "ordinary.wanglib"]);
+    let packed = wang(&input.0, &["build-lib", "--format", "1", ".", "-o", "ordinary.wanglib"]);
     assert_eq!(packed.status.code(), Some(0), "{packed:?}");
     let bundle = input.0.join("ordinary.wanglib");
     let bytes = fs::read(&bundle).unwrap();

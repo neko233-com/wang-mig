@@ -202,7 +202,7 @@ fn uuid_fields_in_source_cold_archive_and_win64_pe() {
     let source = dir.join("main.wang");
     fs::write(&source, include_str!("support/UuidWindows.wang")).unwrap();
     check("VM", dir, cli, "run main.wang", false);
-    run(dir, cli, "build-lib main.wang -o ids.wanglib");
+    run(dir, cli, "build-lib --format 1 main.wang -o ids.wanglib");
     let exe = build(dir);
 
     let cold = dir.join("cold");

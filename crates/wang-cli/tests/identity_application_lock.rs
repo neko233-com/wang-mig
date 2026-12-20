@@ -19,7 +19,7 @@ use windows_job::{Capture, Image};
 
 const SOURCE: &str = "stable-symbols app --json";
 const VERIFY: &str = "stable-symbols proof.wanglib --verify-source app --json";
-const PACK: &str = "build-lib app --provenance -o proof.wanglib";
+const PACK: &str = "build-lib --format 1 app --provenance -o proof.wanglib";
 const CLASH: &str = "conflicting wang.lock pins for dependency shared";
 
 struct Case {

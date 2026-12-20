@@ -185,8 +185,8 @@ fn ordinary_archive_matches_only_the_exact_already_installed_transitive_lock_gra
     f.write_app("changed", 4, &lock);
     // The reference is a lawful game-tool workload; 7*4+3=31, 12*4+5=53.
     assert_eq!(f.cli("run app", 0).stdout.as_slice(), b"7:31\n12:53\n");
-    f.cli("build-lib app -o old.wanglib", 0);
-    f.cli("build-lib changed -o changed.wanglib", 0);
+    f.cli("build-lib --format 1 app -o old.wanglib", 0);
+    f.cli("build-lib --format 1 changed -o changed.wanglib", 0);
     let old = fs::read(f.root.join("old.wanglib")).unwrap();
     let changed = fs::read(f.root.join("changed.wanglib")).unwrap();
     assert_eq!(&old[..8], b"WANGLIB\x01");

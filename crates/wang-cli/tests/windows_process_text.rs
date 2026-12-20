@@ -167,7 +167,7 @@ fn win64_process_text_preserves_unicode_quote_rules_and_read_boundaries() {
     let exe = build(&dir);
     let cli = env!("CARGO_BIN_EXE_wang");
     let lib = fixture_process::run(command(cli, &dir).args([
-        "build-lib",
+        "build-lib", "--format", "1",
         "main.wang",
         "-o",
         "app.wanglib",

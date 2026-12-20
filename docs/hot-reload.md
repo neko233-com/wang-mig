@@ -236,7 +236,7 @@ Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN`
 
 验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 
-`.wanglib` 是源码归档 + 解释执行，不是二进制；ABI 当前为 2，magic 为 `WANGLIB\x01` 后接 JSON header（entry/files/links/required/policy）。
+`.wanglib` 默认 format 2（`wanglib/2`）是混合 AOT 热更容器：magic `WANGLIB\x02`，含 Cranelift 代码镜像、WyABI 入口与元数据（`WANGLIB\x02` 是 v2 容器格式，不是“第二代”方案）。旧 `--format 1` 源码归档（ABI 2，`WANGLIB\x01` 后接 JSON header）仍可显式构建，但已废弃并打印警告。
 
 ### 1.8 并发换装安全 [implemented 于单解释线程模型]（2026-12-08 并发压测实测）
 

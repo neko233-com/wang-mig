@@ -11,7 +11,7 @@ use std::{fs, path::{Path, PathBuf}, time::Duration};
 use windows_job::{Capture, Image};
 
 const MANIFEST: &str = "[package]\nname='typed-cold-join-all'\nversion='1.0.0'\nentry='main.wang'\n";
-const PACK: &str = "build-lib . --target server -o app.wanglib";
+const PACK: &str = "build-lib --format 1 . --target server -o app.wanglib";
 const RUN: &str = "run app.wanglib --error-format json";
 const SOURCE: &str = r#"
 async fn left(n: int32) -> int32 { return n; }

@@ -171,7 +171,7 @@ fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
     assert_eq!(source.stdout, OUT.as_bytes());
     assert_eq!(source.stderr, ERR.as_bytes());
 
-    run(dir, cli, "build-lib main.wang -o app.wanglib", false);
+    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
     fs::copy(dir.join("app.wanglib"), cold.join("app.wanglib")).unwrap();
     let archive = run(&cold, cli, "run app.wanglib", false);
     assert_eq!(archive.stdout, OUT.as_bytes());
@@ -210,7 +210,7 @@ fn while_result_try_ownership_matches_vm_abi2_and_native() {
     let vm = run(dir, cli, "run main.wang", false);
     assert_eq!(vm.stdout, expected);
     assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
-    run(dir, cli, "build-lib main.wang -o app.wanglib", false);
+    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
     let exe = build(dir);
 
     let cold = dir.join("cold");

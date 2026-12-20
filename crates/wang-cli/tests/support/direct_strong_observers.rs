@@ -32,7 +32,7 @@ fn direct_strong_observers_balance_on_vm_cold_and_native() {
     let vm = run(dir, cli, "run main.wang", false);
     assert_eq!(vm.stdout, b"32\ndirect temporary observers passed\n");
     assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
-    run(dir, cli, "build-lib main.wang -o app.wanglib", false);
+    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
     let exe = build(dir);
 
     let cold = dir.join("cold");

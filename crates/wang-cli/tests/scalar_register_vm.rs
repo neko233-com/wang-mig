@@ -77,7 +77,7 @@ fn physical_source_archive_and_default_pe_agree_with_real_register_dispatch() {
     assert_eq!(source.stdout, b"123\n");
     assert!(source.stderr.is_empty());
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "scalar.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "scalar.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "scalar.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -132,7 +132,7 @@ fn physical_ranges_dispatch_from_source_and_archive_and_match_default_pe() {
     assert_eq!(source.stdout, b"123344\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "ranges.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "ranges.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "ranges.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -196,7 +196,7 @@ fn physical_while_dispatches_from_source_and_archive_and_matches_default_pe() {
     assert_eq!(source.stdout, b"1273112312\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "guards.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "guards.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "guards.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -259,7 +259,7 @@ fn physical_unsigned_words_dispatch_from_source_archive_and_match_default_pe() {
     assert_eq!(source.stdout, b"12\n9223372036854775808\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "unsigned.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "unsigned.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "unsigned.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -316,7 +316,7 @@ fn physical_narrow_signed_values_dispatch_in_source_archive_and_default_pe() {
     assert_eq!(source.stdout, b"-2147483648\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "signed.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "signed.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "signed.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -375,7 +375,7 @@ fn physical_word_leaf_calls_match_source_archive_and_default_pe() {
     assert_eq!(source.stdout, b"12\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "main.wang", "-o", "leaves.wanglib"]);
+    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "leaves.wanglib"]);
     assert!(packed.status.success(), "{packed:?}");
     let archive = wang(dir, &["run", "leaves.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -440,7 +440,7 @@ fn scalar_match_physical_source_and_archive_dispatch_match_the_default_pe() {
     assert_eq!(source.stdout, b"18\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let built = wang(dir, &["build-lib", "main.wang", "-o", "matched.wanglib"]);
+    let built = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "matched.wanglib"]);
     assert!(built.status.success(), "{built:?}");
     let archive = wang(dir, &["run", "matched.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
@@ -470,7 +470,7 @@ fn scalar_match_selected_guard_or_result_traps_without_visiting_other_arms() {
     )
     .unwrap();
     let native = native_image(dir);
-    let package = wang(dir, &["build-lib", "main.wang", "-o", "traps.wanglib"]);
+    let package = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "traps.wanglib"]);
     assert!(package.status.success(), "{package:?}");
     for (action, trace) in [("0", "1\n2\n"), ("1", "1\n3\n")] {
         for output in [

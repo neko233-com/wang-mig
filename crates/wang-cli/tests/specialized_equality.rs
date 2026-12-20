@@ -59,7 +59,7 @@ fn concrete_equality_matches_source_archive_and_default_win64_pe() {
     let archive = run(
         wang,
         dir,
-        &["build-lib", "main.wang", "-o", "source.wanglib"],
+        &["build-lib", "--format", "1", "main.wang", "-o", "source.wanglib"],
     );
     assert!(archive.status.success(), "{archive:?}");
     let restored = run(wang, dir, &["run", "source.wanglib"]);

@@ -98,7 +98,7 @@ fn digest(s: &str) -> String { format!("{:x}", Sha256::digest(s.as_bytes())) }
 #[test]
 fn ordinary_archive_interface_preserves_scoped_types_and_distinguishes_native_trim() {
     let f = Fixture::create();
-    f.cli(&f.0, "pack", "build-lib source/app -o product.wanglib", 0);
+    f.cli(&f.0, "pack", "build-lib --format 1 source/app -o product.wanglib", 0);
     f.cli(&f.0, "link", "build-bin source/app --prune=pkg:preview --no-plugins -o native", 0);
     let native = f.0.join("native");
     let pack: Value = serde_json::from_slice(&fs::read(native.join("wang.pack.json")).unwrap()).unwrap();

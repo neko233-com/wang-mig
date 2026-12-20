@@ -58,7 +58,7 @@ fn round_has_exact_golden_bits_in_source_archive_and_standalone_win64_pe() {
     assert_eq!(source.stdout, EXPECTED);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "main.wang", "-o", "round.wanglib"]);
+    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "round.wanglib"]);
     let archive = run(wang, dir, &["run", "round.wanglib"]);
     assert_eq!(archive.stdout, EXPECTED);
     let notice = std::str::from_utf8(&archive.stderr).unwrap();

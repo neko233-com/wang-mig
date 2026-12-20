@@ -20,7 +20,7 @@ pwsh -NoProfile -File ./scripts/verify-main.ps1 -Jobs 6 -Stable
 | 语义基准 | `wang run <path>` | 记录 stdout、stderr、退出码及可观察状态。 |
 | 默认原生，或显式选择原生 | `wang build <path> --no-plugins -o <新目录>`；等价入口见 [AOT](aot.md) | 检查 `wang.pack.json` 的 `target=bin-aot`，实际运行新产物；原生失败不会回退 VM。 |
 | 显式 VM 自包含程序 | `wang build-bin <path> --backend vm -o <新目录>` | 程序内嵌解释器；不计入原生通过。 |
-| 源码归档和热替换 | `wang build-lib <path> -o <文件.wanglib>`，再以 `wang run <文件.wanglib>` 装载 | 检查目标与 ABI，分别核对一次性消费、同进程状态保留、无效候选拒绝与旧模块仍可服务。见[热更新](hot-reload.md)。 |
+| 热更归档与替换 | `wang build-lib <path> -o <文件.wanglib>`（默认 format 2 = wanglib/2 混合 AOT 容器 `WANGLIB\x02`；`--format 1` 旧源码归档已废弃） | 检查 wanglib/2 镜像/ABI 与目标，分别核对一次性消费、同进程状态保留、无效候选拒绝与旧模块仍可服务。见[热更新](hot-reload.md)。 |
 
 同一确定性探针在源码与新 PE 上应有相同的退出码和逐字节相同的输出；同时按探针定义核对副作用。原生发布兼容性、模块实际裁剪、内嵌插件宿主和安装是不同验证项，不能由一次 hello 输出推断。见[产物保留证据](native-retention.md)和 [Windows 功能边界](windows-readiness.md)。
 

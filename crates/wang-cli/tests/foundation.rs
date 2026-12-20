@@ -323,7 +323,7 @@ fn ordinary_source_bom_keeps_original_spans_and_does_not_leak_into_program_text(
         fs::read_to_string(case.0.join("main.wang")).unwrap(),
         "\u{feff}fn main() { Io.Println(\"x\u{feff}y\".Len()); }\r\n"
     );
-    run(&["build-lib", "main.wang", "-o", "main.wanglib"]);
+    run(&["build-lib", "--format", "1", "main.wang", "-o", "main.wanglib"]);
     assert_eq!(run(&["run", "main.wanglib"]), b"3\n");
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     {

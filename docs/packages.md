@@ -369,7 +369,7 @@ wang clean
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
 | `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
-| `wang build-lib [PATH]` | 打包 `.wanglib` 源码归档（解释执行承载） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib`，见 §8.4 |
+| `wang build-lib [PATH]` | 打包 `.wanglib`（默认 format 2 = wanglib/2 混合 AOT 热更容器 `WANGLIB\x02`；`--format 1` 旧源码归档已废弃） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib`，见 §8.4 |
 | `wang build [PATH] [--all]` | 默认 `--target native` 强制 Cranelift，`--all` 遍历工作区成员并汇总 | native `[partial]`；wasm `[experimental]`，见 §8 |
 | `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
@@ -477,7 +477,7 @@ wang build examples/Hello.wang --target native --mode app --no-plugins -o build/
 
 ### 8.4 `.wanglib` 打包、装载与热更语义
 
-`.wanglib` 是源码归档（内含检查后的工程与 ABI 头），运行期由解释执行承载，**不是原生二进制**。
+`.wanglib` 默认是 wanglib/2 混合 AOT 热更容器（`WANGLIB\x02`，含 Cranelift 镜像与 WyABI 入口）；旧 `--format 1` 的源码归档（ABI 2 + 打包源码）仅保留兼容，已废弃并带警告。
 
 要按命名模块策略打包，使用 `wang build . --mode lib --profile server -o build/app.wanglib`。这里的 `server` 是 `wang.toml` 中定义的 profile 名。打包与 `wang check . --profile server` 使用同一策略，归档只保存生效权限。未知 profile 或禁用模块会使打包失败，不会生成新归档或更新旁边的 `.pack.json`；原有文件不会自动撤销。旧版曾按默认策略打包指定了 profile 的工程，请按预期 profile 重新构建。省略 `--profile` 或直接调用 `wang build-lib` 仍使用默认策略。
 
@@ -514,7 +514,7 @@ yaml engine=wang
 | 命令 | 形态 | 状态 |
 |---|---|---|
 | `wang build-bin` | 默认或 `--backend native` 严格使用 Cranelift，失败不回退；自包含解释器包显式选 `--backend vm` 或 `--vm`。旧 `--backend auto` 被拒绝 | `[implemented: core subset]` |
-| `wang build-lib` | `.wanglib` 源码归档 | `[implemented]` |
+| `wang build-lib` | `.wanglib` 热更容器（默认 wanglib/2 混合 AOT；旧 source archive 已废弃） | `[implemented]` |
 | `wang build` | `native` 为默认，强制 Cranelift；`wasm` 生成浏览器包 | native `[partial]`；wasm `[experimental]` |
 
 ### 归档与原生产物的版本

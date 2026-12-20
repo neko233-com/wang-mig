@@ -7,7 +7,7 @@ const MANIFEST: &str = "[package]\nname='cold-deadline'\nversion='0.1.0'\nentry=
 
 fn pack(scratch: &Scratch, capture: i32) -> Vec<u8> {
     scratch.write_source(capture);
-    let output = scratch.invoke(&["build-lib", "main.wang", "-o", "cold.wanglib"]);
+    let output = scratch.invoke(&["build-lib", "--format", "1", "main.wang", "-o", "cold.wanglib"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let bytes = fs::read(scratch.0.join("cold.wanglib")).unwrap();
     let header: serde_json::Value = serde_json::from_slice(bytes.strip_prefix(MAGIC).unwrap()).unwrap();
@@ -89,7 +89,7 @@ fn cold_abi2_deadline_rechecks_capabilities_and_refuses_noncanonical_bytes() {
     fs::write(&manifest, MANIFEST.replace("'Assert','Io','Task'", "'Assert','Io'")).unwrap();
     scratch.write_source(7);
     let prior = fs::read(&archive).unwrap();
-    let denied = scratch.invoke(&["build-lib", "main.wang", "-o", "cold.wanglib"]);
+    let denied = scratch.invoke(&["build-lib", "--format", "1", "main.wang", "-o", "cold.wanglib"]);
     assert_eq!(denied.status.code(), Some(1), "{denied:?}");
     assert!(denied.stdout.is_empty(), "{denied:?}");
     assert!(String::from_utf8_lossy(&denied.stderr).contains("E_MODULE_DENIED"), "{denied:?}");

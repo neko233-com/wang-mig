@@ -138,7 +138,7 @@ fn check_rejections(dir: &Path) {
 
 fn build(dir: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    output(dir, cli, "build-lib main.wang -o scalar_order.wanglib", 0);
+    output(dir, cli, "build-lib --format 1 main.wang -o scalar_order.wanglib", 0);
     output(dir, cli, "build main.wang --no-plugins -o native", 0);
     let native = dir.join("native");
     let pack: serde_json::Value =

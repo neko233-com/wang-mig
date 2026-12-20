@@ -70,7 +70,7 @@ fn literal_required_fields_fail_check_and_packing_before_entry() {
     for args in [
         &["run", "main.wang"][..],
         &["build", "main.wang", "--no-plugins", "-o", "native"][..],
-        &["build-lib", "main.wang", "-o", "bad.wanglib"][..],
+        &["build-lib", "--format", "1", "main.wang", "-o", "bad.wanglib"][..],
     ] {
         let blocked = wang(&scratch.0, args);
         assert!(!blocked.status.success(), "{blocked:?}");

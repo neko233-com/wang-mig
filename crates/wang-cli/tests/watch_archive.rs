@@ -63,10 +63,10 @@ fn main() { Io.Println("incompatible must not execute"); }
         fs::write(self.0.join("input.wang"), source).unwrap();
         #[cfg(all(windows, target_arch = "x86_64"))]
         let result = watch_process::output(
-            self.command().args(["build-lib", "input.wang", "-o"]).arg(format!("{stem}.wanglib")),
+            self.command().args(["build-lib", "--format", "1", "input.wang", "-o"]).arg(format!("{stem}.wanglib")),
         );
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        let result = self.command().args(["build-lib", "input.wang", "-o"])
+        let result = self.command().args(["build-lib", "--format", "1", "input.wang", "-o"])
             .arg(self.archive(stem)).output().unwrap();
         assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     }

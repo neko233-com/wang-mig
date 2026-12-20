@@ -85,7 +85,7 @@ Use `wang script --check FILE` to check without running. A bare final expression
 | Native AOT binary | `wang build app.wang --target native` or `wang build-bin app.wang --backend native` | Cranelift machine code + small C runtime | servers, tools, native apps | `[implemented: core subset]` |
 | Self-contained VM bundle | `wang build-bin app.wang --backend vm` | Wang runtime with embedded `.wanglib` payload | programs that need the interpreter | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | embedded Wasm runtime | browser playground, web experiments | `[experimental: optional, not maintained this cycle]` |
-| Hot module archive | `wang build-lib app.wang` | source archive loaded by the VM | business hot replacement | `[implemented]` |
+| Hot module archive | `wang build-lib app.wang` | default wanglib/2 hybrid AOT container (`WANGLIB\x02`); legacy `--format 1` source archive is deprecated | business hot replacement | `[implemented]` |
 | AOT host + hot plugin | `WANG_PLUGIN=room.wanglib app.exe` | AOT binary with embedded `wang_host` | ship one AOT file, patch business modules; v1→v2 / v1→v3 migration matrix + capability gating | `[partial: whole-module swap only]` |
 
 **Cranelift is the only native code generator.** `wang build --target native` compiles directly to an object file and links it with the runtime. `wang build-bin` also lets you select the packaging policy:
@@ -400,7 +400,7 @@ directories are frozen historical mirrors; the built-in sources under
 Two different mechanisms exist:
 
 1. **Whole-program watch reload**: `wang run app.wang --watch` rebuilds on file change and installs the new program at a statement boundary. `hot var` globals survive.
-2. **`.wanglib` module replacement**: `wang build-lib` writes a source archive; loading it with replacement semantics unloads the old module’s functions/types and installs the new module. New code takes over completely. `hot var` values survive.
+2. **`.wanglib` module replacement**: `wang build-lib` writes the default wanglib/2 hybrid AOT container (`WANGLIB\x02`); the legacy source archive is only available with the deprecated `--format 1` flag. Loading with replacement semantics unloads the old module’s functions/types, installs the new module, and new code takes over completely. `hot var` values survive.
 
 ```powershell
 wang run app.wang --watch
@@ -420,7 +420,7 @@ wang build app.wang --mode lib    -o build/app.wanglib
 
 - `server`: default native build; uses the console subsystem on Windows.
 - `app`: native Windows x64 MSVC builds use the GUI subsystem without opening a console. Wang still calls `main`; this does not provide a window or GPU host.
-- `lib`: emits a `.wanglib` source archive for hot replacement.
+- `lib`: emits a `.wanglib` hot-update archive (default format 2 = wanglib/2 hybrid AOT; format 1 legacy source archive is deprecated).
 
 Every native/Wasm build writes `wang.pack.json`; `.wanglib` writes `<stem>.pack.json` with the package, mode, target, source files, and entry module.
 

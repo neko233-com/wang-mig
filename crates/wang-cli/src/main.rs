@@ -60,6 +60,7 @@ mod run_start;
 mod test_list;
 mod test_result;
 mod diagnostic_explain;
+mod layout_diff;
 mod verify_lib;
 mod retention;
 mod script;
@@ -165,6 +166,22 @@ enum Command {
         /// Short type name or project-qualified key, e.g. m0::Vector3.
         #[arg(long = "type")]
         ty: Option<String>,
+    },
+    /// Compare logical value layouts of two checked projects; no entry is run.
+    LayoutDiff {
+        /// First checked project or source path.
+        a: PathBuf,
+        /// Second checked project or source path.
+        b: PathBuf,
+        /// Select one type name or project-qualified key to compare.
+        #[arg(long = "type")]
+        ty: Option<String>,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Compact machine-readable output. The default is pretty JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
@@ -333,9 +350,9 @@ enum Command {
         #[arg(long, requires = "derive_selector")]
         derive_selector_sha256: Option<String>,
     },
-    /// Build a hot-reloadable `.wanglib`. Format 1 = legacy source archive;
-    /// format 2 = Hybrid AOT/WangLib final hot-update container (container format v2, `WANGLIB\x02`),
-    /// not a "second generation" scheme. No wire magic is changed.
+    /// Build a hot-reloadable `.wanglib`. Format 2 (default) = Hybrid AOT/WangLib
+    /// final hot-update container (container format v2, `WANGLIB\x02`), not a
+    /// "second generation" scheme. Format 1 = deprecated legacy source archive.
     BuildLib {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -348,10 +365,9 @@ enum Command {
         /// Include independently verifiable source claims (server only; no build hooks).
         #[arg(long)]
         provenance: bool,
-        /// Archive format: 1 = source archive (default, existing behavior),
-        /// 2 = Hybrid AOT/WangLib container format v2 (`WANGLIB\x02`; final hot-update format,
-        /// not a "second generation" scheme).
-        #[arg(long, default_value = "1")]
+        /// Archive format: 2 = default Hybrid AOT/WangLib container v2 (`WANGLIB\x02`,
+        /// final hot-update format); 1 = deprecated legacy source archive (`WANGLIB\x01`).
+        #[arg(long, default_value = "2")]
         format: String,
     },
     /// Compare ordinary .wanglib bytes against a fresh local-only check; no hooks or execution.
@@ -386,11 +402,11 @@ enum Command {
         /// Diagnostic output format: `text` (default) or `json`.
         #[arg(long, default_value = "text")]
         error_format: String,
-        /// Archive format for `--mode lib`: 1 = source archive (default),
-        /// 2 = Hybrid AOT/WangLib container format v2 (`WANGLIB\x02`; final hot-update format,
-        /// not a "second generation" scheme). Ignored by bin/server/app builds.
-        #[arg(long, default_value = "1")]
-        format: String,
+        /// Archive format for `--mode lib`: 2 = default Hybrid AOT/WangLib container v2
+        /// (`WANGLIB\x02`, final hot-update format); 1 = deprecated legacy source archive.
+        /// Ignored by bin/server/app builds unless explicitly passed.
+        #[arg(long)]
+        format: Option<String>,
     },
     /// Run a Wang program under the instrumented function profiler.
     Pprof {
@@ -656,6 +672,9 @@ fn main() {
             cmd_check(&path, all, profile.as_deref(), &error_format, ownership)
         }
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
+        Command::LayoutDiff { a, b, ty, profile, json } => {
+            exit(layout_diff::run(&layout_diff::Options { a, b, ty, profile, json }))
+        }
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::Ast { path, json } => {
             return ast_query::run(ast_query::Options { path, json })
@@ -788,7 +807,7 @@ fn main() {
                 all,
                 profile.as_deref(),
                 &error_format,
-                &format,
+                format.as_deref(),
             )
         }
         Command::Pprof { path, top, json, sample_rate } => {
@@ -1313,9 +1332,17 @@ enum LibArchiveFormat {
 
 fn parse_lib_archive_format(value: &str) -> Result<LibArchiveFormat, String> {
     match value {
-        "1" => Ok(LibArchiveFormat::Source),
+        "1" => {
+            eprintln!(
+                "warning: --format 1 (legacy WANGLIB\\x01 source archive) is deprecated; \
+                 wanglib/2 (--format 2) is the default and final hot-update format"
+            );
+            Ok(LibArchiveFormat::Source)
+        }
         "2" => Ok(LibArchiveFormat::Hybrid),
-        other => Err(format!("unknown archive format `{other}`; use 1 or 2")),
+        other => Err(format!(
+            "unknown archive format `{other}`; use 1 or 2 (2 = wanglib/2 default, 1 = deprecated legacy source archive)"
+        )),
     }
 }
 
@@ -2458,7 +2485,7 @@ fn cmd_build(
     all: bool,
     module_profile: Option<&str>,
     _error_format: &str,
-    format: &str,
+    format: Option<&str>,
 ) -> Result<(), String> {
     let Some(workspace) = requested_workspace(path, all)? else {
         return cmd_build_one(path, target, out, mode, plugins, module_profile, format);
@@ -2484,7 +2511,7 @@ fn cmd_build_one(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
-    format: &str,
+    format: Option<&str>,
 ) -> Result<(), String> {
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
@@ -2500,10 +2527,14 @@ fn cmd_build_inner(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
-    format: &str,
+    format: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
-    let archive_format = parse_lib_archive_format(format)?;
+    let archive_format = match format {
+        Some(value) => parse_lib_archive_format(value)?,
+        None if mode == "lib" => LibArchiveFormat::Hybrid,
+        None => LibArchiveFormat::Source,
+    };
     if mode != "lib" && archive_format != LibArchiveFormat::Source {
         return Err(
             "--format 2 requires --mode lib; bin/server/app builds only support the default source archive"
