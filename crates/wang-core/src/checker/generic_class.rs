@@ -92,6 +92,23 @@ fn scalar_slot(ty: &Type) -> bool {
     matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Float(_) | Type::Str)
 }
 
+/// Recursive generic declarations (a generic class field that references the
+/// declaring class itself, directly or through an array/container spelling)
+/// are outside the closed specialization shape. Reject them explicitly
+/// instead of leaving an unproven phantom template that later erases.
+fn references_self(decl: &StructDecl) -> bool {
+    fn scans(ty: &TypeRef, name: &str) -> bool {
+        match &ty.kind {
+            TypeRefKind::Named { module, name: n, args } => {
+                (module.is_none() && n == name) || args.iter().any(|arg| scans(arg, name))
+            }
+            TypeRefKind::Array(inner) => scans(inner, name),
+            TypeRefKind::FixedArray { element, .. } => scans(element, name),
+        }
+    }
+    decl.fields.iter().any(|field| scans(&field.ty, &decl.name))
+}
+
 fn bare_integer_literal(mut value: &Expr) -> bool {
     while let ExprKind::Unary { op: UnOp::Neg, expr } = &value.kind {
         value = expr.as_ref();
@@ -128,6 +145,11 @@ impl Checker {
                 self.error_code(module, marker.span, "E_GENERIC_DECL",
                     "@Specialize requires a non-generic receiver; inferred generic classes only support direct getters");
             }
+        }
+        if references_self(decl) {
+            self.error_code(module, decl.span, "E_GENERIC_CLASS_DECL",
+                "recursive generic classes are not supported: a generic class field cannot reference the declaring class");
+            return;
         }
         let Some(template) = prove_template(decl) else { return };
         let def = self.structs.get_mut(key).expect("prefilled generic class");
