@@ -10,6 +10,10 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 
+/* Defined in runtime_types.c; forward-declared so recoverable net entries can
+ * build the boxed Result cell before that definition is reached. */
+int64_t wang_result_new(int64_t tag, slot_t payload);
+
 enum PxSocketKind { PX_ANY, PX_LISTENER, PX_STREAM, PX_UDP };
 typedef struct PxSocket {
     struct PxSocket *next;
@@ -306,6 +310,69 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             pn_close(h);
             /* Ok(true): tag 0, bool payload 1. */
             return 1;
+        }
+        case T_SYS_NET_TRY_EXCHANGE: {
+            /* Recoverable connect+send+recv round trip. Stage failures map to
+             * distinct Err codes: 1 connect, 2 send, 3 receive. The Ok reply
+             * is owned by the boxed Result cell; the socket closes on every
+             * path, so no handle leaks into the registry. */
+            int fd = pn_open_recoverable(a, PX_STREAM);
+            if (fd < 0) return wang_result_new(1, 1);
+            int h = pn_register(fd, PX_STREAM);
+            TWangStr *payload = (TWangStr *)(intptr_t)b;
+            const char *pdata = payload ? payload->data : "";
+            size_t plen = payload ? payload->len : 0;
+            if (pn_send_full(fd, pdata, plen)) {
+                pn_close(h);
+                return wang_result_new(1, 2);
+            }
+            size_t cap = 65536;
+            char *buf = (char *)malloc(cap);
+            if (!buf) {
+                pn_close(h);
+                return pn_fail("net: exchange allocation failed");
+            }
+            ssize_t n = pn_recv(fd, buf, cap);
+            slot_t reply = 0;
+            if (n >= 0) reply = t_utf8_lossy((TStrBuf){buf, n, (int64_t)cap});
+            free(buf);
+            pn_close(h);
+            if (n < 0) return wang_result_new(1, 3);
+            return wang_result_new(0, reply);
+        }
+        case T_SYS_NET_TRY_SEND: {
+            /* Recoverable stream send. Failure packs Err(2); Ok carries the
+             * number of bytes written in the low payload word. */
+            TWangStr *payload = (TWangStr *)(intptr_t)b;
+            int fd = pn_borrow(a, PX_STREAM, NULL);
+            if (fd < 0) return (slot_t)((1LL << 32) | 2);
+            const char *pdata = payload ? payload->data : "";
+            size_t plen = payload ? payload->len : 0;
+            int error = pn_send_full(fd, pdata, plen);
+            close(fd);
+            if (error) return (slot_t)((1LL << 32) | 2);
+            return (slot_t)(plen & 0xFFFFFFFFLL);
+        }
+        case T_SYS_NET_TRY_RECV: {
+            /* Recoverable stream receive. Failure builds Err(3); Ok reply is
+             * owned by the boxed Result cell. */
+            int32_t size = (int32_t)b;
+            int limit = 65536;
+            size = size < 1 ? 1 : size > limit ? limit : size;
+            int fd = pn_borrow(a, PX_STREAM, NULL);
+            if (fd < 0) return wang_result_new(1, 3);
+            char *buf = (char *)malloc((size_t)size);
+            if (!buf) {
+                close(fd);
+                return pn_fail("net: recv allocation failed");
+            }
+            ssize_t n = pn_recv(fd, buf, (size_t)size);
+            slot_t reply = 0;
+            if (n >= 0) reply = t_utf8_lossy((TStrBuf){buf, n, (int64_t)size});
+            free(buf);
+            close(fd);
+            if (n < 0) return wang_result_new(1, 3);
+            return wang_result_new(0, reply);
         }
         case T_SYS_NET_ACCEPT: {
             int fd = pn_borrow(a, PX_LISTENER, NULL);

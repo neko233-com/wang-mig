@@ -5635,7 +5635,10 @@ enum {
     T_SYS_EXEC,      /* 61: unwrapped {code,stdout,stderr} */
     T_FS_EXISTS,     /* 62: plain bool, distinct from Sys.FsExists */
     T_SYS_FS_READ_HEX_LIMITED = 64 /* 63 is the existing raw buffer read */,
-    T_SYS_NET_TRY_CONNECT = 65 /* recoverable connect -> packed Result<bool,int32> */
+    T_SYS_NET_TRY_CONNECT = 65 /* recoverable connect -> packed Result<bool,int32> */,
+    T_SYS_NET_TRY_EXCHANGE = 66 /* recoverable connect+send+recv -> boxed Result<string,int32> */,
+    T_SYS_NET_TRY_SEND = 67 /* recoverable send -> packed Result<int32,int32> */,
+    T_SYS_NET_TRY_RECV = 68 /* recoverable receive -> boxed Result<string,int32> */
 };
 
 static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {
@@ -5901,6 +5904,7 @@ static char *t_net_hex_decode(const char *src, int64_t *len) {
 
 #if defined(_WIN32)
 slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c);
+int64_t wang_result_new(int64_t tag, slot_t payload);
 #endif
 #include "server_runtime.inc"
 #include "ownership_runtime.inc"
@@ -7475,6 +7479,93 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             }
             return (slot_t)id;
         }
+    }
+    else if (op == T_SYS_NET_TRY_CONNECT || op == T_SYS_NET_TRY_EXCHANGE
+        || op == T_SYS_NET_TRY_SEND || op == T_SYS_NET_TRY_RECV) {
+        /* Recoverable transport probes: connect/send/recv failures return a
+         * checked Result value instead of crossing the trap boundary. */
+        if (op == T_SYS_NET_TRY_SEND) {
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            if (!s) return (slot_t)((1LL << 32) | 2);
+            const char *data = sb != 0 ? sb->data : "";
+            int64_t n = sb != 0 ? (int64_t)sb->len : 0;
+            int64_t sent = 0;
+            while (sent < n) {
+                int put = send(s, data + sent, (int)(n - sent), 0);
+                if (put <= 0) return (slot_t)((1LL << 32) | 2);
+                sent += put;
+            }
+            return (slot_t)sent;
+        }
+        if (op == T_SYS_NET_TRY_RECV) {
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            if (!s) return wang_result_new(1, 3);
+            int64_t max = (int)b;
+            if (max < 1) max = 1;
+            if (max > 65536) max = 65536;
+            char *buf = (char *)t_alloc((t_u64)max + 1);
+            if (buf == 0) return wang_result_new(1, 3);
+            int got = recv(s, buf, (int)max, 0);
+            if (got < 0) {
+                t_free(buf);
+                return wang_result_new(1, 3);
+            }
+            TStrBuf data = {buf, got, max};
+            slot_t reply = t_utf8_lossy(data);
+            t_free(buf);
+            return wang_result_new(0, reply);
+        }
+        const char *spec = sa != 0 ? sa->data : "";
+        char addr[16];
+        int len = 0;
+        if (t_net_init() != 0) {
+            return op == T_SYS_NET_TRY_CONNECT
+                ? (slot_t)((1LL << 32) | 1) : wang_result_new(1, 1);
+        }
+        if (t_net_resolve(spec, T_SOCK_STREAM, addr, &len) != 0) {
+            return op == T_SYS_NET_TRY_CONNECT
+                ? (slot_t)((1LL << 32) | 1) : wang_result_new(1, 1);
+        }
+        unsigned long long s = socket(T_AF_INET, T_SOCK_STREAM, 0);
+        if (s == T_NET_INVALID || connect(s, addr, len) != 0) {
+            if (s != T_NET_INVALID) closesocket(s);
+            return op == T_SYS_NET_TRY_CONNECT
+                ? (slot_t)((1LL << 32) | 1) : wang_result_new(1, 1);
+        }
+        if (op == T_SYS_NET_TRY_CONNECT) {
+            closesocket(s);
+            return 1;
+        }
+        if (op == T_SYS_NET_TRY_EXCHANGE) {
+            const char *data = sb != 0 ? sb->data : "";
+            int64_t n = sb != 0 ? (int64_t)sb->len : 0;
+            int64_t sent = 0;
+            while (sent < n) {
+                int put = send(s, data + sent, (int)(n - sent), 0);
+                if (put <= 0) {
+                    closesocket(s);
+                    return wang_result_new(1, 2);
+                }
+                sent += put;
+            }
+            char *buf = (char *)t_alloc(65537);
+            if (buf == 0) {
+                closesocket(s);
+                return wang_result_new(1, 3);
+            }
+            int got = recv(s, buf, 65536, 0);
+            closesocket(s);
+            if (got < 0) {
+                t_free(buf);
+                return wang_result_new(1, 3);
+            }
+            TStrBuf reply = {buf, got, 65536};
+            slot_t text = t_utf8_lossy(reply);
+            t_free(buf);
+            return wang_result_new(0, text);
+        }
+        closesocket(s);
+        return wang_result_new(1, 1);
     }
     else if (op == T_SYS_NET_ACCEPT) {
         {

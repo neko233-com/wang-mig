@@ -1,0 +1,47 @@
+// Recoverable TCP send/recv: Net.TryTcpSend / Net.TryTcpRecv return a Result
+// instead of crossing the panic/trap boundary on a transport failure. The
+// bundled Net.TryTcpExchange reports a refused/unreachable endpoint as Err(1).
+// VM + Linux native 双端对拍: loopback echo round trip succeeds; a refused
+// port returns Err without trapping.
+
+@Test
+fn try_send_recv_roundtrip_on_loopback_without_trap() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+
+    let client = Net.TcpConnect(addr);
+    let server = Net.TcpAccept(listener);
+
+    let sent = Net.TryTcpSend(client, "ping");
+    Assert(Result.IsOk(sent));
+    AssertEq(Result.UnwrapOr(sent, 0), 4);
+
+    let received: bytes = Bytes.New(16);
+    let n = Net.TcpRecvInto(server, received, 0, 16);
+    AssertEq(n, 4);
+    let echo: memview = received.View().Sub(0, n);
+    Net.TcpSendBytes(server, echo);
+
+    let reply = Net.TryTcpRecv(client, 65536);
+    Assert(Result.IsOk(reply));
+    AssertEq(Result.UnwrapOr(reply, ""), "ping");
+
+    Net.Close(server);
+    Net.Close(client);
+    Net.Close(listener);
+}
+
+@Test
+fn try_exchange_recovers_on_refused_port_without_trap() {
+    let refused = Net.TryTcpExchange("127.0.0.1:1", "ping");
+    Assert(!Result.IsOk(refused));
+    Assert(Result.IsErr(refused));
+    // Stage 1 = connect failure.
+    AssertEq(Result.ErrorOr(refused, 0), 1);
+}
+
+fn main() {
+    try_send_recv_roundtrip_on_loopback_without_trap();
+    try_exchange_recovers_on_refused_port_without_trap();
+    Io.Println("Net recoverable send/recv passed");
+}

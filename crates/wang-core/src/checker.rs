@@ -1975,6 +1975,10 @@ impl Checker {
             if let Some(family) = Self::signature_sum(&ret, &params) {
                 self.reject_sum(module, decl.span, family, "extern, entry, generic, annotated or async signatures");
             }
+            if ret.owns_rc_handle() || params.iter().any(|(_, ty)| ty.owns_rc_handle()) {
+                self.error_code(module, decl.span, "E_OPTION_CONTEXT",
+                    "an optional class reference cannot cross extern, entry, generic, annotated or async signatures");
+            }
         }
         if (decl.is_async || !decl.type_params.is_empty())
             && (ret == Type::Float32x4 || params.iter().any(|(_, ty)| *ty == Type::Float32x4))
@@ -6453,6 +6457,33 @@ impl Checker {
                 &[Type::Str],
                 Type::InlineSum(InlineSum::Result(
                     SumPayload::Bool,
+                    SumPayload::Signed(SumWidth::W32),
+                )),
+            ),
+            "Net.TryTcpExchange" => simple(
+                self,
+                args,
+                &[Type::Str, Type::Str],
+                Type::InlineSum(InlineSum::Result(
+                    SumPayload::OwnedStr,
+                    SumPayload::Signed(SumWidth::W32),
+                )),
+            ),
+            "Net.TryTcpSend" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Str],
+                Type::InlineSum(InlineSum::Result(
+                    SumPayload::Signed(SumWidth::W32),
+                    SumPayload::Signed(SumWidth::W32),
+                )),
+            ),
+            "Net.TryTcpRecv" => simple(
+                self,
+                args,
+                &[Type::Int(IntTy::I64), Type::Int(IntTy::I32)],
+                Type::InlineSum(InlineSum::Result(
+                    SumPayload::OwnedStr,
                     SumPayload::Signed(SumWidth::W32),
                 )),
             ),

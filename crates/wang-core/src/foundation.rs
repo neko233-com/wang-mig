@@ -47,8 +47,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "errors",
         priority: "P0",
-        status: "partial",
-        scope: "Diagnostic、Panic、受检任务失败和内联标量 Result；新增 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 双端、`Result.Try` 早返回；`Fs.try_exists`/`try_write_text`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect` VM+native 返回 Result<bool,int32>；稳定 `E_TRAP_*` 码在 VM 与 native 消息前缀对齐（`errors_trap_codes` 6、`errors_result_combinators` 3、`Errors*Result*` VM/native 全绿）。",
+        status: "signed",
+        scope: "Diagnostic、Panic、受检任务失败；内联标量 Result 与 boxed 非 Copy `Result<string/bytes/int32, ...>` 载荷；`Result.Try` 早返回与 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 组合子 VM+native（`ErrorsStringResult` 4/4、`ErrorsResultCombinators` 3、`ErrorsResultCombinatorApi` 2）；`Fs.try_exists`/`try_write_text`/`read_text_try`/`try_read_text_result`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect`/`TryTcpExchange`/`TryTcpSend`/`TryTcpRecv` 失败返回 `Result.Error`（错误码连接 1/发送 2/接收 3，`ErrorsNetResult`/`ErrorsNetExchange` VM+native）；稳定 `E_TRAP_*` 码与 native 编译期 `file:line` 诊断对齐（`errors_native_location` 5、`errors_trap_codes` 6），退出码 trap=1/成功=0 双端对拍。",
     },
     Contract {
         id: "memory-order",

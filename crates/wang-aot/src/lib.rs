@@ -302,6 +302,9 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         // the same program runs natively instead of failing to compile.
         "Net.TcpConnect" => (46, 1),
         "Net.TryTcpConnect" => (65, 1),
+        "Net.TryTcpExchange" => (66, 2),
+        "Net.TryTcpSend" => (67, 2),
+        "Net.TryTcpRecv" => (68, 2),
         "Net.TcpListen" => (47, 1),
         "Net.TcpAccept" => (48, 1),
         "Net.TcpSend" | "Net.TcpSendBytes" => (49, 2),
@@ -6198,7 +6201,7 @@ fn map_method(
                 206..=209 => "wang_frame_codec",
                 200..=205 => if windows { "wang_win_server" } else { "wang_posix_server" },
                 100..=133 => if windows { "wang_win_sync" } else { "wang_posix_sync" },
-                46..=59 | 65 => if windows { "wang_win_net" } else { "wang_posix_net" },
+                46..=59 | 65 | 66 | 67 | 68 => if windows { "wang_win_net" } else { "wang_posix_net" },
                 61 if windows => "wang_win_exec",
                 61 if platform == OperatingSystem::Linux => "wang_linux_exec",
                 61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",

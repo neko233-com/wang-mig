@@ -3152,7 +3152,7 @@ pub fn call_builtin<H: Host>(
             vm.host().args().into_iter().map(Value::str).collect(),
         )),
         "Os.Platform" => Ok(Value::str(std::env::consts::OS)),
-        "Net.TcpListen" | "Net.TcpAccept" | "Net.TcpConnect" | "Net.TryTcpConnect" | "Net.TcpSend"
+        "Net.TcpListen" | "Net.TcpAccept" | "Net.TcpConnect" | "Net.TryTcpConnect" | "Net.TryTcpExchange" | "Net.TryTcpSend" | "Net.TryTcpRecv" | "Net.TcpSend"
         | "Net.TcpSendHex" | "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpBind"
         | "Net.UdpSend" | "Net.UdpRecv" | "Net.Close" | "Net.SetTimeout" | "Net.LocalAddr"
         | "Net.PeerAddr" | "Net.TcpSendBytes" | "Net.TcpRecvInto" | "Net.UdpSendBytes"
@@ -7348,6 +7348,69 @@ fn net_call<H: Host>(
                 }
                 Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(1)))
                     .expect("checked Result<bool,int32> Err layout")),
+            }
+        }
+        "Net.TryTcpExchange" => {
+            use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
+            let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
+            let payload = as_str(&arg(args, 1, module, span)?, module, span)?;
+            // Recoverable round trip: connect, send the payload, receive one
+            // reply. Every transport stage returns Err instead of crossing the
+            // panic/trap boundary; the error code distinguishes the stage that
+            // failed: 1 connect, 2 send, 3 receive.
+            let layout = InlineSum::Result(SumPayload::OwnedStr, SumPayload::Signed(SumWidth::W32));
+            let fail = |code: i32| {
+                Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(code as i64)))
+                    .expect("checked Result<string,int32> Err layout")
+            };
+            let handle = match vm.net.tcp_connect(&addr) {
+                Ok(handle) => handle,
+                Err(_) => return Ok(fail(1)),
+            };
+            if let Err(_) = vm.net.tcp_send(handle, &payload) {
+                let _ = vm.net.close(handle);
+                return Ok(fail(2));
+            }
+            let reply = match vm.net.tcp_recv(handle, 65536) {
+                Ok(reply) => reply,
+                Err(_) => {
+                    let _ = vm.net.close(handle);
+                    return Ok(fail(3));
+                }
+            };
+            let _ = vm.net.close(handle);
+            Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::str(reply)))
+                .expect("checked Result<string,int32> Ok layout"))
+        }
+        "Net.TryTcpSend" => {
+            use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let data = as_str(&arg(args, 1, module, span)?, module, span)?;
+            // Recoverable send on an already-connected stream. A transport
+            // failure returns Err(2) instead of crossing the trap boundary.
+            let layout = InlineSum::Result(
+                SumPayload::Signed(SumWidth::W32),
+                SumPayload::Signed(SumWidth::W32),
+            );
+            match vm.net.tcp_send(handle, &data) {
+                Ok(n) => Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::Int(n as i64)))
+                    .expect("checked Result<int32,int32> Ok layout")),
+                Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(2)))
+                    .expect("checked Result<int32,int32> Err layout")),
+            }
+        }
+        "Net.TryTcpRecv" => {
+            use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
+            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
+            // Recoverable receive on an already-connected stream. A transport
+            // failure (reset/closed peer) returns Err(3) instead of a trap.
+            let layout = InlineSum::Result(SumPayload::OwnedStr, SumPayload::Signed(SumWidth::W32));
+            match vm.net.tcp_recv(handle, max as i32) {
+                Ok(reply) => Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::str(reply)))
+                    .expect("checked Result<string,int32> Ok layout")),
+                Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(3)))
+                    .expect("checked Result<string,int32> Err layout")),
             }
         }
         "Net.TcpSend" => {
