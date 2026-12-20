@@ -127,6 +127,11 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
     case 15:
         /* Unlike AsString, malformed input is data, not a runtime failure. */
         return bytes_valid_utf8((const unsigned char *)buf->data, buf->len);
+    case 16:
+        /* Clear: truncate the backing; held views become stale and must be
+         * rejected by the caller-side guard before any indexed access. */
+        buf->len = 0;
+        return 0;
     default: BYTES_ERROR("unknown bytes operation");
     }
 }

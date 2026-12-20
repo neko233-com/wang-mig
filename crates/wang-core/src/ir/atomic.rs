@@ -99,10 +99,16 @@ impl<'a> OrderedAtomicCall<'a> {
         let Some(op) = OrderedAtomicOp::from_builtin(name) else { return Ok(None); };
         let operands = call.arguments();
         let signature = op.signature();
-        if operands.len() != signature.len()
-            || operands.iter().zip(signature).any(|(operand, expected)| {
-                !types.get(operand.id as usize).is_some_and(|actual| OrderedAtomicOp::accepts(expected, actual))
-            })
+        // The trailing order operand may be omitted; the backend then defaults
+        // to SeqCst.
+        let arity_ok = operands.len() == signature.len() || operands.len() == signature.len() - 1;
+        if !arity_ok
+            || operands
+                .iter()
+                .zip(signature)
+                .any(|(operand, expected)| {
+                    !types.get(operand.id as usize).is_some_and(|actual| OrderedAtomicOp::accepts(expected, actual))
+                })
         {
             return Err("invalid checked ordered atomic operands");
         }

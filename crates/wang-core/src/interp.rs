@@ -839,6 +839,41 @@ impl<H: Host> Vm<H> {
         self.scheduler = Some(SchedulerBinding::Attached(scheduler));
     }
 
+    /// Bind a fresh owned executor with an explicit worker count before any
+    /// work is admitted. `1` is a serial single-worker executor; the pool
+    /// built by [`Vm::new`] follows available parallelism.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_executor(host: H, parallelism: usize) -> Self {
+        use crate::scheduler::{OwnedScheduler, SchedulerBinding};
+        let seed = std::num::NonZeroU64::new(0x9e3779b97f4a7c15)
+            .expect("fixed executor seed is nonzero");
+        let mut vm = Self::with_random_seed(host, seed);
+        vm.scheduler = Some(SchedulerBinding::Owned(OwnedScheduler::new(
+            parallelism,
+            vm.fs_grants.clone(),
+        )));
+        vm
+    }
+
+    /// Observe the bound executor: `(identity, configured parallelism, active
+    /// workers, admitted-but-not-yet-finished work)`. `None` when no scheduler
+    /// has been attached yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn executor_descriptor(&self) -> Option<(u64, usize, usize, usize)> {
+        match &self.scheduler {
+            Some(binding) => {
+                let queue = binding.queue();
+                Some((
+                    queue.identity(),
+                    queue.parallelism(),
+                    queue.active_workers(),
+                    queue.pending(),
+                ))
+            }
+            None => None,
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn mark_worker(&mut self) {
         self.in_worker = true;
@@ -2361,6 +2396,20 @@ impl<H: Host> Vm<H> {
                 "Option<rc<int64>> requires a direct checked Wang call"));
         }
         if f.is_extern {
+            // Execution-time backstop for the host boundary: a narrowed policy
+            // that omitted `Ffi` must deny the extern even if it reached this
+            // call site (the open default `None` stays unrestricted).
+            if self.allowed_modules.as_ref().is_some_and(|allowed| {
+                !allowed.contains(crate::ffi::FFI_CAPABILITY)
+            }) {
+                let what = if f.dll.is_some() { "foreign library import" } else { "extern host callback" };
+                return Err(RuntimeError::new(
+                    f.module,
+                    call_span,
+                    format!("{what} `{}` is disabled by the project module policy", f.name),
+                )
+                .with_code("E_MODULE_DENIED"));
+            }
             if f.dll.is_some() {
                 // Even binding the export may run dynamic-library code.
                 self.require_committed_effect(
@@ -3866,7 +3915,8 @@ impl<H: Host> Vm<H> {
                             .checked_offset(i, view.len)
                             .map_err(|bounds| self.index_bounds_failure(module, expr.span, bounds))?;
                         let at = memview_backing_position(&view, offset, data.len())
-                            .map_err(|message| RuntimeError::new(module, expr.span, message))?;
+                            .map_err(|message| RuntimeError::new(module, expr.span, message)
+                                .with_code(crate::trap::VIEW_EXPIRED))?;
                         Ok(Value::Int(data[at] as i64))
                     }
                     (_, other) => return Err(RuntimeError::new(
@@ -4274,7 +4324,8 @@ impl<H: Host> Vm<H> {
             }
             CallTarget::Fma32 => {
                 use crate::ir::{Fma32, NumericTrap};
-                let invalid = || RuntimeError::new(module, span, NumericTrap::InvalidFma32Carrier.message());
+                let invalid = || RuntimeError::new(module, span, NumericTrap::InvalidFma32Carrier.message())
+                    .with_code(crate::trap::FMA32_CARRIER);
                 let [a, b, c] = plan.arguments() else { return Err(invalid()) };
                 for arg in [a, b, c] {
                     if self.expr_type(arg.id) != Fma32::ty() {
@@ -4441,7 +4492,7 @@ impl<H: Host> Vm<H> {
                                 module,
                                 span,
                                 format!("array index {} out of bounds (length {})", i, items.len()),
-                            ));
+                            ).with_code(crate::trap::BOUNDS));
                         }
                         items[i as usize] = value;
                         Ok(())
@@ -4453,7 +4504,7 @@ impl<H: Host> Vm<H> {
                                 module,
                                 span,
                                 format!("byte[] index {} out of bounds (length {})", i, d.len()),
-                            ));
+                            ).with_code(crate::trap::BOUNDS));
                         }
                         let byte = value.as_u64().unwrap_or(0) as u8;
                         d[i as usize] = byte;
@@ -4469,10 +4520,11 @@ impl<H: Host> Vm<H> {
                                     "memview index {} out of bounds (view length {})",
                                     i, view.len
                                 ),
-                            ));
+                            ).with_code(crate::trap::BOUNDS));
                         }
                         let at = memview_backing_position(&view, i as usize, d.len())
-                            .map_err(|message| RuntimeError::new(module, span, message))?;
+                            .map_err(|message| RuntimeError::new(module, span, message)
+                                .with_code(crate::trap::VIEW_EXPIRED))?;
                         let byte = value.as_u64().unwrap_or(0) as u8;
                         d[at] = byte;
                         Ok(())
@@ -4490,14 +4542,20 @@ impl<H: Host> Vm<H> {
     fn index_bounds_failure(
         &mut self, module: usize, span: Span, bounds: IndexOutOfBounds,
     ) -> RuntimeError {
-        let mut error = RuntimeError::new(module, span, bounds.to_string());
+        let mut error = RuntimeError::new(module, span, bounds.to_string())
+            .with_code(crate::trap::BOUNDS);
         error.captured_task_panic = self.capture_task_panic(bounds.kind.task_bounds_message());
         error
     }
 
     fn numeric_failure(&mut self, module: usize, span: Span, trap: NumericTrap) -> RuntimeError {
         let message = trap.message();
-        let mut error = RuntimeError::new(module, span, message);
+        let code = match trap {
+            NumericTrap::ZeroDivisor => crate::trap::DIV_ZERO,
+            NumericTrap::UnorderedComparison => crate::trap::NAN_ORDER,
+            NumericTrap::InvalidFma32Carrier => crate::trap::FMA32_CARRIER,
+        };
+        let mut error = RuntimeError::new(module, span, message).with_code(code);
         error.captured_task_panic = self.capture_task_panic(message);
         error
     }

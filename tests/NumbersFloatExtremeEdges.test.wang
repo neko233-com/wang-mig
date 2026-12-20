@@ -1,0 +1,46 @@
+// Numbers 浮点边界金向量：NaN 符号/载荷规范化、最大有限值、最小正规数、
+// 最大次正规数与负最小次正规数的位型往返，以及溢出到无穷。
+// 策略（docs/stdlib.md、docs/numeric-failure-edges.md）：进入数值域的 NaN 一律
+// 规范为正向安静 NaN（binary32 0x7fc00000，binary64 0x7ff8000000000000），
+// 原始符号与载荷不承诺保留；需要无损转发请走 uint32/uint64 或字节接口。
+// VM 与 `--native` 双端对拍。
+
+fn b32(v: float32) -> uint32 { return Math.Float32ToBits(v); }
+fn b64(v: float64) -> uint64 { return Math.Float64ToBits(v); }
+
+@Test
+fn float32_nan_spellings_canonicalize_to_positive_quiet_nan() {
+    // 信号 NaN、负安静 NaN、带载荷安静 NaN、负信号 NaN。
+    AssertEq(b32(Math.Float32FromBits(0x7f80_0001)), 0x7fc0_0000);
+    AssertEq(b32(Math.Float32FromBits(0xffc0_0000)), 0x7fc0_0000);
+    AssertEq(b32(Math.Float32FromBits(0x7fc0_0001)), 0x7fc0_0000);
+    AssertEq(b32(Math.Float32FromBits(0xff80_0001)), 0x7fc0_0000);
+}
+
+@Test
+fn float64_nan_spellings_canonicalize_to_positive_quiet_nan() {
+    AssertEq(b64(Math.Float64FromBits(0x7ff8_0000_0000_0001)), 0x7ff8_0000_0000_0000);
+    AssertEq(b64(Math.Float64FromBits(0xfff8_0000_0000_0042)), 0x7ff8_0000_0000_0000);
+}
+
+@Test
+fn finite_extremes_roundtrip_and_overflow_to_infinity() {
+    AssertEq(b32(Math.Float32FromBits(0x7f7f_ffff)), 0x7f7f_ffff);
+    AssertEq(b32(Math.Float32FromBits(0xff7f_ffff)), 0xff7f_ffff);
+    AssertEq(b32(Math.Float32FromBits(0x0080_0000)), 0x0080_0000);
+    AssertEq(b32(Math.Float32FromBits(0x007f_ffff)), 0x007f_ffff);
+    AssertEq(b32(Math.Float32FromBits(0x8000_0001)), 0x8000_0001);
+    let max = Math.Float32FromBits(0x7f7f_ffff);
+    let neg_max = Math.Float32FromBits(0xff7f_ffff);
+    AssertEq(b32(max + max), 0x7f80_0000);
+    AssertEq(b32(neg_max - max), 0xff80_0000);
+    let min_normal = Math.Float32FromBits(0x0080_0000);
+    AssertEq(b32(min_normal / 2.0), 0x0040_0000);
+}
+
+fn main() {
+    float32_nan_spellings_canonicalize_to_positive_quiet_nan();
+    float64_nan_spellings_canonicalize_to_positive_quiet_nan();
+    finite_extremes_roundtrip_and_overflow_to_infinity();
+    Io.Println("float extreme-edge gold vectors passed");
+}

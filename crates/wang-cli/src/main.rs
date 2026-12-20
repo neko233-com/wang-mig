@@ -527,6 +527,9 @@ enum Command {
         #[arg(long, requires = "native", conflicts_with_all = ["list", "list_groups"],
             hide = !cfg!(all(windows, target_arch = "x86_64")))]
         native_timeout_ms: Option<std::num::NonZeroU64>,
+        /// Native tests only: reuse AOT-compiled test executables from DIR keyed by source inputs, compiler identity, filter and profile.
+        #[arg(long, requires = "native", conflicts_with_all = ["list", "list_groups"])]
+        native_cache_dir: Option<PathBuf>,
         /// Select a named `[modules.profiles]` entry for module gating.
         #[arg(long)]
         profile: Option<String>,
@@ -904,10 +907,11 @@ fn main() {
         }
         Command::Test {
             path, filter, jobs, verbose, all, native, profile,
-            group, list_groups, strict, quiet, native_timeout_ms, ..
+            group, list_groups, strict, quiet, native_timeout_ms, native_cache_dir, ..
         } => cmd_test(
             &path, filter.as_deref(), jobs, verbose, all, native, list_groups,
             native_timeout_ms.map(|ms| Duration::from_millis(ms.get())),
+            native_cache_dir.as_deref(),
             wang_core::testing::TestOptions {
                 group: group.as_deref(), strict, quiet, profile: profile.as_deref(),
             },
@@ -2684,6 +2688,7 @@ fn cmd_test(
     native: bool,
     list_groups: bool,
     native_timeout: Option<Duration>,
+    native_cache_dir: Option<&Path>,
     options: wang_core::testing::TestOptions<'_>,
 ) -> Result<(), String> {
     use wang_core::testing;
@@ -2700,7 +2705,7 @@ fn cmd_test(
         let files: Vec<_> = selected.iter().map(|entry| entry.path.clone()).collect();
         let runner = || {
             if native {
-                native_test::run(&files, filter, jobs, verbose, options, native_timeout)
+                native_test::run(&files, filter, jobs, verbose, options, native_timeout, native_cache_dir)
             } else {
                 testing::run_selected_files(root, &files, filter, jobs, verbose, options)
             }

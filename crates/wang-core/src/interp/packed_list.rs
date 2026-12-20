@@ -161,7 +161,8 @@ impl<H: Host> Vm<H> {
             let data = owner.storage.try_borrow().map_err(|_| invalid())?;
             let len = count_and_capacity(&data).ok_or_else(invalid)?.0;
             PackedReadWindow::checked(len, start, count)
-        }.ok_or_else(|| RuntimeError::new(module, span, plan.loan.mode.bounds_error()))?;
+        }.ok_or_else(|| RuntimeError::new(module, span, plan.loan.mode.bounds_error())
+            .with_code(crate::trap::BOUNDS))?;
         // A failed relative check leaves the original loan untouched.
         // The ordinary block snapshot reinstates the parent on lexical exit.
         owner.loan = Some(Loan { identity: plan.loan, range });
@@ -243,7 +244,8 @@ impl<H: Host> Vm<H> {
         if let Some(packet) = plan.float_packet() {
             return self.eval_packed_float_packet(module, scopes, plan.loan, packet, span);
         }
-        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span");
+        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed span")
+            .with_code(crate::trap::VIEW_EXPIRED);
         let (op, args) = plan.lane().ok_or_else(invalid)?;
         let mut args = args.iter();
         let index = args.next().map(|arg| self.eval(module, scopes, arg)).transpose()?;
@@ -253,7 +255,8 @@ impl<H: Host> Vm<H> {
         }
         let owner = self.packed_lists.get(plan.loan.owner).ok_or_else(invalid)?;
         let range = owner.loan.filter(|loan| loan.identity == plan.loan).ok_or_else(invalid)?.range;
-        let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error());
+        let index_error = || RuntimeError::new(module, span, plan.loan.mode.index_error())
+            .with_code(crate::trap::BOUNDS);
         let element = plan.loan.owner.element();
         match (op, index, value) {
             (PackedOp::Len, None, None) => Ok(Value::Int(range.len())),
@@ -288,8 +291,10 @@ impl<H: Host> Vm<H> {
         &mut self, module: usize, scopes: &mut Vec<HashMap<String, Value>>,
         loan: PackedLoan, packet: PackedFloatPacket<'_>, span: Span,
     ) -> Result<Value, RuntimeError> {
-        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed SIMD span");
-        let bounds = || RuntimeError::new(module, span, loan.mode.index_error());
+        let invalid = || RuntimeError::new(module, span, "expired or invalid checked packed SIMD span")
+            .with_code(crate::trap::VIEW_EXPIRED);
+        let bounds = || RuntimeError::new(module, span, loan.mode.index_error())
+            .with_code(crate::trap::BOUNDS);
         let (offset_expr, vector_expr) = match packet {
             PackedFloatPacket::Load { offset } => (offset, None),
             PackedFloatPacket::Store { offset, value } => (offset, Some(value)),
@@ -363,7 +368,7 @@ impl<H: Host> Vm<H> {
                         module,
                         span,
                         format!("{} (index {}, length {})", plan.owner.index_error(), index, count),
-                    ));
+                    ).with_code(crate::trap::BOUNDS));
                 }
                 let at = (PackedF32::HEADER + index * PackedF32::WIDTH) as usize;
                 let lane = &mut data[at..at + 4];

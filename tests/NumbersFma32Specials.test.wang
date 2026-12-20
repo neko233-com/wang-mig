@@ -1,0 +1,33 @@
+// Numbers `Math.Fma32` 特殊值与次正规金向量：`a×b+c` 只做一次 binary32
+// 最近偶数舍入，不做中间两步舍入。覆盖 0×∞、∞−∞、同号无穷、次正规加项保留；
+// 与既有 NumbersFloatEdges / CheckedBinary32Fma 的分歧与精确乘积向量互补。
+// VM 与 `--native` 双端对拍。
+
+fn fma(a: uint32, b: uint32, c: uint32) -> uint32 {
+    return Math.Float32ToBits(Math.Fma32(
+        Math.Float32FromBits(a), Math.Float32FromBits(b), Math.Float32FromBits(c)));
+}
+
+@Test
+fn fma_nonfinite_inputs_have_fixed_sign_and_nan_words() {
+    AssertEq(fma(0x0000_0000, 0x7f80_0000, 0x3f80_0000), 0x7fc0_0000); // 0·∞+1 → NaN
+    AssertEq(fma(0x7f80_0000, 0x3f80_0000, 0xff80_0000), 0x7fc0_0000); // ∞·1−∞ → NaN
+    AssertEq(fma(0x7f80_0000, 0x3f80_0000, 0x7f80_0000), 0x7f80_0000); // ∞·1+∞ → +∞
+    AssertEq(fma(0xff80_0000, 0x3f80_0000, 0xff80_0000), 0xff80_0000); // −∞·1−∞ → −∞
+    AssertEq(fma(0x3f80_0000, 0x3f00_0000, 0xff80_0000), 0xff80_0000); // 1·0.5−∞ → −∞
+    AssertEq(fma(0xff7f_ffff, 0x4000_0000, 0x0000_0000), 0xff80_0000); // −MAX·2+0 → −∞
+}
+
+@Test
+fn fma_retains_subnormal_addend_without_intermediate_rounding() {
+    AssertEq(fma(0x0000_0001, 0x3f00_0000, 0x0000_0000), 0x0000_0000);
+    AssertEq(fma(0x0000_0003, 0x3f00_0000, 0x0000_0000), 0x0000_0002);
+    AssertEq(fma(0x0000_0001, 0x3f00_0000, 0x007f_ffff), 0x0080_0000);
+    AssertEq(fma(0x0000_0001, 0x3f00_0000, 0x007f_fffe), 0x007f_fffe);
+}
+
+fn main() {
+    fma_nonfinite_inputs_have_fixed_sign_and_nan_words();
+    fma_retains_subnormal_addend_without_intermediate_rounding();
+    Io.Println("Fma32 special / subnormal gold vectors passed");
+}

@@ -131,3 +131,28 @@ fn main() { Io.Println(read_int(middle(5))); }
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().take_out(), "11\n");
 }
+
+#[test]
+fn register_graph_is_the_single_cached_artifact_both_backends_consume() {
+    let source = r#"
+fn scale(a: int32, b: int32) -> int32 { return a * b + 1; }
+fn main() { Io.Println(scale(6, 7)); }
+"#;
+    let project = checked(source).expect("scalar program checks");
+    let function = &project.functions["m0::scale"];
+    let first = checked_scalar_register_graph(&project, function)
+        .expect("first graph view");
+    let second = checked_scalar_register_graph(&project, function)
+        .expect("second graph view");
+    // The cached shared register program is the artifact the VM register tier,
+    // the native AOT scalar plan and the WBC emitter all lower from; two views
+    // must borrow the same instruction array rather than a recompiled fork.
+    assert!(std::ptr::eq(first.instructions(), second.instructions()));
+    assert_eq!(first.parameter_count(), 2);
+
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(project, false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(vm.host().take_out(), "43\n");
+}
+

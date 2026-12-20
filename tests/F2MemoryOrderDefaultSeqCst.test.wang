@@ -1,0 +1,45 @@
+// memory-order: an atomic operation may omit its memory order. The omitted
+// order defaults to sequentially consistent (SeqCst), the strongest ordering.
+// Explicit orders still win and an invalid explicit order is still rejected
+// (covered by CheckedAtomicOrders).
+
+fn succeeded(reply: json) -> bool {
+    return Json.AsBool(Json.Get(reply, "ok"));
+}
+
+fn number(reply: json) -> int64 {
+    Assert(succeeded(reply));
+    return Json.AsI64(Json.Get(reply, "value"));
+}
+
+fn flag(reply: json) -> bool {
+    Assert(succeeded(reply));
+    return Json.AsBool(Json.Get(reply, "value"));
+}
+
+@Test
+fn omitted_order_defaults_to_seq_cst_on_int64_and_bool() {
+    let atom = number(Sys.SyncAtomI64New(10));
+
+    // load with no order operand
+    AssertEq(number(Sys.SyncAtomI64Load(atom)), 10);
+
+    // store with no order operand
+    Sys.SyncAtomI64Store(atom, 20);
+    AssertEq(number(Sys.SyncAtomI64Load(atom)), 20);
+
+    // fetch-add with no order operand returns the previous value
+    AssertEq(number(Sys.SyncAtomI64Add(atom, 5)), 20);
+    AssertEq(number(Sys.SyncAtomI64Load(atom)), 25);
+
+    // compare-and-swap with no order operand
+    Assert(flag(Sys.SyncAtomI64Cas(atom, 25, 30)));
+    AssertEq(number(Sys.SyncAtomI64Load(atom)), 30);
+
+    let on = number(Sys.SyncAtomBoolNew(false));
+    Assert(!flag(Sys.SyncAtomBoolLoad(on)));
+    Sys.SyncAtomBoolStore(on, true);
+    Assert(flag(Sys.SyncAtomBoolLoad(on)));
+    Assert(flag(Sys.SyncAtomBoolCas(on, true, false)));
+    Assert(!flag(Sys.SyncAtomBoolLoad(on)));
+}

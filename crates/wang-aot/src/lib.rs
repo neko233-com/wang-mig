@@ -4618,7 +4618,7 @@ impl<'a> AotCompiler<'a> {
                     Type::Bytes | Type::MemView => {
                         let op = match name {
                             "Len" => 1, "Get" => 2, "Set" => 3, "Slice" => 4,
-                            "Sub" => 5, "AsString" => 6, "View" => 9,
+                            "Sub" => 5, "AsString" => 6, "View" => 9, "Clear" => 16,
                             _ => return Err(format!("unsupported byte method {name}")),
                         };
                         let mut values = vec![receiver];
@@ -5837,7 +5837,9 @@ fn map_method(
         }
         let syscall = if name == "Sys.FsReadByteBuf" { Some((63, 1)) } else { sys_op(name) };
         if let Some((op, arity)) = syscall {
-            if args.len() != arity {
+            let ordered_atomic = wang_core::ir::OrderedAtomicOp::from_builtin(name).is_some();
+            let omitted_default_order = ordered_atomic && args.len() + 1 == arity;
+            if args.len() != arity && !omitted_default_order {
                 return Err(format!("AOT {name} expects {arity} arguments"));
             }
             if name == "Sys.FsWriteByteBufAtomic" {
@@ -5885,7 +5887,9 @@ fn map_method(
                     return Err("AOT checked ordered atomic builtin mismatch".into());
                 }
                 let mut values = [zero; 3];
-                let mut order = zero;
+                // Omitted trailing memory order defaults to sequentially
+                // consistent, matching the checker/interpreter contract.
+                let mut order = self.make_string(builder, b"seq_cst")?;
                 for (i, operand) in atomic.operands().iter().enumerate() {
                     let value = self.expr(builder, state, operand)?;
                     let carried = self.coerce_sig_arg(builder, value, types::I64);

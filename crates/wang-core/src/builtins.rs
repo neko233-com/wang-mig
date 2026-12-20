@@ -4061,7 +4061,8 @@ pub fn call_method<H: Host>(
             "Get" => {
                 vm.require_candidate_arena(reference.arena.as_ptr(), "ArenaRef.Get", module, span)?;
                 let Some(strong) = reference.arena.upgrade() else {
-                    return Err(err(module, span, "arena reference expired: arena was dropped"));
+                    return Err(err(module, span, "arena reference expired: arena was dropped")
+                        .with_code(crate::trap::VIEW_EXPIRED));
                 };
                 let boxed = strong.borrow();
                 if !boxed.alive.get() {
@@ -4069,11 +4070,12 @@ pub fn call_method<H: Host>(
                         module,
                         span,
                         "arena reference released: `end()` already ran on this arena",
-                    ));
+                    ).with_code(crate::trap::VIEW_EXPIRED));
                 }
                 let slots = boxed.slots.borrow();
                 if reference.index >= slots.len() {
-                    return Err(err(module, span, "arena reference index out of bounds"));
+                    return Err(err(module, span, "arena reference index out of bounds")
+                        .with_code(crate::trap::BOUNDS));
                 }
                 Ok(slots[reference.index].clone())
             }
@@ -4247,7 +4249,7 @@ fn call_bytes_method(
                     module,
                     span,
                     format!("byte[] index {} out of bounds (length {})", i, d.len()),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             Ok(Value::Int(d[i as usize] as i64))
         }
@@ -4260,7 +4262,7 @@ fn call_bytes_method(
                     module,
                     span,
                     format!("byte[] index {} out of bounds (length {})", i, d.len()),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             d[i as usize] = v.as_u64().unwrap_or(0) as u8;
             Ok(Value::Void)
@@ -4275,13 +4277,19 @@ fn call_bytes_method(
                     module,
                     span,
                     format!("byte[] slice {}..{} out of bounds (length {})", start, end, n),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             Ok(Value::bytes(d[start as usize..end as usize].to_vec()))
         }
         "View" => {
             let len = data.borrow().len();
             Ok(Value::memview(data.clone(), 0, len))
+        }
+        "Clear" => {
+            // Truncates the backing to zero length; any memview still held over
+            // it becomes stale and is rejected by the backing guard on use.
+            data.borrow_mut().clear();
+            Ok(Value::Void)
         }
         "AsString" => {
             let d = data.borrow();
@@ -4291,6 +4299,21 @@ fn call_bytes_method(
             module,
             span,
             format!("byte[] has no method `{}`", name),
+        )),
+    }
+}
+
+/// Rejects a recorded window whose range no longer fits the current backing
+/// (owner cleared or resized shorter). Mirrors `interp::memview_backing_position`
+/// so every method path fails closed instead of reaching a raw `Vec` index.
+fn memview_backing_stale(view: &MemView, backing_len: usize) -> Result<(), String> {
+    match view.offset.checked_add(view.len) {
+        Some(end) if end <= backing_len => Ok(()),
+        _ => Err(format!(
+            "memview window {}..{} no longer covers backing length {}",
+            view.offset,
+            view.offset + view.len,
+            backing_len
         )),
     }
 }
@@ -4307,6 +4330,9 @@ fn call_memview_method(
         "Get" => {
             let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let d = view.data.borrow();
+            memview_backing_stale(&view, d.len())
+                .map_err(|message| err(module, span, message)
+                    .with_code(crate::trap::VIEW_EXPIRED))?;
             if i < 0 || i as usize >= view.len {
                 return Err(err(
                     module,
@@ -4315,7 +4341,7 @@ fn call_memview_method(
                         "memview index {} out of bounds (view length {})",
                         i, view.len
                     ),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             Ok(Value::Int(d[view.offset + i as usize] as i64))
         }
@@ -4323,6 +4349,9 @@ fn call_memview_method(
             let i = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let v = arg(&args, 1, module, span)?;
             let mut d = view.data.borrow_mut();
+            memview_backing_stale(&view, d.len())
+                .map_err(|message| err(module, span, message)
+                    .with_code(crate::trap::VIEW_EXPIRED))?;
             if i < 0 || i as usize >= view.len {
                 return Err(err(
                     module,
@@ -4331,7 +4360,7 @@ fn call_memview_method(
                         "memview index {} out of bounds (view length {})",
                         i, view.len
                     ),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             d[view.offset + i as usize] = v.as_u64().unwrap_or(0) as u8;
             Ok(Value::Void)
@@ -4339,6 +4368,10 @@ fn call_memview_method(
         "Sub" => {
             let start = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let end = as_i64(&arg(&args, 1, module, span)?, module, span)?;
+            let d = view.data.borrow();
+            memview_backing_stale(&view, d.len())
+                .map_err(|message| err(module, span, message)
+                    .with_code(crate::trap::VIEW_EXPIRED))?;
             let n = view.len as i64;
             if start < 0 || end < 0 || start > end || end > n {
                 return Err(err(
@@ -4348,7 +4381,7 @@ fn call_memview_method(
                         "memview sub {}..{} out of bounds (view length {})",
                         start, end, n
                     ),
-                ));
+                ).with_code(crate::trap::BOUNDS));
             }
             Ok(Value::memview(
                 view.data.clone(),
@@ -4358,6 +4391,9 @@ fn call_memview_method(
         }
         "AsString" => {
             let d = view.data.borrow();
+            memview_backing_stale(&view, d.len())
+                .map_err(|message| err(module, span, message)
+                    .with_code(crate::trap::VIEW_EXPIRED))?;
             utf8_from_bytes(&d[view.offset..view.offset + view.len], module, span)
         }
         _ => Err(err(
@@ -4553,7 +4589,8 @@ fn call_list_method<H: Host>(
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let items = items.borrow();
             if index < 0 || index as usize >= items.len() {
-                return Err(err(module, span, "get index out of bounds"));
+                return Err(err(module, span, "get index out of bounds")
+                    .with_code(crate::trap::BOUNDS));
             }
             Ok(items[index as usize].clone())
         }
@@ -4562,7 +4599,8 @@ fn call_list_method<H: Host>(
             let value = arg(&args, 1, module, span)?;
             let mut items = items.borrow_mut();
             if index < 0 || index as usize >= items.len() {
-                return Err(err(module, span, "set index out of bounds"));
+                return Err(err(module, span, "set index out of bounds")
+                    .with_code(crate::trap::BOUNDS));
             }
             items[index as usize] = value;
             Ok(Value::Void)
@@ -4572,7 +4610,8 @@ fn call_list_method<H: Host>(
             let value = arg(&args, 1, module, span)?;
             let mut items = items.borrow_mut();
             if index < 0 || index as usize > items.len() {
-                return Err(err(module, span, "insert index out of bounds"));
+                return Err(err(module, span, "insert index out of bounds")
+                    .with_code(crate::trap::BOUNDS));
             }
             items.insert(index as usize, value);
             Ok(Value::Void)
@@ -4581,7 +4620,8 @@ fn call_list_method<H: Host>(
             let index = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let mut items = items.borrow_mut();
             if index < 0 || index as usize >= items.len() {
-                return Err(err(module, span, "remove index out of bounds"));
+                return Err(err(module, span, "remove index out of bounds")
+                    .with_code(crate::trap::BOUNDS));
             }
             Ok(items.remove(index as usize))
         }
@@ -5775,8 +5815,14 @@ fn sys_i64(value: &Value) -> Result<i64, SysErr> {
 #[cfg(not(target_arch = "wasm32"))]
 impl AtomicAccess {
     fn order(self, args: &[Value], index: usize) -> Result<Ordering, SysErr> {
-        let parsed = match args.get(index) {
-            Some(Value::Str(order)) => match order.as_ref() {
+        // An omitted memory order defaults to sequentially consistent, the
+        // strongest ordering, matching the single-owner / default-consistent
+        // model. An explicit but invalid order is still rejected.
+        let Some(order_arg) = args.get(index) else {
+            return Ok(Ordering::SeqCst);
+        };
+        let parsed = match order_arg {
+            Value::Str(order) => match order.as_ref() {
                 "relaxed" => Some(Ordering::Relaxed),
                 "acquire" if !matches!(self, Self::Store) => Some(Ordering::Acquire),
                 "release" if !matches!(self, Self::Load) => Some(Ordering::Release),
@@ -7098,7 +7144,8 @@ fn fs_call<H: Host>(
             let path = path_arg()?;
             std::fs::read_to_string(&path)
                 .map(Value::str)
-                .map_err(|e| err(module, span, format!("fs.read_to_string({}): {}", path, e)))
+                .map_err(|e| err(module, span, format!("fs.read_to_string({}): {}", path, e))
+                    .with_code(crate::trap::IO_UNAVAILABLE))
         }
         "WriteString" => {
             let path = path_arg()?;
@@ -7541,5 +7588,59 @@ mod memview_bytes_bounds_tests {
             assert!(error.message.contains("byte[] index"), "{error:?}");
         }
         assert_eq!(owner.borrow().as_slice(), [b'a', b'b']);
+    }
+
+    #[test]
+    fn memview_rejects_stale_window_after_backing_is_cleared() {
+        let owner = owner(vec![b'a', b'b', b'c', b'd']);
+        let span = Span::default();
+        let win = view(Rc::clone(&owner), 1, 3);
+        assert_eq!(as_int(call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(0)], 0, span).unwrap()), b'b' as i64);
+        owner.borrow_mut().clear();
+        let get = call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(0)], 0, span).unwrap_err();
+        let set = call_memview_method("Set", Rc::clone(&win),
+            vec![Value::Int(0), Value::Int(1)], 0, span).unwrap_err();
+        let sub = call_memview_method("Sub", Rc::clone(&win),
+            vec![Value::Int(0), Value::Int(1)], 0, span).unwrap_err();
+        let text = call_memview_method("AsString", Rc::clone(&win),
+            vec![], 0, span).unwrap_err();
+        for error in [get, set, sub, text] {
+            assert!(error.message.contains("no longer covers backing"), "{error:?}");
+        }
+        // The owner stays empty; no raw Vec index panic escaped the guard.
+        assert!(owner.borrow().is_empty());
+    }
+
+    #[test]
+    fn memview_rejects_partially_shrunk_backing() {
+        let owner = owner(vec![b'a', b'b', b'c', b'd']);
+        let span = Span::default();
+        let win = view(Rc::clone(&owner), 1, 3);
+        owner.borrow_mut().truncate(2);
+        let error = call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(0)], 0, span).unwrap_err();
+        assert!(error.message.contains("no longer covers backing"), "{error:?}");
+        let error = call_memview_method("Set", Rc::clone(&win),
+            vec![Value::Int(0), Value::Int(1)], 0, span).unwrap_err();
+        assert!(error.message.contains("no longer covers backing"), "{error:?}");
+    }
+
+    #[test]
+    fn bytes_clear_invalidates_held_views_but_fresh_views_stay_clean() {
+        let owner = owner(vec![b'a', b'b', b'c']);
+        let span = Span::default();
+        let held = call_bytes_method("View", Rc::clone(&owner), vec![], 0, span).unwrap();
+        let Value::MemView(held) = held else { panic!("expected memview") };
+        call_bytes_method("Clear", Rc::clone(&owner), vec![], 0, span).unwrap();
+        assert!(owner.borrow().is_empty());
+        let stale = call_memview_method("Get", Rc::clone(&held),
+            vec![Value::Int(0)], 0, span).unwrap_err();
+        assert!(stale.message.contains("no longer covers backing"), "{stale:?}");
+        // A fresh view over the empty buffer reports an empty clean window.
+        let fresh = call_bytes_method("View", Rc::clone(&owner), vec![], 0, span).unwrap();
+        let Value::MemView(fresh) = fresh else { panic!("expected memview") };
+        assert_eq!(fresh.len, 0);
     }
 }

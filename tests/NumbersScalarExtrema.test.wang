@@ -1,0 +1,65 @@
+// Numbers 标量 float64 极值金向量：`Math.Min` / `Math.Max` 的 minNum/maxNum 规则。
+// 语义（见 docs/numeric-failure-edges.md 与 docs/language-reference.md）：
+//  - 任一参数为 NaN：无论参数顺序，返回另一个数值参数（保留其零符号）；两个都是 NaN 时
+//    返回正向安静 NaN 0x7ff8000000000000，不承诺原始符号或载荷。
+//  - 混合符号零：min 取 -0，max 取 +0；同号零保持原符号。
+// 注意：这与 `Simd.MinFloat32` / `Simd.MaxFloat32` 的“任一路 NaN 即整体 NaN”
+// 传播规则不同，两条规则各自被本族金向量固定。
+// VM 与 `--native` 双端对拍；其他原生平台需单独核对。
+
+fn min(a: float64, b: float64) -> float64 { return Math.Min(a, b); }
+fn max(a: float64, b: float64) -> float64 { return Math.Max(a, b); }
+fn bits(v: float64) -> uint64 { return Math.Float64ToBits(v); }
+
+@Test
+fn nan_yields_the_numeric_operand_in_both_orders() {
+    let nan = Math.Float64FromBits(0x7ff8_0000_0000_0000);
+    let mz = Math.Float64FromBits(0x8000_0000_0000_0000);
+    AssertEq(bits(min(nan, 12.0)), bits(12.0));
+    AssertEq(bits(min(12.0, nan)), bits(12.0));
+    AssertEq(bits(max(nan, 12.0)), bits(12.0));
+    AssertEq(bits(max(12.0, nan)), bits(12.0));
+    // NaN 旁路保留数值操作数的零符号。
+    AssertEq(bits(min(nan, mz)), 0x8000_0000_0000_0000);
+    AssertEq(bits(max(nan, mz)), 0x8000_0000_0000_0000);
+    AssertEq(bits(min(mz, nan)), 0x8000_0000_0000_0000);
+    AssertEq(bits(max(mz, nan)), 0x8000_0000_0000_0000);
+}
+
+@Test
+fn two_nans_canonicalize_to_positive_quiet_nan() {
+    let nan = Math.Float64FromBits(0x7ff8_0000_0000_0000);
+    AssertEq(bits(min(nan, nan)), 0x7ff8_0000_0000_0000);
+    AssertEq(bits(max(nan, nan)), 0x7ff8_0000_0000_0000);
+}
+
+@Test
+fn mixed_and_signed_zero_ties_are_pinned() {
+    let mz = Math.Float64FromBits(0x8000_0000_0000_0000);
+    let pz = Math.Float64FromBits(0);
+    AssertEq(bits(min(pz, mz)), 0x8000_0000_0000_0000);
+    AssertEq(bits(max(pz, mz)), 0);
+    AssertEq(bits(min(mz, mz)), 0x8000_0000_0000_0000);
+    AssertEq(bits(max(pz, pz)), 0);
+}
+
+@Test
+fn finite_subnormal_and_infinite_extrema_follow_numeric_order() {
+    AssertEq(min(-3.0, 12.0), -3.0);
+    AssertEq(max(-3.0, 12.0), 12.0);
+    let inf = Math.Float64FromBits(0x7ff0_0000_0000_0000);
+    let neg_inf = Math.Float64FromBits(0xfff0_0000_0000_0000);
+    AssertEq(bits(min(-3.0, inf)), bits(-3.0));
+    AssertEq(bits(max(-3.0, neg_inf)), bits(-3.0));
+    let sub = Math.Float64FromBits(1);
+    AssertEq(bits(min(sub, inf)), bits(sub));
+    AssertEq(bits(max(sub, neg_inf)), bits(sub));
+}
+
+fn main() {
+    nan_yields_the_numeric_operand_in_both_orders();
+    two_nans_canonicalize_to_positive_quiet_nan();
+    mixed_and_signed_zero_ties_are_pinned();
+    finite_subnormal_and_infinite_extrema_follow_numeric_order();
+    Io.Println("scalar float64 extrema gold vectors passed");
+}

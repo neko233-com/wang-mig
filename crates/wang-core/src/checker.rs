@@ -7,6 +7,8 @@ pub(crate) const MAX_STOCK_TYPED_PAIRS: usize = 8;
 pub(crate) const MAX_STOCK_HELPER_CALLS: usize = 8;
 pub(crate) const MAX_STOCK_TYPED_GROUP: usize = 4;
 mod task_capture_literals;
+mod task_capture_safety;
+pub use task_capture_safety::E_TASK_CAPTURE_UNSAFE;
 mod definite_return;
 mod extensions;
 mod initialization;
@@ -740,6 +742,8 @@ impl CheckedProject {
             .chain((windows || packed || tcp_window).then_some("Bytes"))
             .chain(packed.then_some("List")).chain(tcp_window.then_some("Net"))
             .chain(self.uses_typed_tasks().then_some("Task"))
+            .chain(self.functions.values().any(|f| f.is_extern)
+                .then_some(crate::ffi::FFI_CAPABILITY))
     }
 
     /// Admission checks also cover resolved builtins, not just wire metadata.
@@ -1954,6 +1958,19 @@ impl Checker {
             } else if let Some((span, reason)) = crate::ffi::declaration_error(&decl, &params, &ret) {
                 self.error_code(module, span, "E_FFI_SIGNATURE", reason);
             }
+        }
+        // Host boundary is a capability: a restricted policy must list `Ffi`
+        // before an extern host callback or bound DLL import may be declared.
+        if is_extern
+            && self.allowed.as_ref().is_some_and(|allowed| !allowed.contains(crate::ffi::FFI_CAPABILITY))
+        {
+            let what = if decl.dll.is_some() { "foreign library import" } else { "extern host callback" };
+            self.error_code(
+                module,
+                decl.span,
+                "E_MODULE_DENIED",
+                format!("{what} `{}` is disabled by the project module policy", decl.name),
+            );
         }
         if let Some(body) = &decl.body {
             if let Some(last) = decl.params.last() {
@@ -5048,6 +5065,7 @@ impl Checker {
                 ),
                 "View" => (vec![], Type::MemView),
                 "AsString" => (vec![], Type::Str),
+                "Clear" => (vec![], Type::Void),
                 _ => return None,
             },
             Type::MemView => match name {
@@ -5964,6 +5982,7 @@ impl Checker {
                     self.error(module, span, "`task.launch` expects a function and optional args");
                 }
                 self.check_ordinary_task_capture_literals(args, 0);
+                self.check_task_capture_safety(module, &args[1..]);
                 self.reject_explicit_task_target(args.first());
                 self.note_task_leaf(id, args, CheckedTaskLeafLink::Unlinked);
                 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -6095,6 +6114,7 @@ impl Checker {
                             self.check_expr(argument, None);
                         }
                     }
+                    self.check_task_capture_safety(module, workers);
                     if workers.len() > 4 {
                         self.error(module, span, format!("`{name}` supports at most four arguments"));
                     }
@@ -6112,6 +6132,7 @@ impl Checker {
                     );
                 }
                 self.check_ordinary_task_capture_literals(args, 1);
+                self.check_task_capture_safety(module, &args[2..]);
                 self.reject_explicit_task_target(args.get(1));
                 Type::Task
             }
@@ -6717,13 +6738,17 @@ impl Checker {
             name if name == "Sys.SyncAtomI64New" || name == "Sys.SyncAtomBoolNew"
                 || crate::ir::OrderedAtomicOp::from_builtin(name).is_some() =>
             {
+                let ordered = crate::ir::OrderedAtomicOp::from_builtin(name);
                 let expected: &[Type] = match name {
                     "Sys.SyncAtomI64New" => &[Type::Int(IntTy::I64)],
                     "Sys.SyncAtomBoolNew" => &[Type::Bool],
-                    _ => crate::ir::OrderedAtomicOp::from_builtin(name)
+                    _ => ordered
                         .expect("resolved ordered atomic signature").signature(),
                 };
-                if args.len() != expected.len() {
+                // The trailing memory order may be omitted; the backend then
+                // defaults to sequentially consistent.
+                let omitted_order = ordered.is_some() && args.len() == expected.len() - 1;
+                if args.len() != expected.len() && !omitted_order {
                     self.error(module, span, format!(
                         "`{name}` expects {} arguments", expected.len()
                     ));
@@ -6732,6 +6757,9 @@ impl Checker {
                     // Prove the raw carrier, without coercing erased types to
                     // the order string or the signed/bool atomic operands.
                     let actual = self.check_expr(arg, None);
+                    if omitted_order && index == expected.len() - 1 {
+                        continue;
+                    }
                     let Some(ty) = expected.get(index) else { continue };
                     let valid = crate::ir::OrderedAtomicOp::accepts(ty, &actual);
                     if !valid && !actual.is_error() {

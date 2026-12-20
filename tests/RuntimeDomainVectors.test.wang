@@ -1,0 +1,82 @@
+// 运行时四域共享金向量：字符串 / 容器 / 任务 / 错误。
+// 同一 Wang fixture 由 VM 与 `--native` 双端对拍；native 不支持的构造由运行时
+// 明确标记 unsupported，不计为失败。
+
+// ---- 字符串 ----
+@Test
+fn string_concat_equality_and_unicode() {
+    let a = "王";
+    let b = "233";
+    let joined = a + "-" + b;
+    AssertEq(joined, "王-233");
+    let copy = joined;
+    AssertEq(joined, copy);
+    Assert(joined != "other");
+}
+
+// ---- 容器 ----
+@Test
+fn map_queue_and_list_shared_slots() {
+    let counts: Map<string, int64> = Map.New();
+    counts.Set("a", 1);
+    counts.Set("b", 2);
+    AssertEq(counts.GetOr("a", 0), 1);
+    AssertEq(counts.GetOr("missing", 9), 9);
+    AssertEq(counts.Len(), 2);
+
+    let q: Queue<int64> = Queue.New();
+    q.Enqueue(10);
+    q.Enqueue(20);
+    AssertEq(q.Dequeue(), 10);
+    AssertEq(q.Pop(), 20);
+
+    let items: List<string> = List.New();
+    items.Push("x");
+    items.Push("y");
+    AssertEq(items.Get(1), "y");
+    AssertEq(items.Len(), 2);
+}
+
+// ---- 错误（Result）----
+fn divide(n: int32) -> Result<int32, int16> {
+    if (n <= 0) {
+        return Result.Error(-1);
+    }
+    return Result.Ok(100 / n);
+}
+
+fn chain(n: int32) -> Result<int32, int16> {
+    let v = Result.Try(divide(n));
+    return Result.Ok(v + 1);
+}
+
+fn unwrap(r: Result<int32, int16>) -> int32 {
+    return match (r) {
+        Result.Ok(v) => v,
+        Result.Error(c) => c as int32,
+    };
+}
+
+@Test
+fn result_ok_propagates_and_error_payload_survives() {
+    AssertEq(unwrap(chain(4)), 26);
+    AssertEq(unwrap(chain(0)), -1);
+}
+
+// ---- 任务 ----
+fn noop() {}
+
+@Test
+fn plain_task_join_completes() {
+    let task = Task.Launch(noop);
+    Assert(task.Join());
+    Assert(task.IsCompleted());
+}
+
+fn main() {
+    string_concat_equality_and_unicode();
+    map_queue_and_list_shared_slots();
+    result_ok_propagates_and_error_payload_survives();
+    plain_task_join_completes();
+    Io.Println("runtime domain vectors ok");
+}

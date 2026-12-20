@@ -19,6 +19,7 @@ pub mod hybrid;
 pub mod host;
 mod hot_schema;
 pub mod interp;
+pub mod trap;
 pub mod stable_symbols;
 pub mod ir;
 pub mod json_order;

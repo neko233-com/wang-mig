@@ -1,9 +1,12 @@
-// Shared IR / CFG gold vector: binary operands keep source order, short-circuit
-// edges skip the second operand, the Result Err edge propagates without running
-// the remainder, and local clones balance on both edges. VM and native backends
-// lower the same checked statement body.
+// Shared IR / CFG gold vector, run on both the VM and the native AOT backend:
+// - binary operands and call arguments keep source order;
+// - short-circuit edges skip the second operand;
+// - the Result Err edge propagates without running the remainder;
+// - local clones balance on both edges.
+// Both backends lower the same checked statement body and the same shared
+// scalar register graph; this fixture pins parity, not a separate evaluator.
 
-fn mark_with(trace: List<int>, value: int32, digit: int32) -> int32 {
+fn mark(trace: List<int>, digit: int32, value: int32) -> int32 {
     trace.Push(digit);
     return value;
 }
@@ -11,18 +14,28 @@ fn mark_with(trace: List<int>, value: int32, digit: int32) -> int32 {
 @Test
 fn binary_evaluates_left_then_right() {
     let trace: List<int> = List.New();
-    let left = mark_with(trace, 3, 1);
-    let right = mark_with(trace, 4, 2);
+    let left = mark(trace, 1, 3);
+    let right = mark(trace, 2, 4);
     AssertEq(left + right, 7);
     AssertEq(trace.Get(0), 1);
     AssertEq(trace.Get(1), 2);
 }
 
 @Test
+fn call_arguments_evaluate_left_to_right() {
+    let trace: List<int> = List.New();
+    let packed = mark(trace, 1, mark(trace, 2, mark(trace, 3, 0)));
+    AssertEq(packed, 0);
+    AssertEq(trace.Get(0), 3);
+    AssertEq(trace.Get(1), 2);
+    AssertEq(trace.Get(2), 1);
+}
+
+@Test
 fn short_circuit_skips_the_second_operand() {
     let trace: List<int> = List.New();
-    let and = false && mark_with(trace, 1, 3) == 1;
-    let or = true || mark_with(trace, 1, 4) == 1;
+    let and = false && mark(trace, 3, 1) == 1;
+    let or = true || mark(trace, 4, 1) == 1;
     Assert(!and);
     Assert(or);
     AssertEq(trace.Len(), 0);
@@ -56,9 +69,9 @@ fn err_edge_propagates_without_running_the_rest() {
 fn guarded(shared: Arc<int32>, v: int32) -> Result<int32, int16> {
     let outer = shared.Clone();
     {
-        let inner = shared.Clone();
+        let local = shared.Clone();
         let passed = Result.Try(inner(v));
-        return Result.Ok(passed + inner.Get() + outer.Get());
+        return Result.Ok(passed + local.Get() + outer.Get());
     }
     return Result.Error(-7);
 }
@@ -77,6 +90,7 @@ fn clones_balance_on_both_result_edges() {
 
 fn main() {
     binary_evaluates_left_then_right();
+    call_arguments_evaluate_left_to_right();
     short_circuit_skips_the_second_operand();
     err_edge_propagates_without_running_the_rest();
     clones_balance_on_both_result_edges();

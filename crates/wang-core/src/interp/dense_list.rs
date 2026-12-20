@@ -118,7 +118,8 @@ impl<H: Host> Vm<H> {
                 let index = word(index)?;
                 let owner = self.dense_list.get(plan.owner).ok_or_else(invalid)?;
                 let value = usize::try_from(index).ok().and_then(|i| owner.words.get(i))
-                    .ok_or_else(|| RuntimeError::new(module, span, "get index out of bounds"))?;
+                    .ok_or_else(|| RuntimeError::new(module, span, "get index out of bounds")
+                        .with_code(crate::trap::BOUNDS))?;
                 Ok(Value::Int(i64::from(*value)))
             }
             (DenseListOp::Set, [index, value]) => {
@@ -126,7 +127,8 @@ impl<H: Host> Vm<H> {
                 let value = word(value)?;
                 let owner = self.dense_list.get_mut(plan.owner).ok_or_else(invalid)?;
                 let slot = usize::try_from(index).ok().and_then(|i| owner.words.get_mut(i))
-                    .ok_or_else(|| RuntimeError::new(module, span, "set index out of bounds"))?;
+                    .ok_or_else(|| RuntimeError::new(module, span, "set index out of bounds")
+                        .with_code(crate::trap::BOUNDS))?;
                 *slot = value;
                 Ok(Value::Void)
             }

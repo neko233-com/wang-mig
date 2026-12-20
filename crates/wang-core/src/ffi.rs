@@ -35,6 +35,11 @@ pub(crate) use signature::{declaration_error, library_name_error, LIBRARY_NAME_C
 
 type R<T> = Result<T, RuntimeError>;
 
+/// Module-policy capability token for the host boundary: an `extern` host
+/// callback or a bound dynamic-library (DLL) import. A restricted policy must
+/// list `Ffi` before a checked program may declare or call either form.
+pub const FFI_CAPABILITY: &str = "Ffi";
+
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
 }

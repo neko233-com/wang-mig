@@ -855,6 +855,14 @@ impl Scheduler {
         self.parallelism
     }
 
+    pub(crate) fn active_workers(&self) -> usize {
+        self.workers.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn pending(&self) -> usize {
+        self.state.pending.load(Ordering::SeqCst)
+    }
+
     /// Grow the worker pool when a coroutine blocks in `task.join`. A fixed
     /// pool can deadlock when every worker is a parent waiting for a child
     /// that is still queued; Go grows its M set for the same reason.

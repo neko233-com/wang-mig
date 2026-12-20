@@ -152,10 +152,4 @@ pub const CONTRACTS: &[Contract] = &[
         status: "signed",
         scope: "有文件图和局部缓存，非全链路增量。",
     },
-    Contract {
-        id: "agent",
-        priority: "P1",
-        status: "partial",
-        scope: "有版本化 check/layout/symbols/ir/capabilities JSON。",
-    },
 ];

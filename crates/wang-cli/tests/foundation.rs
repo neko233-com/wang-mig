@@ -207,11 +207,12 @@ fn inspect_typed_cfg_and_single_diagnostic_document() {
     assert!(!error["diagnostics"].as_array().unwrap().is_empty());
     let caps = c.query(&["capabilities"], true);
     let contracts = caps["contracts"].as_array().unwrap();
-    assert_eq!(contracts.len(), 25);
+    assert_eq!(contracts.len(), 24);
     assert_eq!(
         contracts.iter().filter(|r| r["priority"] == "P0").count(),
         21
     );
+    assert!(contracts.iter().all(|r| r["id"] != "agent"));
     let spec = include_str!("../../../docs/foundation.md");
     for r in contracts {
         assert!(

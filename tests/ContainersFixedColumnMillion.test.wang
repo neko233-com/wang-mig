@@ -1,0 +1,24 @@
+// 固定列：1,000,000 个 float32 的有效载荷必须是连续的 4,000,000 字节小端槽。
+// 本用例只覆盖 soa.Float32Column 这一独立固定列；容量、头部与分配器开销由
+// Rust 探针在 VM 上另行实测，不外推到通用可增长 List。
+import soa;
+import soa_float;
+
+@Test
+fn million_float32_column_is_one_four_megabyte_payload() {
+    let column = soa.float32_column(1000000);
+    AssertEq(column.data.Len(), 4000000);
+
+    column.set(0, 1.5);
+    column.set(500000, -12.5);
+    column.set(999999, Math.Float32FromBits(2147483648));
+
+    AssertEq(Math.Float32ToBits(column.get(0)), 1069547520 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(500000)), 3242721280 as uint32);
+    AssertEq(Math.Float32ToBits(column.get(999999)), 2147483648 as uint32);
+}
+
+fn main() {
+    million_float32_column_is_one_four_megabyte_payload();
+    Io.Println("containers fixed million column passed");
+}

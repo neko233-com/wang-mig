@@ -3,47 +3,37 @@
 //! The transport only moves copyable scalars, text, fixed arrays, lists,
 //! channels, task handles, cancellation tokens and `Arc<Shared>` across a
 //! worker. Other handle kinds (a bare class reference, `Rc`, `Weak`, an arena
-//! reference) cannot prove ownership or safety across threads and must not be
-//! published. Today the checker does not yet reject these at compile time; the
-//! runtime payload transport rejects them before the worker is admitted. These
-//! tests pin that existing boundary and the positive handoff matrix from
+//! reference) cannot prove ownership or safety across threads. The checker
+//! rejects them at the capture site with `E_TASK_CAPTURE_UNSAFE`; the runtime
+//! payload transport keeps the same copyable-payload boundary as a backstop.
+//! The positive handoff matrix lives in
 //! `tests/F2MemoryCrossThreadHandoff.test.wang`.
 
-use wang_core::{driver::build_sources, BufferHost, Vm};
+use wang_core::checker::E_TASK_CAPTURE_UNSAFE;
+use wang_core::driver::build_sources;
 
 const POSITIVE: &str = include_str!("../../../tests/F2MemoryCrossThreadHandoff.test.wang");
 
 #[test]
 fn positive_movable_and_safe_handoffs_admit_at_check_time() {
-    // The runtime handoff matrix is executed through the `wang test` VM
-    // harness; this admission check keeps the positive fixture in the checked
-    // source set alongside the negative transport regressions.
     build_sources("main.wang", &[("main.wang".into(), POSITIVE.into())]).unwrap();
 }
 
-/// Captures the runtime copyable-payload rejection message for a non-Send-safe
-/// handle kind. The checker currently admits the program; the trap occurs when
-/// the ordinary task payload is prepared.
-fn rejected_across_threads(source: &str, expected_kind: &str) {
-    let project = build_sources("main.wang", &[("main.wang".into(), source.into())])
-        .unwrap_or_else(|errors| panic!("ordinary check rejected {source}: {errors:?}"));
-    let mut vm = Vm::new(BufferHost::new());
-    vm.load(project, false).unwrap();
-    let errors = vm.run().expect_err("non-copyable capture must fail the worker launch");
-    let messages: Vec<String> = errors.iter().map(|d| d.message.clone()).collect();
-    assert!(
-        messages.iter().any(|m| m.contains("coroutine arguments must be copyable")),
-        "{source}: {messages:?}"
-    );
-    assert!(
-        messages.iter().any(|m| m.contains(expected_kind)),
-        "{source}: {messages:?}"
-    );
+/// Checker-level rejection: a non-Send-safe capture is reported at the launch
+/// site with the stable diagnostic code, naming the unsafe handle type.
+fn rejected_at_check(source: &str, expected_kind: &str) {
+    let errors = build_sources("main.wang", &[("main.wang".into(), source.into())])
+        .expect_err("non-Send-safe capture must be rejected at compile time");
+    let matched = errors.iter().any(|d| {
+        d.code.as_deref() == Some(E_TASK_CAPTURE_UNSAFE)
+            && d.message.contains(expected_kind)
+    });
+    assert!(matched, "{source}: {errors:?}");
 }
 
 #[test]
 fn bare_class_handle_is_not_a_cross_thread_capture() {
-    rejected_across_threads(
+    rejected_at_check(
         "class Cell { n: int; }
          fn worker(c: Cell) {}
          fn main() {
@@ -57,7 +47,7 @@ fn bare_class_handle_is_not_a_cross_thread_capture() {
 
 #[test]
 fn single_threaded_rc_handle_does_not_cross_threads() {
-    rejected_across_threads(
+    rejected_at_check(
         "fn worker(r: Rc<int64>) {}
          fn main() {
              let r = Rc.New(3);
@@ -70,7 +60,7 @@ fn single_threaded_rc_handle_does_not_cross_threads() {
 
 #[test]
 fn weak_handle_does_not_cross_threads() {
-    rejected_across_threads(
+    rejected_at_check(
         "fn worker(w: Weak<int64>) {}
          fn main() {
              let r = Rc.New(3);
@@ -84,7 +74,7 @@ fn weak_handle_does_not_cross_threads() {
 
 #[test]
 fn arena_slot_reference_does_not_cross_threads() {
-    rejected_across_threads(
+    rejected_at_check(
         "fn worker(s: arenaref<int64>) {}
          fn main() {
              let f = Arena.Begin();
@@ -94,5 +84,30 @@ fn arena_slot_reference_does_not_cross_threads() {
              f.End();
          }",
         "arenaref",
+    );
+}
+
+#[test]
+fn launch_scoped_and_launch_with_apply_the_same_boundary() {
+    rejected_at_check(
+        "class Cell { n: int; }
+         fn worker(c: Cell) {}
+         fn main() {
+             let c = new Cell { n: 1 };
+             let t = Task.LaunchScoped(worker, c);
+             t.Join();
+         }",
+        "Cell",
+    );
+    rejected_at_check(
+        "class Cell { n: int; }
+         fn worker(c: Cell) {}
+         fn main() {
+             let c = new Cell { n: 1 };
+             let token = Cancel.Token();
+             let t = Task.LaunchWith(token, worker, c);
+             t.Join();
+         }",
+        "Cell",
     );
 }

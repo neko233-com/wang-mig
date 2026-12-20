@@ -1,0 +1,107 @@
+// Errors Result 组合传播金向量：分层 Result.Try 早返回、Ok/Err 匹配判别、
+// 错误载荷原样穿透、跨调用 Arc 引用计数平衡。VM 与 `--native` 双端对拍。
+// 本文件只走可恢复 Result 通道；越界/除零/NaN 等边界违规由 trap 诊断码
+// 契约（crates/wang-core/tests/errors_trap_codes.rs）覆盖。
+
+fn inner(value: int32) -> Result<int32, int16> {
+    if (value < 0) {
+        return Result.Error(-7);
+    }
+    return Result.Ok(value * 2);
+}
+
+fn layer_one(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(input);
+    return Result.Ok(passed + 1);
+}
+
+fn layer_two(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(layer_one(input));
+    return Result.Ok(passed + 1);
+}
+
+fn read_ok(result: Result<int32, int16>) -> int32 {
+    return match (result) {
+        Result.Ok(number) => number,
+        Result.Error(_) => -1,
+    };
+}
+
+fn read_err(result: Result<int32, int16>) -> int32 {
+    return match (result) {
+        Result.Ok(_) => -1,
+        Result.Error(code) => code as int32,
+    };
+}
+
+var trace: int32 = 0;
+
+fn mark(digit: int32) -> int32 {
+    trace = trace * 10 + digit;
+    return digit;
+}
+
+fn traced_chain(ok: bool, value: int32) -> Result<int32, int16> {
+    var input: Result<int32, int16> = Result.Ok(0);
+    if (ok) {
+        mark(1);
+        input = inner(value);
+    } else {
+        mark(2);
+        input = Result.Error(-7);
+    }
+    let first = Result.Try(input);
+    mark(3);
+    return Result.Ok(first);
+}
+
+fn cleanup_middle(shared: Arc<int32>, value: int32) -> Result<int32, int16> {
+    let clone = shared.Clone();
+    let passed = Result.Try(inner(value));
+    return Result.Ok(passed + clone.Get());
+}
+
+fn cleanup_outer(shared: Arc<int32>, value: int32) -> Result<int32, int16> {
+    let passed = Result.Try(cleanup_middle(shared, value));
+    return Result.Ok(passed);
+}
+
+@Test
+fn propagation_passes_ok_and_repacks_err_through_two_layers() {
+    // Ok 路径：5 -> 10 -> 11 -> 12。
+    AssertEq(read_ok(layer_two(inner(5))), 12);
+    // Err 路径：-7 载荷穿过两层 Try 原样返回，不被改写。
+    AssertEq(read_err(layer_two(inner(-3))), -7);
+    AssertEq(read_ok(layer_two(inner(-3))), -1);
+}
+
+@Test
+fn early_return_skips_trailing_trace_on_error_edge() {
+    trace = 0;
+    AssertEq(read_ok(traced_chain(true, 5)), 10);
+    AssertEq(trace, 13);
+    trace = 0;
+    AssertEq(read_err(traced_chain(false, 0)), -7);
+    // Err 在第一层 Try 提前返回：标记 2 之后的标记 3 不再执行。
+    AssertEq(trace, 2);
+}
+
+@Test
+fn err_propagation_releases_cross_call_clones() {
+    let shared: Arc<int32> = Arc.New(40);
+    let before = shared.StrongCount();
+    let good = cleanup_outer(shared, 5);
+    AssertEq(read_ok(good), 50);
+    AssertEq(shared.StrongCount(), before);
+    let bad = cleanup_outer(shared, -3);
+    AssertEq(read_err(bad), -7);
+    AssertEq(shared.StrongCount(), before);
+    AssertEq(shared.Get(), 40);
+}
+
+fn main() {
+    propagation_passes_ok_and_repacks_err_through_two_layers();
+    early_return_skips_trailing_trace_on_error_edge();
+    err_propagation_releases_cross_call_clones();
+    Io.Println("Result combinator propagation passed");
+}
