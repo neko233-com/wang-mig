@@ -911,3 +911,9 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `libraries/wang-aseprite` 升 `v0.2.0`：新增 tilemap cel 解析（tile ID + x/y/diagonal flip，zlib 瓦片数据）与合成时显式跳过 tilemap cel；测试 4/4 VM+native，AOT smoke PASS。
 - `libraries/libraries.json` 已更新两库 tag/tests/description；BlackEngine 侧 Windows 真机导出回归与 85/85 Node 测试收口见 BlackEngine `PLAN.md` 与 commit `325d6cb`。
 - 下一步优先级与收益：P0 创建并推送 `neko233-com/wang-gltf`、`wang-aseprite`、`wang-lz4` 远端仓库并切 `local_only:false`（收益高，让官方库可被外部项目直接引用）；P1 BlackEngine 导入器接入新 GLB/tilemap 能力（收益高，打通资产管线）；P1 小游戏导出器自动生成 `asset-plan.json`（收益中，减少手写）；P2 wang-gltf sparse accessor 与 wang-aseprite 自定义 blend mode（收益中，格式覆盖更全）。
+
+### 2026-12-20 · wang-gltf / wang-aseprite v0.3.0（sparse + blend modes）
+
+- `wang-gltf` v0.3.0：`DecodeAccessor` 支持 sparse 替换（有/无 base bufferView、严格递增索引校验、归一化 sparse 值），畸形 sparse 显式报错；`ReadIndices` 支持 sparse 索引。测试 8/8 VM+native，AOT smoke PASS。
+- `wang-aseprite` v0.3.0：`CompositeFrame` 支持 separable 混合模式（normal/multiply/screen/overlay/darken/lighten/dodge/burn/hard-light/soft-light/difference/exclusion/addition/subtract/divide），导出 `BlendChannel`/`BlendModeSupported`，HSL 模式 12-15 显式返回 `unsupported_blend_mode`。测试 6/6 VM+native，AOT smoke PASS。
+- 下一步优先级与收益：P0 推送 `neko233-com/wang-lz4|wang-gltf|wang-aseprite` 远端并切 `local_only:false`（受 GitHub 建仓权限限制，收益高）；P1 BlackEngine 导入器消费 sparse/GLB/tilemap（收益高）；P1 小游戏计划器自动生成 asset-plan（已在 BlackEngine 落地，待推送）。

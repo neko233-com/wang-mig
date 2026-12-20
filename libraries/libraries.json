@@ -710,23 +710,23 @@
       "name": "wang-gltf",
       "path": "libraries/wang-gltf",
       "remote": "https://github.com/neko233-com/wang-gltf.git",
-      "tag": "v0.2.0",
+      "tag": "v0.3.0",
       "local_only": true,
       "status": "partial",
       "aot": true,
-      "tests": 6,
-      "description": "glTF 2.0 JSON + GLB container loader with buffer/data-URI/BIN resolution and accessor decode; no sparse accessors"
+      "tests": 8,
+      "description": "glTF 2.0 JSON + GLB container loader with buffer/data-URI/BIN resolution, sparse accessor substitution and accessor decode"
     },
     {
       "name": "wang-aseprite",
       "path": "libraries/wang-aseprite",
       "remote": "https://github.com/neko233-com/wang-aseprite.git",
-      "tag": "v0.2.0",
+      "tag": "v0.3.0",
       "local_only": true,
       "status": "partial",
       "aot": true,
-      "tests": 4,
-      "description": "ASEprite binary sprite parser: frames/layers/cels/tags/palette/slices, zlib cel decode, tilemap cels with flip flags and RGBA compositing"
+      "tests": 6,
+      "description": "ASEprite binary sprite parser: frames/layers/cels/tags/palette/slices, zlib cel decode, tilemap cels with flip flags and RGBA compositing with separable blend modes"
     }
   ]
 }
