@@ -97,7 +97,9 @@ impl Checker {
         match pattern {
             MatchPattern::Any => Key::Any,
             MatchPattern::InlineSum { variant, .. } => {
-                if ty.direct_inline_sum().map(InlineSum::family) != Some(variant.family()) {
+                let family_ok = ty.direct_inline_sum().map(InlineSum::family) == Some(variant.family())
+                    || (variant.family() == InlineFamily::Option && ty.rc_option_handle().is_some());
+                if !family_ok {
                     self.error_code(module, span, "E_MATCH_PATTERN",
                         format!("{} pattern requires a matching inline sum family, found {ty}", variant.pattern_name()));
                     return Key::Invalid;
@@ -198,6 +200,9 @@ impl Checker {
             Type::InlineSum(layout) => layout.family().variants().into_iter()
                 .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
                 .map(|variant| variant.pattern_name().into()).collect(),
+            Type::RcOption(_) => InlineFamily::Option.variants().into_iter()
+                .filter(|variant| !covered.contains(&Key::InlineSum(*variant)))
+                .map(|variant| variant.pattern_name().into()).collect(),
             Type::PayloadEnum(key) => {
                 let def = &self.enums[key];
                 def.variants.iter().enumerate()
@@ -224,7 +229,7 @@ impl Checker {
             self.error_code(module, subject.span, "E_MATCH_PATTERN", "cannot match a void expression");
         }
         let finite = match &ty {
-            Type::Bool | Type::InlineSum(_) => Some(2),
+            Type::Bool | Type::InlineSum(_) | Type::RcOption(_) => Some(2),
             Type::Enum(key) | Type::PayloadEnum(key) => self.enums.get(key).map(|e| e.variants.len()),
             _ => None,
         };
@@ -242,19 +247,26 @@ impl Checker {
             }
             let mut payload_scope = false;
             if let MatchPattern::InlineSum { variant, binding: Some((name, at)) } = &arm.pattern {
-                if let Some(layout) = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family()) {
-                    if self.lookup_local(name).is_some() {
-                        let code = match variant.family() {
-                            InlineFamily::Option => "E_OPTION_PATTERN_SHADOW",
-                            InlineFamily::Result => "E_RESULT_PATTERN_SHADOW",
-                        };
-                        self.error_code(module, *at, code,
-                            format!("{} pattern binding `{name}` cannot shadow a visible local or parameter", variant.pattern_name()));
-                    } else if let Some(payload) = layout.payload_type(*variant) {
-                        self.scopes.push(HashMap::new());
-                        self.declare(name, payload, false, *at);
-                        payload_scope = true;
-                    }
+                let payload = ty
+                    .direct_inline_sum()
+                    .filter(|sum| sum.family() == variant.family())
+                    .and_then(|layout| layout.payload_type(*variant))
+                    .or_else(|| {
+                        (variant.family() == InlineFamily::Option && *variant == InlineVariant::Some)
+                            .then(|| ty.rc_option_handle().cloned())
+                            .flatten()
+                    });
+                if self.lookup_local(name).is_some() {
+                    let code = match variant.family() {
+                        InlineFamily::Option => "E_OPTION_PATTERN_SHADOW",
+                        InlineFamily::Result => "E_RESULT_PATTERN_SHADOW",
+                    };
+                    self.error_code(module, *at, code,
+                        format!("{} pattern binding `{name}` cannot shadow a visible local or parameter", variant.pattern_name()));
+                } else if let Some(payload) = payload {
+                    self.scopes.push(HashMap::new());
+                    self.declare(name, payload, false, *at);
+                    payload_scope = true;
                 }
             }
             if let MatchPattern::Constant(value) = &arm.pattern {

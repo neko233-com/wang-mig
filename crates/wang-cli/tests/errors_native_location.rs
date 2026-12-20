@@ -155,3 +155,74 @@ fn main() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn native_bytes_view_index_out_of_bounds_reports_code_file_line() {
+    let scratch = Scratch::new("bytes-oob");
+    scratch.program(
+        r#"
+fn probe() -> int32 {
+    let owner = b"abc";
+    let view = owner.View();
+    return view.Get(9);
+}
+
+fn main() {
+    probe();
+}
+"#,
+    );
+    let output = build_and_run(&scratch);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "bounds trap must exit 1, got {:?}",
+        output.status
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("[E_TRAP_BOUNDS]"),
+        "stderr missing stable code: {stderr}"
+    );
+    assert!(
+        stderr.contains("main.wang:5"),
+        "stderr missing compile-time file:line: {stderr}"
+    );
+    assert!(stderr.contains("index out of bounds"), "stderr: {stderr}");
+}
+
+#[test]
+fn native_substr_out_of_bounds_reports_code_file_line() {
+    let scratch = Scratch::new("substr-oob");
+    scratch.program(
+        r#"
+fn probe() -> string {
+    let s = "hello";
+    return s.Substr(9, 2);
+}
+
+fn main() {
+    probe();
+}
+"#,
+    );
+    let output = build_and_run(&scratch);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "substr bounds trap must exit 1, got {:?}",
+        output.status
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("[E_TRAP_BOUNDS]"),
+        "stderr missing stable code: {stderr}"
+    );
+    assert!(
+        stderr.contains("main.wang:4"),
+        "stderr missing compile-time file:line: {stderr}"
+    );
+    assert!(stderr.contains("substr"), "stderr: {stderr}");
+}

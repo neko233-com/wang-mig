@@ -101,6 +101,7 @@ impl AotCompiler<'_> {
             ));
         }
         let p = self.expr(builder, state, first)?;
+        self.emit_fail_loc(builder, state)?;
         if name.starts_with("Ptr.Call") {
             return self.indirect_call(builder, state, name, p, rest);
         }

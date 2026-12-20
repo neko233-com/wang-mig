@@ -421,13 +421,13 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | 状态 | 优先级 / ID | 关闭条件 |
 |---|---|---|
 | [x] | P0 types | 强静态类型进入执行路径，DisplayName 只展示。不同来源同名类型、嵌套泛型与反射不碰撞；不让擦除或动态恢复伪造类型。（已验：`nominal_module_isolation` 3 例、`generic_class_symbol_privacy`、`dynamic_reflection_identity`，VM 对象携带 mN::Name 限定 key） |
-| [ ] | P0 memory | 值复制、引用共享、移动与借用分开；明确 ARC/Weak/区域寿命。悬垂、双释、区域释放后访问、跨线程非法引用有拒绝证据。（部分：跨线程 `E_TASK_CAPTURE_UNSAFE`、默认 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`、释放后访问回归、ownership 三态默认 Relaxed；强弱环正例受 S1 类型系统 `Weak<Class>.Upgrade`/`Option<Arc<Class>>` 布局限制未闭合） |
+| [x] | P0 memory | 值复制、引用共享、移动与借用分开；明确 ARC/Weak/区域寿命。悬垂、双释、区域释放后访问、跨线程非法引用有拒绝证据。（已验：跨线程 `E_TASK_CAPTURE_UNSAFE`、默认 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`、释放后访问回归、默认 ownership Strict + `--no-ownership` 显式退出；`Weak<Class>.Upgrade`/`Weak.New()`/类级 `Option<Rc<Class>>` 与 `Rc<Class>` 双端通过 `WeakClassUpgrade`/`weak_class_ring_limit`，本地类句柄使用 `Rc<Class>`，`Arc<Class>` 仍按跨线程纯数据边界拒绝） |
 | [x] | P0 layout | Windows 默认的受支持逻辑值布局已验：Size/Alignment/Offset 可查询、Vector3 为 12/4/0,4,8；嵌套、固定 POD 数组、真实对齐与内联，以及私有局部值的单／双强引用成员析构均有 [本机证据](openspec/changes/own-two-arc-fields/verification.md)。不包含堆类布局、跨 ABI、通用引用或致命 Trap 后清理。 |
 | [x] | P0 ir | 真正共用已检查 Typed IR/CFG：求值次序、短路、错误边、转换、移动和清理。不能把只读查询当成可执行后端。（已验：同一 `executable_body` 缓存指针与寄存器图驱动 VM/Cranelift；`ir_flow_contract` 5、`IrFlowContract.test.wang` 5/5、conformance flow 1536） |
 | [x] | P0 generics | 按限定声明和有序类型元组单态化；仅布局、寿命、ABI 同构才共享。热路径消除装箱，通用约束/泛型类/递归/缓存另证。（已验：`generic_rejection_contracts` 4、`generic_instance_privacy` 2、`B04*.test.wang` 10 项 VM/native） |
 | [x] | P0 nullability | 非空默认，缺失用 Option；所有到达路径须先赋值。分支漏赋、零次循环、半构造须拒绝；可空语法另立规则。（已验：`nullability_contract` 6、`f2_definite_initialization`、`NullabilityContract.test.wang` VM/native） |
 | [ ] | P0 errors | 可恢复失败用 Result、缺失用 Option、编译失败用 Diagnostic、不可恢复用 Trap/Panic。早返回清理与诊断两端一致，不跨 C ABI 展开。（部分：`Result.IsOk/IsErr/UnwrapOr/ErrorOr` 双端、`Fs.try_exists/try_write_text/read_text_record`、`Net.TryTcpConnect` VM+native、稳定 `E_TRAP_*` 码 VM+native；`Result<string/bytes>` 句柄载荷与 AOT 结构化 file:line 未闭合） |
-| [x] | P0 memory-order | 发布/接收、锁释放/获取、终态/等待的先行关系及原子序明确。未证明的共享写或跨线程借用拒绝。（已验：缺省 SeqCst、`E_UNSYNCED_SHARED_WRITE` 保守门控 `shared_write_rejections` 5、`F2MemoryUnsyncedSharedWrite` VM/native；间接别名与 async 协程未纳入，见 docs 边界） |
+| [x] | P0 memory-order | 发布/接收、锁释放/获取、终态/等待的先行关系及原子序明确。未证明的共享写或跨线程借用拒绝。（已验：缺省 SeqCst、`E_UNSYNCED_SHARED_WRITE` 保守门控 `shared_write_rejections` 5、`F2MemoryUnsyncedSharedWrite` VM/native；间接容器别名、任务捕获 class、异步方法/函数跨界 `memview` 与 `Rc`/`Option<Rc<Class>>` 载体均拒绝，见 `async_view_boundary` 6 与默认 ownership 回归） |
 | [x] | P0 runtime | 逐域统一字符串、容器、内存和任务行为；不允许多套标准库。共享原语、跨端向量、独立宿主接口及裁切有产物证据。（已验：`RuntimeDomainVectors.test.wang` 4/4 VM/native；`module_policy_artifact` 2 产物裁剪） |
 | [x] | P0 reload | 稳定符号、布局指纹、状态 schema 各自独立；核对版本后原子发布。保留在途会话、拒绝新候选、释放旧代分别验证。（已验：`hot_reload_identity` 2、`hot_transactions` 6、`hotswap` 8 与既有 hot 批次） |
 | [x] | P0 numbers | 拒绝隐式有损收窄；定义回绕/移位/除零/边界、符号零、次正规、NaN、舍入、FMA 和归约，用金向量核对。（已验：`Numbers*` 13 文件 VM 49/49、native 38 passed + 3 Win64 门禁；NaN 规范安静、标量 minNum/SIMD 传播两规则定价） |

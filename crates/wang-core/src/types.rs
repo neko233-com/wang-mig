@@ -546,6 +546,10 @@ pub enum Type {
     Arc(Box<Type>),
     /// Weak handle (`weak<T>`), upgradeable back to the strong handle.
     Weak(Box<Type>),
+    /// Optional owning strong handle: `Option<Rc<T>>` (local Rc lane).
+    /// Carries the same generic `LocalRcOption` runtime value as the int64
+    /// rc-option lane; the payload type is the strong handle itself.
+    RcOption(Box<Type>),
     /// Frame arena handle: a batch of slots released together on `end()`.
     Arena,
     /// Reference into a slot owned by an arena.
@@ -643,7 +647,7 @@ impl Type {
             Self::PayloadEnum(_) => true,
             Self::Array(t) | Self::List(t) | Self::Set(t) | Self::Queue(t)
             | Self::ReadOnlyList(t) | Self::ReadOnlySet(t) | Self::Channel(t)
-            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::ArenaRef(t) => t.contains_payload_enum(),
+            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::RcOption(t) | Self::ArenaRef(t) => t.contains_payload_enum(),
             Self::Map(k, v) | Self::ReadOnlyMap(k, v) => {
                 k.contains_payload_enum() || v.contains_payload_enum()
             }
@@ -662,7 +666,7 @@ impl Type {
             Type::Int32x4 | Type::Float32x4 => predicate(self),
             Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
             | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
-            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.contains_vector(predicate),
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::RcOption(t) | Type::ArenaRef(t) => t.contains_vector(predicate),
             Type::Map(k, v) | Type::ReadOnlyMap(k, v) => {
                 k.contains_vector(predicate) || v.contains_vector(predicate)
             }
@@ -680,7 +684,7 @@ impl Type {
             Self::Channel(_) => true,
             Self::Array(t) | Self::List(t) | Self::Set(t) | Self::Queue(t)
             | Self::ReadOnlyList(t) | Self::ReadOnlySet(t)
-            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::ArenaRef(t) => t.contains_channel(),
+            | Self::Rc(t) | Self::Arc(t) | Self::Weak(t) | Self::RcOption(t) | Self::ArenaRef(t) => t.contains_channel(),
             Self::Map(k, v) | Self::ReadOnlyMap(k, v) => k.contains_channel() || v.contains_channel(),
             Self::Fn(params, ret) => ret.contains_channel() || params.iter().any(Self::contains_channel),
             _ => false,
@@ -696,6 +700,7 @@ impl Type {
             | (Self::Rc(from), Self::Rc(to))
             | (Self::Arc(from), Self::Arc(to))
             | (Self::Weak(from), Self::Weak(to))
+            | (Self::RcOption(from), Self::RcOption(to))
             | (Self::ArenaRef(from), Self::ArenaRef(to)) => from.restores_erased_channel(to),
             _ => false,
         }
@@ -708,7 +713,7 @@ impl Type {
         use Type::*;
         match self {
             Struct(_) | Enum(_) | PayloadEnum(_) | Fn(_, _) | Rc(_) | Arc(_)
-            | Weak(_) | ArenaRef(_) | Channel(_) | TaskResult(_) | Arena | Task
+            | Weak(_) | RcOption(_) | ArenaRef(_) | Channel(_) | TaskResult(_) | Arena | Task
             | Cancellation | Ptr | MemView => true,
             Array(t) | List(t) | ReadOnlyList(t) | Set(t) | ReadOnlySet(t) | Queue(t) => {
                 t.carries_checked_identity()
@@ -736,7 +741,7 @@ impl Type {
                 match wanted {
                     Fn(_, _) => true,
                     Array(t) | List(t) | ReadOnlyList(t) | Set(t) | ReadOnlySet(t) | Queue(t)
-                    | Rc(t) | Arc(t) | Weak(t) | ArenaRef(t) | Channel(t) | TaskResult(t) => {
+                    | Rc(t) | Arc(t) | Weak(t) | RcOption(t) | ArenaRef(t) | Channel(t) | TaskResult(t) => {
                         t.carries_checked_identity()
                     }
                     Map(k, v) | ReadOnlyMap(k, v) => {
@@ -748,7 +753,7 @@ impl Type {
             (Array(a), Array(b)) | (List(a), List(b)) | (Set(a), Set(b)) | (Queue(a), Queue(b))
             | (Array(a) | List(a) | ReadOnlyList(a), ReadOnlyList(b))
             | (Set(a) | ReadOnlySet(a), ReadOnlySet(b))
-            | (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) | (ArenaRef(a), ArenaRef(b)) => {
+            | (Rc(a), Rc(b)) | (Arc(a), Arc(b)) | (Weak(a), Weak(b)) | (RcOption(a), RcOption(b)) | (ArenaRef(a), ArenaRef(b)) => {
                 a.restores_erased_checked_identity_in(b, true)
             }
             (Map(ak, av), Map(bk, bv))
@@ -767,11 +772,44 @@ impl Type {
         }
     }
 
+    /// The strong handle carried by an `Option<Rc<T>>` class-lane carrier.
+    pub fn rc_option_handle(&self) -> Option<&Type> {
+        match self {
+            Type::RcOption(handle) => Some(handle),
+            _ => None,
+        }
+    }
+
+    /// True for any optional owning strong handle, inline or class-lane.
+    pub fn owns_rc_handle(&self) -> bool {
+        matches!(self, Type::RcOption(_))
+            || self.direct_inline_sum().is_some_and(InlineSum::owns_rc)
+    }
+
+    /// The one-word pointer-niche carrier used by every optional owning
+    /// strong reference (`Option<rc<int64>>` and class-lane `Option<Rc<Class>>`).
+    pub fn option_reference_layout(&self) -> Option<InlineSum> {
+        match self {
+            Type::RcOption(_) => Some(InlineSum::RcOptionI64),
+            _ => self.direct_inline_sum().filter(|layout| layout.owns_rc()),
+        }
+    }
+
+    /// Payload type bound by an `Option.Some(...)` pattern for an optional
+    /// owning strong reference. Class-lane handles carry their concrete
+    /// `Rc<Class>` type, not the fixed int64 control block.
+    pub fn option_reference_payload_type(&self) -> Option<Type> {
+        match self {
+            Type::RcOption(handle) => Some((**handle).clone()),
+            _ => self.option_reference_layout()?.payload_type(InlineVariant::Some),
+        }
+    }
+
     pub fn inline_sum(&self) -> Option<InlineSum> {
         match self {
             Type::Array(t) | Type::List(t) | Type::Set(t) | Type::Queue(t)
             | Type::ReadOnlyList(t) | Type::ReadOnlySet(t) | Type::Channel(t)
-            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::ArenaRef(t) => t.inline_sum(),
+            | Type::Rc(t) | Type::Arc(t) | Type::Weak(t) | Type::RcOption(t) | Type::ArenaRef(t) => t.inline_sum(),
             Type::Map(k, v) | Type::ReadOnlyMap(k, v) => k.inline_sum().or_else(|| v.inline_sum()),
             Type::Fn(params, ret) => ret.inline_sum().or_else(|| params.iter().find_map(Type::inline_sum)),
             _ => self.direct_inline_sum(),
@@ -824,6 +862,7 @@ impl Type {
             Rc(t) => unary("rc", t),
             Arc(t) => unary("arc", t),
             Weak(t) => unary("weak", t),
+            RcOption(t) => unary("option", t),
             ArenaRef(t) => unary("arena-ref", t),
             LitInt(n) => format!("lit-int:{n}"),
             LitFloat(bits) => format!("lit-float:{bits:016x}"),
@@ -903,6 +942,7 @@ impl fmt::Display for Type {
             Type::Rc(inner) => write!(f, "rc<{}>", inner),
             Type::Arc(inner) => write!(f, "arc<{}>", inner),
             Type::Weak(inner) => write!(f, "weak<{}>", inner),
+            Type::RcOption(inner) => write!(f, "Option<{}>", inner),
             Type::Arena => write!(f, "arena"),
             Type::ArenaRef(inner) => write!(f, "arenaref<{}>", inner),
             Type::Task => write!(f, "Task"),

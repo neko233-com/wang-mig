@@ -54,9 +54,13 @@
 7. 项目级 LSP/编辑器能力、双语文档/站点/发布资产/版本兼容策略：按现有 `docs/`、`site`、CLI 补齐可验证项。
 
 ## 当前批次（B1）状态
-- 判定完成：见上 B1 第 1 条；`Weak<int64>` 已有运行时闭环，缺口在 checker/布局层。
-- 并行车道正在编辑 `crates/wang-core/src/types.rs`、`checker/async_view.rs`、`interp.rs` 与 AOT 诊断文件，新增 `Type::RcOption` 路径；本轮避免与同文件并发写入，待其提交后再接 `Option<Arc<Class>>`。
-- 下一提交：`Option<Rc<Class>>` 的 checker/布局/测试；随后 `Weak<Class>.Upgrade`。
+- B1 已完成（2026-12-20，Linux x64 VM+native）：
+  1. `Option<Rc<Class>>` / `Weak<Class>.Upgrade` / `Weak.New()`：checker 增加 `Type::RcOption`，sum/内置方法/IR/VM/AOT 全链路支持；`b.Get().a = a.Downgrade()` 类字段 reassign 与 AOT 释放旧槽位已支持。
+  2. class 级默认 borrow/move：ownership 默认 Strict，`--no-ownership` 才关闭；借用返回/存储、alias move-use、字段写默认拒绝。
+  3. 别名/async 边界：间接列表别名写入仍被 `E_BORROW_WRITE` 拒绝；任务捕获 class 被 `E_TASK_CAPTURE_UNSAFE` 拒绝；class/memview 载体、`Rc<Class>`、`Option<Rc<Class>>` 不得跨 await。
+- `Arc<Class>` 仍拒绝：跨线程纯数据 `Shared` 边界不允许 class 对象；本地强弱环使用 `Rc<Class>` 闭合。
+- 验证：`weak_class_ring_limit` 8/8、`ownership_mode_boundary` 6/6、`async_view_boundary` 6/6、`f2_borrowed_returns` 3/3、`readonly_borrow` 1/1、`errors_native_location` 5/5；`WeakClassUpgrade.test.wang` 3/3 VM+native。
+- 下一批：B2 P0 errors。
 
 ## 不签收/阻塞口径
 - 未实跑的外部项（Windows 原生/MSI、macOS、真机 GPU、iOS/Android、Kiri cgroup2、真实 HTTPS/CDN、72h/168h soak、1000 次热更）保持 blocked/planned，不算通过。

@@ -100,6 +100,7 @@ impl AotCompiler<'_> {
             let lane = builder.ins().ireduce(types::I32, word);
             arguments.push(builder.ins().sextend(types::I64, lane));
         }
+        self.emit_fail_loc(builder, state)?;
         let value = self.call_runtime(builder, method, &arguments);
         if returns_word {
             value.ok_or_else(|| "dense List<int32> helper returned no scalar".into())

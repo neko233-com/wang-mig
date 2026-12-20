@@ -1,0 +1,134 @@
+// Weak<Class>.Upgrade() / Option<Rc<Class>> / Weak.New() 两阶段环
+// 覆盖 live/expired、clone/downgrade、counts、跨函数返回，VM 与 native 双端对拍。
+
+class Boxed { n: int32; }
+
+fn retained(weak: Weak<Boxed>) -> Option<Rc<Boxed>> {
+    return weak.Upgrade();
+}
+
+fn relay(value: Option<Rc<Boxed>>, keep: bool) -> Option<Rc<Boxed>> {
+    if (keep) {
+        return value;
+    }
+    return Option.None();
+}
+
+fn counts(weak: Weak<Boxed>, expected: int64, take: bool) -> bool {
+    AssertEq(weak.StrongCount(), expected);
+    return take;
+}
+
+fn guarded(value: Option<Rc<Boxed>>, weak: Weak<Boxed>, expected: int64, choose: bool) -> int32 {
+    return match (value) {
+        Option.Some(owner) if (counts(weak, expected, choose)) => owner.Get().n,
+        Option.Some(other) if (counts(weak, expected, true)) => other.Get().n,
+        Option.Some(_) => -1,
+        Option.None() => -2,
+    };
+}
+
+fn check_live(weak: Weak<Boxed>, expected: int32) {
+    AssertEq(weak.StrongCount(), 1);
+    {
+        let value = retained(weak);
+        AssertEq(weak.StrongCount(), 2);
+        AssertEq(guarded(value, weak, 5, true), expected);
+        AssertEq(guarded(value, weak, 5, false), expected);
+        AssertEq(weak.StrongCount(), 2);
+        let second = relay(value, true);
+        let empty = relay(value, false);
+        AssertEq(guarded(empty, weak, 0, false), -2);
+        AssertEq(weak.StrongCount(), 3);
+        let owner = match (second) {
+            Option.Some(x) => x,
+            Option.None() => Rc.New(new Boxed { n: -1 }),
+        };
+        AssertEq(Reflect.TypeOf(owner), "rc");
+        AssertEq(owner.Get().n, expected);
+        let cloned = owner.Clone();
+        let weak2 = cloned.Downgrade();
+        AssertEq(weak2.StrongCount(), 5);
+    }
+    AssertEq(weak.StrongCount(), 1);
+    let result = match (weak.Upgrade()) {
+        Option.Some(owner) if (counts(weak, 3, false)) => owner.Get().n,
+        Option.Some(owner) if (counts(weak, 3, true)) => owner.Get().n,
+        Option.Some(_) => -1,
+        Option.None() => -2,
+    };
+    AssertEq(result, expected);
+    AssertEq(weak.StrongCount(), 1);
+}
+
+fn make_weak() -> Weak<Boxed> {
+    let owner = Rc.New(new Boxed { n: 37 });
+    let weak = owner.Downgrade();
+    check_live(weak, 37);
+    return weak;
+}
+
+fn check_dead(weak: Weak<Boxed>) {
+    AssertEq(weak.StrongCount(), 0);
+    let empty = weak.Upgrade();
+    AssertEq(guarded(empty, weak, 0, false), -2);
+    AssertEq(weak.StrongCount(), 0);
+}
+
+@Test
+fn class_weak_live_and_expired_are_counted() {
+    let fresh: Weak<Boxed> = Weak.New();
+    AssertEq(fresh.StrongCount(), 0);
+    AssertEq(guarded(fresh.Upgrade(), fresh, 0, false), -2);
+    let dead = make_weak();
+    check_dead(dead);
+}
+
+@Test
+fn class_ring_keeps_identity_while_strong_owner_lives() {
+    let a = Rc.New(new Boxed { n: 7 });
+    let weak = a.Downgrade();
+    let cloned = a.Clone();
+    AssertEq(weak.StrongCount(), 2);
+    AssertEq(guarded(weak.Upgrade(), weak, 5, true), 7);
+    let moved = cloned;
+    AssertEq(moved.Get().n, 7);
+    AssertEq(weak.StrongCount(), 3);
+}
+
+fn main() {
+    class_weak_live_and_expired_are_counted();
+    class_ring_keeps_identity_while_strong_owner_lives();
+    class_ring_with_weak_new_runs_live_and_expired();
+    Io.Println("weak class upgrade passed");
+}
+
+class RingLink { owner: Weak<RingNode>; }
+class RingNode { peer: Rc<RingLink>; n: int32; }
+
+fn read_ring(link: Rc<RingLink>) -> int32 {
+    return match (link.Get().owner.Upgrade()) {
+        Option.Some(owner) => owner.Get().n,
+        Option.None() => -1,
+    };
+}
+
+fn dangling_ring() -> Weak<RingNode> {
+    let link = Rc.New(new RingLink { owner: Weak.New() });
+    let owner = Rc.New(new RingNode { peer: link, n: 7 });
+    link.Get().owner = owner.Downgrade();
+    AssertEq(read_ring(link), 7);
+    return owner.Downgrade();
+}
+
+@Test
+fn class_ring_with_weak_new_runs_live_and_expired() {
+    let dangling = dangling_ring();
+    AssertEq(dangling.StrongCount(), 0);
+    let dead = match (dangling.Upgrade()) {
+        Option.Some(live) => live.Get().n,
+        Option.None() => -1,
+    };
+    AssertEq(dead, -1);
+    AssertEq(dangling.StrongCount(), 0);
+}

@@ -3,44 +3,46 @@ mod support;
 
 use std::{fs, process::Command};
 
-fn assert_opt_in_borrow_error(program: &str) {
+fn assert_default_borrow_error(program: &str) {
     let root = support::exclusive_temp_dir("f2-borrow");
     let source = root.join("probe.wang");
     fs::write(&source, program).expect("write borrowed input fixture");
-    let run = |owned: bool| {
+    let run = |no_ownership: bool| {
         let mut wang = Command::new(env!("CARGO_BIN_EXE_wang"));
         wang.arg("check").arg(&source);
-        if owned {
-            wang.arg("--ownership");
+        if no_ownership {
+            wang.arg("--no-ownership");
         }
         wang.output()
     };
     let plain = run(false);
-    let owned = run(true);
+    let opted_out = run(true);
     fs::remove_file(source).expect("remove borrowed return fixture");
     fs::remove_dir(root).expect("remove borrowed return directory");
-    let plain = plain.expect("run ordinary check");
-    let owned = owned.expect("run opt-in ownership check");
-    assert!(plain.status.success(), "{plain:?}");
-    assert!(!owned.status.success(), "{owned:?}");
+    let plain = plain.expect("run default check");
+    let opted_out = opted_out.expect("run ownership-disabled check");
+    // The default pipeline rejects the borrowed escape.
+    assert!(!plain.status.success(), "{plain:?}");
     let text = format!(
         "{}{}",
-        String::from_utf8_lossy(&owned.stdout),
-        String::from_utf8_lossy(&owned.stderr)
+        String::from_utf8_lossy(&plain.stdout),
+        String::from_utf8_lossy(&plain.stderr)
     );
     assert!(text.contains("E_BORROW_ESCAPE"), "{text}");
+    // Explicit opt-out disables the analysis and admits the reference idiom.
+    assert!(opted_out.status.success(), "{opted_out:?}");
 }
 
 #[test]
-fn borrowed_return_is_rejected_only_with_ownership_check_enabled() {
-    assert_opt_in_borrow_error(
+fn borrowed_return_is_rejected_by_default() {
+    assert_default_borrow_error(
         "class Cell { n: int; }\nfn escape(input: Cell) -> Cell { return input; }\n",
     );
 }
 
 #[test]
-fn borrowed_store_is_rejected_only_with_ownership_check_enabled() {
-    assert_opt_in_borrow_error(
+fn borrowed_store_is_rejected_by_default() {
+    assert_default_borrow_error(
         "class Cell { n: int; }\nfn escape(dst: List<Cell>, input: Cell) { dst.Push(input); }\n",
     );
 }

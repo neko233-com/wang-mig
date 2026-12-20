@@ -394,7 +394,7 @@ fn is_handle_type(ty: &Type) -> bool {
 // Ownership operations, shared with ownership_runtime.inc.
 fn drop_op(ty: &Type) -> Option<i64> {
     match ty {
-        Type::Rc(_) | Type::Arc(_) => Some(222),
+        Type::Rc(_) | Type::Arc(_) | Type::RcOption(_) => Some(222),
         Type::InlineSum(layout) if layout.owns_rc() => Some(222),
         Type::Weak(_) => Some(224),
         Type::ArenaRef(_) => Some(233),
@@ -409,6 +409,7 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
         Type::InlineSum(layout) => inline_sum::register(*layout),
+        Type::RcOption(_) => ClTy::I64,
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
@@ -663,6 +664,7 @@ struct Runtime {
     list_pop: RuntimeId,
     list_get: RuntimeId,
     list_set: RuntimeId,
+    fail_loc: RuntimeId,
     list_len: RuntimeId,
     list_insert: RuntimeId,
     list_remove: RuntimeId,
@@ -971,6 +973,7 @@ impl Runtime {
             list_pop: declare("wang_list_pop", &[ptr], &[types::I64])?,
             list_get: declare("wang_list_get", &[ptr, types::I64], &[types::I64])?,
             list_set: declare("wang_list_set", &[ptr, types::I64, types::I64], &[])?,
+            fail_loc: declare("wang_set_loc", &[ptr, types::I64], &[])?,
             list_len: declare("wang_list_len", &[ptr], &[types::I64])?,
             list_insert: declare("wang_list_insert", &[ptr, types::I64, types::I64], &[])?,
             list_remove: declare("wang_list_remove", &[ptr, types::I64], &[types::I64])?,
@@ -2320,7 +2323,7 @@ impl<'a> AotCompiler<'a> {
         &self, expression: &Expr, ty: &Type,
     ) -> Result<Option<wang_core::ir::OptionReferenceOrigin>, String> {
         if matches!(expression.kind, ExprKind::Cast { .. })
-            && ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc())
+            && ty.owns_rc_handle()
         {
             return wang_core::ir::checked_option_reference_cast_origin(self.program, expression)
                 .map(Some).ok_or_else(|| "AOT unproved optional reference identity cast".into());
@@ -2998,15 +3001,30 @@ impl<'a> AotCompiler<'a> {
         if let Some(plan) = wang_core::ir::owned_transfer(program, &store.rhs, Some(store))? {
             return self.replace_owned_record(builder, state, store, plan);
         }
-        if drop_op(&self.expr_type(store.rhs.id)?).is_some() {
+        if matches!(store.destination(), Place::Local(_))
+            && drop_op(&store.ty).is_some()
+            && state.local_strong.as_ref().is_some_and(|plan| plan.owns(store.target.id))
+        {
             return self.replace_local_strong(builder, state, store);
         }
+        let owned_store = drop_op(&store.ty);
         match store.destination() {
             Place::Local(name) => {
                 let var = state
                     .lookup(name)
                     .ok_or_else(|| format!("AOT cannot assign unknown local `{name}`"))?;
                 let target_ct = self.register_type(&store.ty)?.ok_or("AOT void local")?;
+                if let Some(drop) = owned_store {
+                    let raw = self.assignment_value(builder, state, store)?;
+                    let value = self.own_result(builder, &store.rhs, raw, drop)?;
+                    let previous = builder.use_var(var);
+                    builder.def_var(var, value);
+                    self.own(builder, drop, previous, None);
+                    state.integer_literals.remove(&var.as_u32());
+                    state.class_equality_bindings.remove(&var.as_u32());
+                    state.mark_unique(builder, var, false);
+                    return Ok(());
+                }
                 // Optimise a checked string append to the very same local,
                 // not general numeric expression instructions or field writes.
                 let append = if store.ty == Type::Str {
@@ -3055,7 +3073,11 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().store(MemFlagsData::trusted(), value, address, 0);
             }
             Place::Field { base, name } => {
-                let value = self.assignment_value(builder, state, store)?;
+                let raw = self.assignment_value(builder, state, store)?;
+                let value = match owned_store {
+                    Some(drop) => self.own_result(builder, &store.rhs, raw, drop)?,
+                    None => raw,
+                };
                 let object = self.expr(builder, state, base)?;
                 let Type::Struct(key) = self.expr_type(base.id)? else {
                     return Err("AOT field write requires a class".into());
@@ -3066,6 +3088,11 @@ impl<'a> AotCompiler<'a> {
                 let field = self.struct_field_index(&key, name)?;
                 Self::check_class_slot(&store.ty, Some(builder.func.dfg.value_type(value)))?;
                 let offset = builder.ins().iconst(types::I64, field as i64);
+                if let Some(drop) = owned_store {
+                    let previous = self.call_runtime(builder, self.runtime.obj_get, &[object, offset])
+                        .ok_or("AOT obj_get returned no slot")?;
+                    self.own(builder, drop, previous, None);
+                }
                 let slot = self.slot_from_value(builder, value, &store.ty);
                 self.call_runtime(builder, self.runtime.obj_set, &[object, offset, slot]);
                 self.emit_test_failure_check(builder, state)?;
@@ -3080,9 +3107,10 @@ impl<'a> AotCompiler<'a> {
                 let index_value = self.expr(builder, state, index)?;
                 let base_ty = self.expr_type(base.id)?;
                 if matches!(base_ty, Type::Bytes | Type::MemView) {
-                    self.bytes_call(builder, 3, &[base_value, index_value, value])?;
+                    self.bytes_call(builder, state, 3, &[base_value, index_value, value])?;
                 } else if matches!(base_ty, Type::Array(_) | Type::List(_)) {
                     let slot = self.slot_from_value(builder, value, &store.ty);
+                    self.emit_fail_loc(builder, state)?;
                     self.call_runtime(builder, self.runtime.list_set, &[base_value, index_value, slot]);
                 } else {
                     return Err(format!("AOT index write on non-list/array `{base_ty}`"));
@@ -3945,7 +3973,13 @@ impl<'a> AotCompiler<'a> {
 
     // See bytes_runtime.inc. Buffers and views use the binary-safe (data,len)
     // layout; string conversions copy to prevent aliasing mutable storage.
-    fn bytes_call(&mut self, builder: &mut FunctionBuilder, op: i64, values: &[Value]) -> Result<Value, String> {
+    fn bytes_call(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+        op: i64,
+        values: &[Value],
+    ) -> Result<Value, String> {
         let zero = builder.ins().iconst(types::I64, 0);
         let mut args = [zero; 5];
         args[0] = builder.ins().iconst(types::I64, op);
@@ -3965,6 +3999,7 @@ impl<'a> AotCompiler<'a> {
         } else {
             self.runtime.bytes_op
         };
+        self.emit_fail_loc(builder, state)?;
         self.call_runtime(builder, entry, &args)
             .ok_or_else(|| "invalid byte operation".into())
     }
@@ -3990,7 +4025,7 @@ impl<'a> AotCompiler<'a> {
                 IndexStorage::Sequence { .. } => self
                     .call_runtime(builder, self.runtime.list_len, &[base])
                     .ok_or("AOT list_len returned no length")?,
-                IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, 1, &[base])?,
+                IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, state, 1, &[base])?,
             };
             // Negative signed indices also fail an unsigned comparison against
             // the extent of a valid concrete storage/window.
@@ -4010,8 +4045,9 @@ impl<'a> AotCompiler<'a> {
             builder.switch_to_block(load);
         }
         match plan.storage {
-            IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, 2, &[base, index]),
+            IndexStorage::Bytes | IndexStorage::View => self.bytes_call(builder, state, 2, &[base, index]),
             IndexStorage::Sequence { element } => {
+                self.emit_fail_loc(builder, state)?;
                 let slot = self.call_runtime(builder, self.runtime.list_get, &[base, index])
                     .ok_or("AOT list_get returned no slot")?;
                 Ok(self.value_from_slot(builder, slot, element))
@@ -4200,7 +4236,7 @@ impl<'a> AotCompiler<'a> {
         let mut values = Vec::with_capacity(arity);
         for (i, (operand, param)) in plan.operands().zip(&sig.params).enumerate() {
             let mut value = self.emit_call_operand(builder, state, operand, param.value_type)?;
-            if self.expr_type(operand.id)?.direct_inline_sum().is_some_and(|layout| layout.owns_rc()) {
+            if self.expr_type(operand.id)?.owns_rc_handle() {
                 // As in the VM argument vector, the caller keeps this retained
                 // optional owner alive before evaluating later operands and until return.
                 value = self.own_result(builder, operand, value, 222)?;
@@ -4287,7 +4323,7 @@ impl<'a> AotCompiler<'a> {
                     StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), storage, 0);
-                let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
+                let view = self.bytes_call(builder, state, 12, &[*owner, *start, *end, address])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
                 let (reader, _) = self.funcs.get(&key).ok_or_else(|| format!("AOT missing checked window target {key}"))?;
@@ -4382,7 +4418,7 @@ impl<'a> AotCompiler<'a> {
                     StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
-                let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
+                let view = self.bytes_call(builder, state, 12, &[*owner, *start, *end, address])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
 
@@ -4417,7 +4453,7 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT missing checked byte growth site".into());
                 }
                 let values = self.eval_args(builder, state, args)?;
-                let ok = self.bytes_call(builder, 14, &values)?;
+                let ok = self.bytes_call(builder, state, 14, &values)?;
                 Ok(builder.ins().ireduce(types::I8, ok))
             }
             CallTarget::Builtin("Bytes.IsValidUtf8") => {
@@ -4429,7 +4465,7 @@ impl<'a> AotCompiler<'a> {
                     return Err("AOT missing checked UTF-8 validation types".into());
                 }
                 let owner = self.expr(builder, state, owner)?;
-                let valid = self.bytes_call(builder, 15, &[owner])?;
+                let valid = self.bytes_call(builder, state, 15, &[owner])?;
                 Ok(builder.ins().ireduce(types::I8, valid))
             }
             CallTarget::Builtin("Bytes.SnapshotUtf8Window") => {
@@ -4457,7 +4493,7 @@ impl<'a> AotCompiler<'a> {
                     StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
-                let window = self.bytes_call(builder, 12, &[owner, start, end, address])?;
+                let window = self.bytes_call(builder, state, 12, &[owner, start, end, address])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
 
@@ -4471,7 +4507,7 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().brif(valid, snapshot, &[], done, &[BlockArg::Value(zero)]);
                 builder.switch_to_block(snapshot);
                 builder.seal_block(snapshot);
-                let text = self.bytes_call(builder, 6, &[window])?;
+                let text = self.bytes_call(builder, state, 6, &[window])?;
                 self.emit_task_failure_check(builder, state)?;
                 self.emit_test_failure_check(builder, state)?;
                 builder.ins().jump(done, &[BlockArg::Value(text)]);
@@ -4490,7 +4526,7 @@ impl<'a> AotCompiler<'a> {
                 let some = builder.ins().iconst(
                     types::I64, layout.tag(wang_core::types::InlineVariant::Some) as i64,
                 );
-                self.bytes_call(builder, 13, &[*buffer, *index, some])
+                self.bytes_call(builder, state, 13, &[*buffer, *index, some])
             }
             CallTarget::Builtin("Task.LaunchScoped") if self.hosted_win64_leaf && args.len() == 1
                 && self.program.checked_task_leaf(call_expr.id).is_some_and(|(_, link)| link == CheckedTaskLeafLink::Linked) =>
@@ -4638,9 +4674,9 @@ impl<'a> AotCompiler<'a> {
                         };
                         let mut values = vec![receiver];
                         values.extend(self.eval_args(builder, state, args)?);
-                        self.bytes_call(builder, op, &values)
+                        self.bytes_call(builder, state, op, &values)
                     }
-                    Type::Str if name == "AsBytes" => self.bytes_call(builder, 7, &[receiver]),
+                    Type::Str if name == "AsBytes" => self.bytes_call(builder, state, 7, &[receiver]),
                     Type::Str => self.string_method(builder, state, name, base, receiver, args),
                     other => Err(format!("AOT does not support methods on `{}` yet", other)),
                 }
@@ -5086,6 +5122,7 @@ impl<'a> AotCompiler<'a> {
             return self.linq_method(builder, name, receiver, recv_ty, args);
         }
         let vals = self.eval_args(builder, state, args)?;
+        self.emit_fail_loc(builder, state)?;
         let zero = builder.ins().iconst(types::I64, 0);
         match name {
             "Join" if matches!(recv_ty, Type::Array(t) | Type::List(t) | Type::ReadOnlyList(t) if **t == Type::Str) => self
@@ -5485,9 +5522,11 @@ fn map_method(
             "IndexOf" => self
                 .call_runtime(builder, self.runtime.str_index_of, &[receiver, vals[0]])
                 .ok_or_else(|| "AOT str_index_of returned no value".to_string()),
-            "Substr" => self
-                .call_runtime(builder, self.runtime.str_substr, &[receiver, vals[0], vals[1]])
-                .ok_or_else(|| "AOT str_substr returned no value".to_string()),
+            "Substr" => {
+                self.emit_fail_loc(builder, state)?;
+                self.call_runtime(builder, self.runtime.str_substr, &[receiver, vals[0], vals[1]])
+                    .ok_or_else(|| "AOT str_substr returned no value".to_string())
+            }
             "Replace" => self
                 .call_runtime(builder, self.runtime.str_replace, &[receiver, vals[0], vals[1]])
                 .ok_or_else(|| "AOT str_replace returned no value".to_string()),
@@ -5523,8 +5562,13 @@ fn map_method(
     }
 
     fn ownership_payload(&mut self, builder: &mut FunctionBuilder, state: &mut FnState, arg: &Expr) -> Result<Value, String> {
-        if !matches!(self.expr_type(arg.id)?, Type::Int(_) | Type::LitInt(_) | Type::UInt(_)) {
-            return Err("AOT does not support this ownership payload (integers only)".into());
+        let ty = self.expr_type(arg.id)?;
+        let class_handle = match &ty {
+            Type::Struct(key) => self.program.structs.get(key).is_some_and(|def| !def.is_value),
+            _ => false,
+        };
+        if !class_handle && !matches!(ty, Type::Int(_) | Type::LitInt(_) | Type::UInt(_)) {
+            return Err(format!("AOT does not support this ownership payload `{ty}` (integers and class handles only)"));
         }
         self.expr(builder, state, arg)
     }
@@ -5560,6 +5604,7 @@ fn map_method(
         // Evaluate arguments before reading the root: a call in the path or
         // value expression may itself replace the receiver's contents.
         let values = self.eval_args(builder, state, args)?;
+        self.emit_fail_loc(builder, state)?;
         let zero = builder.ins().iconst(types::I64, 0);
         if matches!(name, "Set" | "Push" | "Put") {
             let (opcode, key, value) = match name {
@@ -5686,6 +5731,9 @@ fn map_method(
             let payload = self.ownership_payload(builder, state, &args[0])?;
             return Ok(self.own(builder, 220, payload, None));
         }
+        if name == "Weak.New" {
+            return Ok(builder.ins().iconst(types::I64, 0));
+        }
         if name == "Arena.Begin" {
             let zero = builder.ins().iconst(types::I64, 0);
             return Ok(self.own(builder, 228, zero, None));
@@ -5739,7 +5787,7 @@ fn map_method(
         };
         if let Some(op) = byte_op {
             let args = self.eval_args(builder, state, args)?;
-            return self.bytes_call(builder, op, &args);
+            return self.bytes_call(builder, state, op, &args);
         }
         if name.starts_with("Ptr.") {
             return self.pointer_call(builder, state, name, args);
@@ -5971,6 +6019,7 @@ fn map_method(
             }
             // A single switch references every platform feature, so even a
             // clock read used to require file, network and sync imports.
+            self.emit_fail_loc(builder, state)?;
             let symbol = match op {
                 206..=209 => "wang_frame_codec",
                 200..=205 => if windows { "wang_win_server" } else { "wang_posix_server" },
@@ -7015,6 +7064,26 @@ fn map_method(
         }
     }
 
+    /// Record the compile-time `file:line` in the runtime fail-location slot
+    /// just before a trapping-capable C helper call. The C helper forwards to
+    /// `wang_fail`, which interpolates this location into the diagnostic.
+    fn emit_fail_loc(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        state: &FnState,
+    ) -> Result<(), String> {
+        let Some((path, line)) = self.trap_source_location(state) else {
+            return Ok(());
+        };
+        let loc = format!("{path}:{line}");
+        let ptr = self.make_c_str(builder, loc.as_bytes())?;
+        let len = builder
+            .ins()
+            .iconst(self.module.target_config().pointer_type(), loc.len() as i64);
+        self.call_runtime(builder, self.runtime.fail_loc, &[ptr, len]);
+        Ok(())
+    }
+
     fn numeric_guard(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -7302,7 +7371,11 @@ fn map_method(
         let start = self.make_string(builder, plan.before_payload().as_bytes())?;
         let prefix = if let Some(before_length) = plan.before_length() {
             let label = self.make_string(builder, before_length.as_bytes())?;
-            let length = self.bytes_call(builder, 1, &[value])?;
+            let one = builder.ins().iconst(types::I64, 1);
+            let zero_len = builder.ins().iconst(types::I64, 0);
+            let length = self
+                .call_runtime(builder, self.runtime.bytes_op, &[one, value, zero_len, zero_len, zero_len])
+                .ok_or("AOT buffer length formatter returned no length")?;
             let number = self.call_runtime(builder, self.runtime.str_from_int, &[length])
                 .ok_or("AOT buffer length formatter returned no text")?;
             let length_prefix = self.concat_owned_text(builder, label, number)?;

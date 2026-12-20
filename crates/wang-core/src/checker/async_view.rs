@@ -107,7 +107,7 @@ fn visible<'a>(ty: &'a Type, class: &mut impl FnMut(&'a str) -> bool) -> bool {
         | PackedUInt32List | PackedUInt32Read | PackedUInt32Write => true,
         Struct(key) => class(key),
         Array(t) | List(t) | Set(t) | Queue(t) | ReadOnlyList(t) | ReadOnlySet(t)
-        | Channel(t) | Rc(t) | Arc(t) | Weak(t) | ArenaRef(t) => visible(t, class),
+        | Channel(t) | Rc(t) | Arc(t) | Weak(t) | RcOption(t) | ArenaRef(t) => visible(t, class),
         Map(k, v) | ReadOnlyMap(k, v) => visible(k, class) || visible(v, class),
         Fn(_, _) | Any | TypeParam | GenericSlot { .. } | Ptr | Void | Bool | Int(_)
         | UInt(_) | Float(_) | Int32x4 | Float32x4 | LitInt(_) | LitFloat(_) | Str

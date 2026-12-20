@@ -24,6 +24,7 @@ pub struct Input {
 
 /// Ownership/borrow analysis mode.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub(crate) enum OwnershipMode {
     /// Skip the ownership pass entirely.
     Off,

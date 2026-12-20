@@ -75,3 +75,76 @@ fn a_copy_and_a_synchronous_subview_feed_a_scalar_await() {
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().take_out(), "async view boundary passed\n");
 }
+
+#[test]
+fn class_carriers_and_optional_class_handles_cannot_cross_an_await() {
+    reject(
+        "class Carrier { view: memview; }
+         async fn consume(c: Carrier) -> int32 { return c.view.Get(0); }
+         fn main() {}",
+        "Carrier",
+    );
+    reject(
+        "class Carrier { view: memview; }
+         async fn consume(c: Rc<Carrier>) -> int32 { return c.Get().view.Get(0); }
+         fn main() {}",
+        "Rc",
+    );
+    reject(
+        "class Carrier { view: memview; }
+         async fn consume(c: Option<Rc<Carrier>>) -> int32 {
+             return match (c) { Option.Some(r) => r.Get().view.Get(0), Option.None() => -1 };
+         }
+         fn main() {}",
+        "Option",
+    );
+}
+
+#[test]
+fn indirect_list_alias_and_class_capture_did_not_reopen_task_races() {
+    let alias = build_sources(
+        "main.wang",
+        &[(
+            "main.wang".into(),
+            "fn worker(groups: List<List<int64>>) {
+                 let inner = groups.Get(0);
+                 inner.Set(0, 5);
+             }
+             fn main() {
+                 let inner: List<int64> = List.New();
+                 inner.Push(1);
+                 let groups: List<List<int64>> = List.New();
+                 groups.Push(inner);
+                 let t = Task.Launch(worker, groups);
+                 t.Join();
+             }"
+            .into(),
+        )],
+    )
+    .expect("indirect alias source checks; ownership pass owns the rejection");
+    let alias = wang_core::ownership::check(&alias);
+    assert!(
+        alias.iter().any(|d| d.code.as_deref() == Some("E_BORROW_WRITE")),
+        "{alias:?}"
+    );
+
+    let class_capture = build_sources(
+        "main.wang",
+        &[(
+            "main.wang".into(),
+            "class Box { n: int64; }
+             fn worker(b: Box) { b.n = 1; }
+             fn main() {
+                 let b = new Box { n: 0 };
+                 let t = Task.Launch(worker, b);
+                 t.Join();
+             }"
+            .into(),
+        )],
+    )
+    .expect_err("captured class handle must stay rejected");
+    assert!(
+        class_capture.iter().any(|d| d.code.as_deref() == Some("E_TASK_CAPTURE_UNSAFE")),
+        "{class_capture:?}"
+    );
+}

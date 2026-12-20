@@ -2413,7 +2413,7 @@ impl<H: Host> Vm<H> {
                 "host or indirect calls cannot invoke a function with var parameters"));
         }
         if !checked_direct_call && std::iter::once(&f.ret).chain(f.params.iter().map(|(_, ty)| ty))
-            .any(|ty| ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc()))
+            .any(|ty| ty.owns_rc_handle())
         {
             return Err(RuntimeError::new(module, call_span,
                 "Option<rc<int64>> requires a direct checked Wang call"));
@@ -2603,7 +2603,7 @@ impl<H: Host> Vm<H> {
                 // owner into the parameter scope instead of keeping a redundant
                 // strong reference in the caller's argument vector.
                 Some(slot) if f.take_params.binary_search(&index).is_ok()
-                    || ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc()) =>
+                    || ty.owns_rc_handle() =>
                     std::mem::replace(slot, Value::Void),
                 Some(slot) => slot.clone(),
                 None => Value::Void,
@@ -3633,6 +3633,8 @@ impl<H: Host> Vm<H> {
                     if subject.inline_layout() != Some(layout) {
                         return Err(RuntimeError::new(module, expr.span, "invalid checked inline-sum layout"));
                     }
+                } else if subject_type.owns_rc_handle() && subject.inline_layout() != Some(crate::types::InlineSum::RcOptionI64) {
+                    return Err(RuntimeError::new(module, expr.span, "invalid checked optional-reference layout"));
                 }
                 if let Type::PayloadEnum(key) = subject_type {
                     if !matches!(&subject, Value::PayloadEnum(actual, _) if actual.as_ref() == key) {
@@ -4123,8 +4125,7 @@ impl<H: Host> Vm<H> {
                     }
                     values.push(self.eval(module, scopes, operand)?);
                 }
-                let owns_rc = |operand: &Expr| self.expr_type(operand.id)
-                    .direct_inline_sum().is_some_and(|layout| layout.owns_rc());
+                let owns_rc = |operand: &Expr| self.expr_type(operand.id).owns_rc_handle();
                 let checked = plan.requires_checked_direct_call() || owns_rc(expr) || plan.operands().any(owns_rc)
                     || self.project.as_ref().is_some_and(|project| {
                         plan.carries_direct_payload(expr.id, &project.types)
@@ -4767,7 +4768,7 @@ fn checked_any_cast(
         Type::Any | Type::TypeParam => true,
         Type::GenericSlot { .. } => false,
         Type::Void => matches!(value, Value::Void),
-        Type::InlineSum(_) => false, // unavailable through the checked Any boundary
+        Type::InlineSum(_) | Type::RcOption(_) => false, // unavailable through the checked Any boundary
         Type::Bool => matches!(value, Value::Bool(_)),
         Type::Int32x4 => matches!(value, Value::Int32x4(_)),
         Type::Float32x4 => false, // a register vector cannot cross the Any boundary
@@ -4965,7 +4966,7 @@ fn default_value(ty: &Type) -> Value {
         Type::Set(_) => Value::set(Vec::new()),
         Type::Queue(_) => Value::queue(std::collections::VecDeque::new()),
         Type::Channel(_) | Type::Task | Type::TaskResult(_) | Type::Cancellation => Value::Void,
-        Type::Rc(_) | Type::Arc(_) | Type::Weak(_) | Type::Arena | Type::ArenaRef(_) => {
+        Type::Rc(_) | Type::Arc(_) | Type::Weak(_) | Type::RcOption(_) | Type::Arena | Type::ArenaRef(_) => {
             Value::Void
         }
         Type::ReadOnlyList(_) => Value::list(Vec::new()),

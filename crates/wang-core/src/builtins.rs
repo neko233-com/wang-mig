@@ -3618,6 +3618,7 @@ pub fn call_builtin<H: Host>(
         "Set.New" => Ok(Value::set(Vec::new())),
         "Queue.New" => Ok(Value::queue(std::collections::VecDeque::new())),
         "Rc.New" => Ok(Value::rc(arg(&args, 0, module, span)?)),
+        "Weak.New" => Ok(Value::WeakRc(std::rc::Weak::new())),
         "Arc.New" => {
             let shared = crate::value::Shared::from_value(&arg(&args, 0, module, span)?)
                 .map_err(|e| err(module, span, e))?;

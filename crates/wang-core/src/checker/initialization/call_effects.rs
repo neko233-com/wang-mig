@@ -92,7 +92,7 @@ pub(super) fn immutable_callbacks(project: &CheckedProject) -> ImmutableCallback
                         && target.ret == **ret
                         && target.params.iter().map(|(_, ty)| ty).eq(params)
                         && std::iter::once(&target.ret).chain(params.iter()).all(|ty|
-                            !ty.direct_inline_sum().is_some_and(|sum| sum.owns_rc()))
+                            !ty.owns_rc_handle())
                 })
             }
             Some(Res::Global { .. }) => resolved_global(project, init)

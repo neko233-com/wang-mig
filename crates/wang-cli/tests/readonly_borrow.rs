@@ -30,11 +30,13 @@ impl Site {
     fn put(&self, path: &str, text: &str) {
         fs::write(self.0.join(path), text).unwrap();
     }
-    fn check(&self, owned: bool) -> (bool, Value) {
+    fn check(&self, strict: bool) -> (bool, Value) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_wang"));
         cmd.current_dir(&self.0).args(["check", ".", "--json"]);
-        if owned {
+        if strict {
             cmd.arg("--ownership");
+        } else {
+            cmd.arg("--no-ownership");
         }
         let out = cmd.output().unwrap();
         assert!(out.stderr.is_empty(), "{out:?}");

@@ -206,7 +206,7 @@ impl AotCompiler<'_> {
                 let invalid = builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThan, cap, PackedF32::MAX);
                 self.packed_guard(builder, state, invalid, owner.capacity_error())?;
                 let bytes = storage_size(builder, cap);
-                let handle = self.bytes_call(builder, 0, &[bytes])?;
+                let handle = self.bytes_call(builder, state, 0, &[bytes])?;
                 self.emit_test_failure_check(builder, state)?;
                 let missing = builder.ins().icmp_imm_s(IntCC::Equal, handle, 0);
                 self.packed_guard(builder, state, missing, owner.capacity_error())?;
@@ -572,7 +572,11 @@ impl AotCompiler<'_> {
         let bounded = builder.ins().select(beyond, max, twice);
         let next = builder.ins().select(empty, one, bounded);
         let size = storage_size(builder, next);
-        let grown = self.bytes_call(builder, 14, &[handle, size])?;
+        let zero_len = builder.ins().iconst(types::I64, 0);
+        let grow_op = builder.ins().iconst(types::I64, 14);
+        let grown = self
+            .call_runtime(builder, self.runtime.bytes_op, &[grow_op, handle, size, zero_len, zero_len])
+            .ok_or("AOT packed grow returned no handle")?;
         let ok = builder.ins().icmp_imm_s(IntCC::NotEqual, grown, 0);
         builder.ins().brif(ok, commit, &[], done, &[BlockArg::Value(no)]);
 

@@ -18,7 +18,9 @@ impl AotCompiler<'_> {
         match pattern {
             PatternPlan::Any => {}
             PatternPlan::InlineSum(variant, _) => {
-                let layout = ty.direct_inline_sum().filter(|sum| sum.family() == variant.family())
+                let layout = ty.option_reference_layout()
+                    .or_else(|| ty.direct_inline_sum())
+                    .filter(|sum| sum.family() == variant.family())
                     .ok_or("AOT invalid checked inline-sum pattern")?;
                 let matched = inline_sum::is_variant(builder, layout, subject, variant);
                 require(builder, matched, miss);
@@ -77,7 +79,7 @@ impl AotCompiler<'_> {
         let ty = self.expr_type(subject.id)?;
         let input = self.expr(builder, state, subject)?;
         let owned_subject_from = state.drops.len();
-        let owns_subject = ty.direct_inline_sum().is_some_and(|layout| layout.owns_rc());
+        let owns_subject = ty.owns_rc_handle();
         let input = if owns_subject {
             let retained = self.own_result(builder, subject, input, 222)?;
             state.drops.push(Cleanup::Fixed(retained, 222));
@@ -92,8 +94,12 @@ impl AotCompiler<'_> {
             self.pattern_test(builder, state, input, &ty, arm.pattern, miss)?;
             let binding_from = state.drops.len();
             let bound = if let PatternPlan::InlineSum(variant, Some(name)) = arm.pattern {
-                let layout = ty.direct_inline_sum().ok_or("AOT checked sum pattern has no layout")?;
-                let payload_ty = layout.payload_type(variant).ok_or("AOT checked sum pattern has no payload type")?;
+                let layout = ty.option_reference_layout()
+                    .or_else(|| ty.direct_inline_sum())
+                    .ok_or("AOT checked sum pattern has no layout")?;
+                let payload_ty = ty.option_reference_payload_type()
+                    .or_else(|| layout.payload_type(variant))
+                    .ok_or("AOT checked sum pattern has no payload type")?;
                 let payload = if layout.owns_rc() {
                     // Only the Some branch reaches this point. A fresh local
                     // owner is destroyed on both an arm hit and a guard miss.

@@ -2951,6 +2951,15 @@ fs_i64 wang_now_us(void) {
 static volatile int wang_test_active = 0;
 static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
+static const char *wang_fail_loc_ptr = 0;
+static fs_size_t wang_fail_loc_len = 0;
+
+/* Compile-time `file:line` recorded by the lowering just before a trapping
+ * helper call. Read only by wang_fail; no native debug table is required. */
+void wang_set_loc(const char *ptr, fs_size_t len) {
+    wang_fail_loc_ptr = ptr;
+    wang_fail_loc_len = len;
+}
 
 void wang_fail(const char *ptr, fs_size_t len) {
     if (wang_test_active) {
@@ -2968,7 +2977,26 @@ void wang_fail(const char *ptr, fs_size_t len) {
         return;
     }
     fs_write_to(FS_STD_ERROR, "wang: ", 6);
-    fs_write_to(FS_STD_ERROR, ptr, len);
+    if (wang_fail_loc_ptr != 0 && wang_fail_loc_len != 0) {
+        if (ptr != 0 && len != 0 && ptr[0] == '[') {
+            /* Preserve the leading `[CODE]`, then insert `loc: `. */
+            fs_size_t code_end = 0;
+            while (code_end < len && ptr[code_end] != ']') code_end++;
+            fs_write_to(FS_STD_ERROR, ptr, code_end + 1);
+            fs_write_to(FS_STD_ERROR, " ", 1);
+            fs_write_to(FS_STD_ERROR, wang_fail_loc_ptr, wang_fail_loc_len);
+            fs_write_to(FS_STD_ERROR, ": ", 2);
+            fs_size_t rest = code_end + 1;
+            if (rest < len && ptr[rest] == ' ') rest++;
+            fs_write_to(FS_STD_ERROR, ptr + rest, len - rest);
+        } else {
+            fs_write_to(FS_STD_ERROR, wang_fail_loc_ptr, wang_fail_loc_len);
+            fs_write_to(FS_STD_ERROR, ": ", 2);
+            fs_write_to(FS_STD_ERROR, ptr, len);
+        }
+    } else {
+        fs_write_to(FS_STD_ERROR, ptr, len);
+    }
     fs_write_to(FS_STD_ERROR, "\n", 1);
     ExitProcess(1);
 }
@@ -3584,6 +3612,15 @@ void wang_panic(const char *ptr, size_t len) {
 static volatile int wang_test_active = 0;
 static volatile int wang_test_failed = 0;
 static char wang_test_msg[1024];
+static const char *wang_fail_loc_ptr = 0;
+static size_t wang_fail_loc_len = 0;
+
+/* Compile-time `file:line` recorded by the lowering just before a trapping
+ * helper call. Read only by wang_fail; no native debug table is required. */
+void wang_set_loc(const char *ptr, size_t len) {
+    wang_fail_loc_ptr = ptr;
+    wang_fail_loc_len = len;
+}
 
 /* Assertion / panic failure entry from compiled Wang code. Inside a test
  * binary the diagnostic and failure flag are recorded; execution returns
@@ -3606,7 +3643,23 @@ void wang_fail(const char *ptr, size_t len) {
         return;
     }
     fputs("wang: ", stderr);
-    if (ptr != NULL && len != 0) {
+    if (wang_fail_loc_ptr != NULL && wang_fail_loc_len != 0) {
+        if (ptr != NULL && len != 0 && ptr[0] == '[') {
+            size_t code_end = 0;
+            while (code_end < len && ptr[code_end] != ']') code_end++;
+            fwrite(ptr, 1, code_end + 1, stderr);
+            fputc(' ', stderr);
+            fwrite(wang_fail_loc_ptr, 1, wang_fail_loc_len, stderr);
+            fputs(": ", stderr);
+            size_t rest = code_end + 1;
+            if (rest < len && ptr[rest] == ' ') rest++;
+            fwrite(ptr + rest, 1, len - rest, stderr);
+        } else {
+            fwrite(wang_fail_loc_ptr, 1, wang_fail_loc_len, stderr);
+            fputs(": ", stderr);
+            fwrite(ptr, 1, len, stderr);
+        }
+    } else if (ptr != NULL && len != 0) {
         fwrite(ptr, 1, len, stderr);
     }
     fputc('\n', stderr);

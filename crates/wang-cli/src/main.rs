@@ -2207,13 +2207,13 @@ fn report_check(build: &Build, ownership: inspect::OwnershipMode) -> Result<(), 
     Ok(())
 }
 
-fn ownership_mode(strict: bool, off: bool) -> inspect::OwnershipMode {
+fn ownership_mode(_strict: bool, off: bool) -> inspect::OwnershipMode {
+    // Default keeps the borrow/escape/move checks on. `--ownership` is an
+    // explicit strict marker kept for compatibility; `--no-ownership` opts out.
     if off {
         inspect::OwnershipMode::Off
-    } else if strict {
-        inspect::OwnershipMode::Strict
     } else {
-        inspect::OwnershipMode::Relaxed
+        inspect::OwnershipMode::Strict
     }
 }
 

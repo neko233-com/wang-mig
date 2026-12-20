@@ -122,7 +122,14 @@ impl Checker {
     ) -> Type {
         let layout = match (family, args) {
             (InlineFamily::Option, [payload]) => {
-                InlineSum::from_option_type(&self.resolve_type(payload, module))
+                let resolved = self.resolve_type(payload, module);
+                if InlineSum::from_option_type(&resolved).is_some() {
+                    return InlineSum::from_option_type(&resolved).unwrap().ty();
+                }
+                if self.is_class_rc_handle(&resolved) {
+                    return Type::RcOption(Box::new(resolved));
+                }
+                None
             }
             (InlineFamily::Result, [ok, err]) => {
                 let ok = self.resolve_type(ok, module);
@@ -183,10 +190,13 @@ impl Checker {
         let context = expected
             .and_then(Type::direct_inline_sum)
             .filter(|s| s.family() == family);
-        if variant == InlineVariant::Some && context.is_some_and(InlineSum::owns_rc) {
+        let rc_option = expected.and_then(Type::rc_option_handle);
+        if variant == InlineVariant::Some
+            && (context.is_some_and(InlineSum::owns_rc) || rc_option.is_some())
+        {
             if let [expr] = args { self.check_expr(expr, None); }
             self.error_code(self.current_module, call.span, "E_OPTION_RC_PRODUCER",
-                "only Weak<int64>.Upgrade() can produce Some for Option<rc<int64>>");
+                "only Weak.Upgrade() can produce Some for an optional reference");
             return Type::Error;
         }
         let layout = if let (None, InlineVariant::Some, [expr]) = (context, variant, args) {
@@ -202,7 +212,7 @@ impl Checker {
                 return Type::Error;
             } else if InlineSum::from_option_type(&actual).is_some_and(InlineSum::owns_rc) {
                 self.error_code(self.current_module, call.span, "E_OPTION_RC_PRODUCER",
-                    "only Weak<int64>.Upgrade() can produce Some for Option<rc<int64>>");
+                    "only Weak.Upgrade() can produce Some for Option<rc<int64>>");
                 return Type::Error;
             } else {
                 return self.reject_sum_payload(self.current_module, expr.span, family);
@@ -211,6 +221,10 @@ impl Checker {
                 return Type::Error;
             }
             InlineSum::Option(payload)
+        } else if rc_option.is_some() {
+            // Class-lane optional reference: only the None literal is writable;
+            // reuse the owning rc-option inline tag for the IR/VM carrier.
+            InlineSum::RcOptionI64
         } else {
             let layout = context.unwrap_or_else(|| family.default_layout());
             if let (Some(payload), [expr]) = (layout.payload(variant), args) {
@@ -233,6 +247,9 @@ impl Checker {
             layout
         };
         self.set_res(call.id, Res::InlineSum { variant, layout });
+        if let Some(handle) = rc_option {
+            return Type::RcOption(Box::new(handle.clone()));
+        }
         layout.ty()
     }
 }

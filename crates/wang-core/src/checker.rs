@@ -96,6 +96,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "Lib"
             | "Rc"
             | "Arc"
+            | "Weak"
             | "Arena"
             | "Runtime"
             | "Result"
@@ -1507,6 +1508,14 @@ impl Checker {
         matches!(ty, Type::Struct(key) if self.structs.get(key).is_some_and(|s| s.is_value))
     }
 
+    /// A local `Rc<Class>` strong handle: the only optional-reference payload
+    /// the class weak lane admits. `Arc<Class>` cannot carry a class object
+    /// across the plain-data `Shared` boundary.
+    fn is_class_rc_handle(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Rc(inner) if matches!(&**inner, Type::Struct(key)
+            if self.structs.get(key).is_some_and(|s| !s.is_value)))
+    }
+
     // Explicit nested types are checked in resolve_type. These wrappers can
     // also be inferred from expressions with no annotation.
     fn wraps_record(&self, ty: &Type) -> bool {
@@ -1654,6 +1663,10 @@ impl Checker {
                 if !explicit_class_slot {
                     self.reject_sum(module, field.span, layout, "class fields");
                 }
+            }
+            if ty.owns_rc_handle() {
+                self.error_code(module, field.span, "E_OPTION_CONTEXT",
+                    "an optional reference cannot be stored in a class field; match it in a local or parameter");
             }
             if ty.contains_payload_enum() {
                 self.error_code(module, field.span, "E_PAYLOAD_ENUM_CONTEXT",
@@ -2117,6 +2130,10 @@ impl Checker {
             if let Some(family) = ty.inline_sum().or_else(|| g.ty.inline_sum()) {
                 self.reject_sum(g.module, g.span, family, "global storage");
             }
+            if ty.owns_rc_handle() || g.ty.owns_rc_handle() {
+                self.error_code(g.module, g.span, "E_OPTION_CONTEXT",
+                    "an optional reference cannot be stored in global storage");
+            }
             if ty.contains_simd128() || g.ty.contains_simd128() {
                 self.error(g.module, g.span, "globals cannot contain SIMD vectors (`int32x4` or `float32x4`)");
             }
@@ -2435,6 +2452,11 @@ impl Checker {
             }
             TypeRefKind::Array(inner) => {
                 let inner_ty = self.resolve_slot_type(inner, module);
+                if inner_ty.owns_rc_handle() {
+                    self.error_code(module, tr.span, "E_OPTION_CONTEXT",
+                        "an optional reference cannot be stored in an array");
+                    return Type::Error;
+                }
                 if let Some(family) = inner_ty.inline_sum() {
                     return self.reject_sum(module, tr.span, family, "arrays");
                 }
@@ -2829,7 +2851,7 @@ impl Checker {
                     };
                     settle_literal(declared.unwrap_or(inferred))
                 };
-                if *mutable && final_ty.direct_inline_sum().is_some_and(InlineSum::owns_rc) {
+                if *mutable && final_ty.owns_rc_handle() {
                     self.error_code(self.current_module, *span, "E_OPTION_RC_MUTABLE",
                         "use let for Option<rc<int64>>; mutable optional references are not supported");
                 }
@@ -4061,6 +4083,9 @@ impl Checker {
             (Type::Set(inner), Type::Set(_)) if inner.is_error() => {}
             (Type::Queue(inner), Type::Queue(_)) if inner.is_error() => {}
             (Type::Channel(inner), Type::Channel(_)) if inner.is_error() => {}
+            (Type::Rc(inner), Type::Rc(_)) | (Type::Arc(inner), Type::Arc(_))
+            | (Type::Weak(inner), Type::Weak(_)) | (Type::RcOption(inner), Type::RcOption(_))
+                if inner.is_error() => {}
             (Type::Map(k, v), Type::Map(_, _)) if k.is_error() || v.is_error() => {}
             (a, b) if a == b => {}
             (a, b) if self.assignable_to(a, b) => {}
@@ -4277,7 +4302,7 @@ impl Checker {
             self.reject_payload_context(span, "match named payload enum cases instead of comparing complete values");
             return;
         }
-        if [lt, rt].into_iter().any(|ty| ty.direct_inline_sum().is_some_and(InlineSum::owns_rc)) {
+        if [lt, rt].into_iter().any(|ty| ty.owns_rc_handle()) {
             self.reject_sum(self.current_module, span, InlineSum::RcOptionI64, "equality; match the optional reference instead");
             return;
         }
@@ -5038,9 +5063,14 @@ impl Checker {
             },
             Type::Weak(inner) => match name {
                 "Upgrade" if **inner == Type::Int(IntTy::I64) => (vec![], InlineSum::RcOptionI64.ty()),
+                "Upgrade" if matches!(&**inner, Type::Struct(key)
+                    if self.structs.get(key).is_some_and(|s| !s.is_value)) =>
+                {
+                    (vec![], Type::RcOption(Box::new(Type::Rc(inner.clone()))))
+                }
                 "Upgrade" => {
                     self.error_code(module, span, "E_WEAK_UPGRADE_PAYLOAD",
-                        "Weak.Upgrade supports Weak<int64> only; use a concrete int64 owner");
+                        "Weak.Upgrade supports Weak<int64> and Weak<class> only; use a concrete int64 owner or a local Rc<Class>");
                     (vec![], Type::Error)
                 }
                 "StrongCount" => (vec![], Type::Int(IntTy::I64)),
@@ -6677,6 +6707,7 @@ impl Checker {
                 }
             }
             "Arena.Begin" => simple(self, args, &[], Type::Arena),
+            "Weak.New" => simple(self, args, &[], Type::Weak(Box::new(Type::Error))),
             "Uuid.New" | "Uuid.V7" => simple(self, args, &[], Type::Str),
             "Mock.Set" => simple(self, args, &[Type::Str, Type::Any], Type::Void),
             "Mock.Get" => simple(self, args, &[Type::Str], Type::Str),
@@ -6952,7 +6983,7 @@ impl Checker {
             self.error(module, span, format!("`{name}` cannot accept a value struct; use its fields"));
         }
         if args.iter().filter_map(|arg| self.types.get(arg.id as usize))
-            .any(|ty| ty.direct_inline_sum().is_some_and(InlineSum::owns_rc))
+            .any(|ty| ty.owns_rc_handle())
         {
             return Some(self.reject_sum(module, span, InlineSum::RcOptionI64, "builtin arguments; match the optional reference first"));
         }
