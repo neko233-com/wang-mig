@@ -55,7 +55,7 @@ impl SourceFile {
 
     /// 1-based line and scalar column. Encoding BOM is not a column.
     pub fn line_col(&self, offset: u32) -> (usize, usize) {
-        let offset = (offset as usize).min(self.text.len());
+        let offset = floor_char_boundary(&self.text, offset as usize);
         let line_idx = match self.line_starts.binary_search(&offset) {
             Ok(i) => i,
             Err(i) => i - 1,
@@ -63,7 +63,7 @@ impl SourceFile {
         let line_start = if line_idx == 0 {
             self.code_start().min(offset)
         } else {
-            self.line_starts[line_idx]
+            floor_char_boundary(&self.text, self.line_starts[line_idx]).min(offset)
         };
         let col = self.text[line_start..offset].chars().count() + 1;
         (line_idx + 1, col)
@@ -85,6 +85,15 @@ impl SourceFile {
     pub fn display_path(&self) -> String {
         plain_path(&self.path).to_string_lossy().to_string()
     }
+}
+
+/// Clamp a byte offset to a UTF-8 character boundary at or below it.
+fn floor_char_boundary(text: &str, mut offset: usize) -> usize {
+    offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
 }
 
 /// Strip the Windows `\\?\` device prefix from a path. UNC paths are restored
@@ -203,8 +212,9 @@ impl Diagnostic {
             out.push_str(&format!("{} | {}\n", gutter, line_text));
             let start_col = col.saturating_sub(1);
             let width = {
-                let end = (span.end as usize).min(file.text.len());
-                let slice = &file.text[(span.start as usize).min(file.text.len())..end];
+                let start = floor_char_boundary(&file.text, span.start as usize);
+                let end = floor_char_boundary(&file.text, span.end as usize).max(start);
+                let slice = &file.text[start..end];
                 slice.chars().count().max(1)
             };
             out.push_str(&format!(
@@ -268,4 +278,51 @@ pub fn render_diagnostics(diags: &[Diagnostic]) -> String {
         out.push('\n');
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_col_clamps_offsets_inside_multibyte_chars() {
+        // "ab的cd": '的' occupies bytes 2..5. Offsets 3/4 are mid-character and
+        // used to panic when slicing the line prefix.
+        let file = SourceFile::new("cn.wang", "ab的cd\n下一行");
+        for offset in 2..=4 {
+            assert_eq!(file.line_col(offset), (1, 3));
+        }
+        assert_eq!(file.line_col(5), (1, 4));
+        assert_eq!(file.line_col(6), (1, 5));
+        assert_eq!(file.line_col(7), (1, 6));
+        // Past EOF and mid-character on line 2 both clamp safely.
+        assert_eq!(file.line_col(10), (2, 1));
+        assert_eq!(file.line_col(11), (2, 2));
+        assert_eq!(file.line_col(u32::MAX), (2, 4));
+    }
+
+    #[test]
+    fn diagnostic_render_and_json_accept_mid_char_spans() {
+        let file = SourceFile::new("中文.wang", "let 名字 = 1\nlet 的二 = 2\n");
+        let bytes = file.text.as_bytes();
+        let char_start = 5; // inside '名' (bytes 4..7)
+        assert!(!file.text.is_char_boundary(char_start));
+        let diag = Diagnostic::error(Some(file.clone()), Span::new(char_start, char_start + 1), "坏字符边界");
+        let rendered = diag.render();
+        assert!(rendered.contains("中文.wang"));
+        assert!(rendered.contains("坏字符边界"));
+        let json = diag.json_line();
+        assert!(json.contains("\"line\":1"));
+        assert!(json.contains("\"column\":5"));
+    }
+
+    #[test]
+    fn line_text_handles_bom_and_chinese() {
+        let file = SourceFile::new("bom.wang", "\u{feff}名字 = 1\n第二行\n");
+        assert_eq!(file.line_col(3), (1, 1));
+        assert_eq!(file.line_col(5), (1, 1)); // mid '名' clamps to start
+        assert_eq!(file.line_col(6), (1, 2)); // after '名'
+        assert_eq!(file.line_text(1), "名字 = 1");
+        assert_eq!(file.line_text(2), "第二行");
+    }
 }
