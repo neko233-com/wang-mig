@@ -60,7 +60,12 @@
   3. 别名/async 边界：间接列表别名写入仍被 `E_BORROW_WRITE` 拒绝；任务捕获 class 被 `E_TASK_CAPTURE_UNSAFE` 拒绝；class/memview 载体、`Rc<Class>`、`Option<Rc<Class>>` 不得跨 await。
 - `Arc<Class>` 仍拒绝：跨线程纯数据 `Shared` 边界不允许 class 对象；本地强弱环使用 `Rc<Class>` 闭合。
 - 验证：`weak_class_ring_limit` 8/8、`ownership_mode_boundary` 6/6、`async_view_boundary` 6/6、`f2_borrowed_returns` 3/3、`readonly_borrow` 1/1、`errors_native_location` 5/5；`WeakClassUpgrade.test.wang` 3/3 VM+native。
-- 下一批：B2 P0 errors。
+- B2 已落地（2026-12-20，commit 590b0e4 / 97493d8，Linux x64 VM+native）：
+  1. `Result<string,int32>` / `Result<byte[],int32>` / `Result<int32,string>` owned payload：VM `Value::OwnedResult`，AOT refcounted `WangResultBox`（`wang_result_*`），构造/match/`Result.Try`/`IsOk/IsErr/UnwrapOr/ErrorOr` 全链路；`Fs.read_text_try` / `try_read_text_result`。
+  2. 回归：`tests/ErrorsStringResult.test.wang` VM 4/4、native 4/4；`f2_inline_result` 6/6、`f2_scalar_sums` 4/4、`f2_wide_result` 5/5、`wang-aot --lib result` 16/16、`f5_query_diagnostics` 4/4。
+  3. 未完成：闭包组合子（当前 Wang 无闭包捕获值模型，属语言特性缺口）、Net 其余读写 Result 化。
+- B3/B5/B6 本轮已复验：`numeric_failure_edges` 6/6、`scoped_task_contract` 8/8、`hot_transactions` 3/3、`hotswap` 2/2、`resumable_task_parity` 5/5、`archive_interface` 27/27；`input_robustness mutation_campaign` 100000 rounds（21.13s，0 crash/hang）通过。`Task<Class>` 类型化任务、闭包、Windows/MSI、H01 static musl、H02 Kiri 超饱和、真实 HTTPS 包源、真机 GPU / macOS / iOS / Android 仍未实现或环境 blocked。
+- 下一批：B3/B4/B5/B6 中可在当前 Linux 环境落地的代码项；外部平台项保持 blocked。
 
 ## 不签收/阻塞口径
 - 未实跑的外部项（Windows 原生/MSI、macOS、真机 GPU、iOS/Android、Kiri cgroup2、真实 HTTPS/CDN、72h/168h soak、1000 次热更）保持 blocked/planned，不算通过。
