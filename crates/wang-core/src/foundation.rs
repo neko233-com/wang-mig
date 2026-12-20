@@ -17,8 +17,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "memory",
         priority: "P0",
-        status: "partial",
-        scope: "显式 Rc/Arc/Weak、Arena；ownership 三态默认 Relaxed（`--ownership` Strict 含 E_BORROW_WRITE/E_MOVE_USE/E_BORROW_ESCAPE），默认管线拒绝 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`/`E_TASK_CAPTURE_UNSAFE`/`E_UNSYNCED_SHARED_WRITE`。",
+        status: "signed",
+        scope: "显式 Rc/Arc/Weak、Arena；ownership 默认 Strict（`--no-ownership` 显式关闭，`--ownership` 兼容），默认拒绝 `E_BORROW_WRITE`/`E_MOVE_USE`/`E_BORROW_ESCAPE` 及 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`/`E_TASK_CAPTURE_UNSAFE`/`E_UNSYNCED_SHARED_WRITE`；`Option<Rc<Class>>`/`Weak<Class>.Upgrade()`/`Weak.New()` 支持 class 强弱互持环，VM 与 Linux native 双端（`WeakClassUpgrade` 3/3、`weak_class_ring_limit` 8、`ownership_mode_boundary` 6、`async_view_boundary` 6）；活环 Upgrade 得同一对象，强边释放后 Upgrade 返回 None、StrongCount 归零、弱边不阻回收。",
     },
     Contract {
         id: "layout",
