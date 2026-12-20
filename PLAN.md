@@ -904,3 +904,10 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `libraries/wang-aseprite`（v0.1.0，`local_only:true`，预登记 `neko233-com/wang-aseprite`）：ASEprite 二进制头部/帧/图层/raw+zlib cel/链接 cel/tags/调色板/slices 解析，RGBA8 source-over 合成（图层可见性、透明度、8/16/32 位、越界裁剪）；tilemap cel 明确拒绝。
 - 测试：glTF 4/4 VM + 4/4 native；ASEprite 3/3 VM + 3/3 native；`libraries/libraries.json` 登记（共 36 外部库，其中 3 个本地未建远端）。
 - 下一步优先级：P0 微信小游戏导出器接 SmartPack 计划并跑 Node/Windows 真机导出测试（收益最高，打通 AB 分包）；P1 wang-gltf `.glb` 容器与外部 buffer host helper（收益中，补齐常见 glTF 分发形态）；P1 wang-aseprite tilemap cel/自定义 blend mode（收益中，覆盖 Tiled 工作流）；P2 wang-lz4 Frame/xxhash（收益中，匹配标准 .lz4 文件与网络流）。
+
+### 2026-12-20 · wang-gltf / wang-aseprite v0.2.0 回填与 1–4 收口
+
+- `libraries/wang-gltf` 升 `v0.2.0`：新增 `.glb` 容器解析（12B 头、JSON/BIN chunk、4B 对齐、截断/坏 magic/坏版本拒绝）与 buffer 解析（data URI / GLB BIN / 外部 buffer、byteLength 校验）；测试 6/6 VM+native，AOT smoke PASS。
+- `libraries/wang-aseprite` 升 `v0.2.0`：新增 tilemap cel 解析（tile ID + x/y/diagonal flip，zlib 瓦片数据）与合成时显式跳过 tilemap cel；测试 4/4 VM+native，AOT smoke PASS。
+- `libraries/libraries.json` 已更新两库 tag/tests/description；BlackEngine 侧 Windows 真机导出回归与 85/85 Node 测试收口见 BlackEngine `PLAN.md` 与 commit `325d6cb`。
+- 下一步优先级与收益：P0 创建并推送 `neko233-com/wang-gltf`、`wang-aseprite`、`wang-lz4` 远端仓库并切 `local_only:false`（收益高，让官方库可被外部项目直接引用）；P1 BlackEngine 导入器接入新 GLB/tilemap 能力（收益高，打通资产管线）；P1 小游戏导出器自动生成 `asset-plan.json`（收益中，减少手写）；P2 wang-gltf sparse accessor 与 wang-aseprite 自定义 blend mode（收益中，格式覆盖更全）。
