@@ -49,7 +49,9 @@ static int wang_view_stale(const TWangStr *v) {
 
 static void wang_view_require_fresh(const TWangStr *v) {
     if (wang_view_stale(v)) {
-        BYTES_ERROR("[E_TRAP_VIEW_EXPIRED] memview window no longer covers backing storage");
+        static const char msg[] = "[E_TRAP_VIEW_EXPIRED] memview window no longer covers backing storage";
+        wang_fail(msg, sizeof(msg) - 1);
+        return;
     }
 }
 #if defined(_WIN32)
