@@ -917,3 +917,11 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - `wang-gltf` v0.3.0：`DecodeAccessor` 支持 sparse 替换（有/无 base bufferView、严格递增索引校验、归一化 sparse 值），畸形 sparse 显式报错；`ReadIndices` 支持 sparse 索引。测试 8/8 VM+native，AOT smoke PASS。
 - `wang-aseprite` v0.3.0：`CompositeFrame` 支持 separable 混合模式（normal/multiply/screen/overlay/darken/lighten/dodge/burn/hard-light/soft-light/difference/exclusion/addition/subtract/divide），导出 `BlendChannel`/`BlendModeSupported`，HSL 模式 12-15 显式返回 `unsupported_blend_mode`。测试 6/6 VM+native，AOT smoke PASS。
 - 下一步优先级与收益：P0 推送 `neko233-com/wang-lz4|wang-gltf|wang-aseprite` 远端并切 `local_only:false`（受 GitHub 建仓权限限制，收益高）；P1 BlackEngine 导入器消费 sparse/GLB/tilemap（收益高）；P1 小游戏计划器自动生成 asset-plan（已在 BlackEngine 落地，待推送）。
+
+### 2026-12-20 · P0 官方库远端发布
+
+- 通过 `gh repo create`（账号 Linabellbell 拥有 neko233-com 组织权限）创建并推送：
+  - `https://github.com/neko233-com/wang-lz4`（main + `v0.1.0`）
+  - `https://github.com/neko233-com/wang-gltf`（main + `v0.2.0`、`v0.3.0`）
+  - `https://github.com/neko233-com/wang-aseprite`（main + `v0.2.0`、`v0.3.0`）
+- `libraries.json` 三个库 `local_only:false`，官方库现在可外部引用。
