@@ -67,5 +67,10 @@
 - B3/B5/B6 本轮已复验：`numeric_failure_edges` 6/6、`scoped_task_contract` 8/8、`hot_transactions` 3/3、`hotswap` 2/2、`resumable_task_parity` 5/5、`archive_interface` 27/27；`input_robustness mutation_campaign` 100000 rounds（21.13s，0 crash/hang）通过。`Task<Class>` 类型化任务、闭包、Windows/MSI、H01 static musl、H02 Kiri 超饱和、真实 HTTPS 包源、真机 GPU / macOS / iOS / Android 仍未实现或环境 blocked。
 - 下一批：B3/B4/B5/B6 中可在当前 Linux 环境落地的代码项；外部平台项保持 blocked。
 
+### 本轮（2026-12-21，Linux x64）补充证据
+- B5/B6 AOT 对拍：修复 AOT task panic 混入顶层 `[E_TRAP_*] file:line` 导致的 VM/native 输出不一致；`scripts/verify-aot.ps1` 27 个样本 + 32 个 worker 全通过（`build/ci/verify-aot.out`），覆盖 G1/G2 常见语料、scoped fallible/cancel/join/numeric/index。
+- 定向回归：`scoped_task_contract` 8/8、`task_executor_parity` 2/2、`hot_transactions` 4/4、`hotswap` 2/2、`numeric_failure_edges` 6/6、`capability_ffi_gate` 7/7、`f4_hot_publication` 2/2、`hot_handle_reload` 3/3、`hot_entry_recovery` 2/2、`hot_pod_state` 1/1；CLI `archive_interface` 27/27、`resumable_task_parity` 5/5 及相关任务测试通过；`wang-aot` `class_weak_option_uses_one_private_handle_without_wrapper` 1/1。
+- 仍未完成（不计通过）：B3 `Task<Class>` 类型化任务与任务观察者/调度引用回收；B4 热更 D07/D08；B5 任意 FFI 边界与浮点全量金向量；B6 Windows 正式门禁/MSI、H02 Kiri 超饱和、真机 GPU、macOS/iOS/Android、真实 HTTPS 包源。按用户口径取消 Wang 的 static musl 概念门禁。
+
 ## 不签收/阻塞口径
 - 未实跑的外部项（Windows 原生/MSI、macOS、真机 GPU、iOS/Android、Kiri cgroup2、真实 HTTPS/CDN、72h/168h soak、1000 次热更）保持 blocked/planned，不算通过。
