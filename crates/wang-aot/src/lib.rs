@@ -4181,12 +4181,9 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(outside, failure, &[], load, &[]);
             builder.switch_to_block(failure);
             let bounds_message = plan.storage.kind().task_bounds_message();
-            let bounds_diagnostic = self.trap_message(state, wang_core::trap::BOUNDS, bounds_message);
-            self.emit_checked_task_failure(
-                builder,
-                state,
-                &bounds_diagnostic,
-            )?;
+            // Task panics keep the plain VM-compatible message; top-level
+            // diagnostics are emitted by the checked getter below.
+            self.emit_checked_task_failure(builder, state, bounds_message)?;
             // A given helper may also execute outside an opt-in worker;
             // keep its usual error/placeholder in the original getter.
             builder.ins().jump(load, &[]);
@@ -7338,7 +7335,9 @@ fn map_method(
         // The stable code is shared with wang-core so native and VM traps
         // agree on the label; the location is resolved at compile time.
         let message = self.trap_message(state, trap.diagnostic_code(), trap.message());
-        self.emit_checked_task_failure(builder, state, &message)?;
+        // Task panics keep the host-visible plain message contract; top-level
+        // traps carry the stable code and compile-time location.
+        self.emit_checked_task_failure(builder, state, trap.message())?;
         self.emit_fail(builder, &message)?;
         if state.terminal_scalar_numeric {
             // Only the closed, standalone scalar-loop plan sets this bit.

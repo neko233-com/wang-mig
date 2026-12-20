@@ -232,6 +232,37 @@ mod tests {
     }
 
     #[test]
+    fn class_weak_option_uses_one_private_handle_without_wrapper() {
+        let build = crate::tests::in_memory_build(r#"
+            class Boxed { n: int32; }
+            pub fn upgrade(weak: Weak<Boxed>) -> Option<Rc<Boxed>> { return weak.Upgrade(); }
+            pub fn relay(value: Option<Rc<Boxed>>) -> Option<Rc<Boxed>> { return value; }
+            fn main() -> int32 {
+                let owner = Rc.New(new Boxed { n: 7 });
+                let weak = owner.Downgrade();
+                return match (relay(upgrade(weak))) {
+                    Option.Some(_) => 0,
+                    Option.None() => 1,
+                };
+            }
+        "#);
+        let compiler = AotCompiler::new(
+            &build, false, None, Vec::new(), false,
+        ).unwrap();
+        for name in ["upgrade", "relay"] {
+            let (id, signature) = &compiler.funcs[&format!("m0::{name}")];
+            assert_eq!(signature.params[0].value_type, types::I64);
+            assert_eq!(signature.returns[0].value_type, types::I64);
+        }
+        let (object, _, _, _) = compiler.compile().unwrap();
+        // The class object itself legitimately allocates via `wang_obj_new`;
+        // the assertion only guards against an extra option-carrier wrapper.
+        for name in ["malloc", "wang_rt_alloc", "wang_list_new"] {
+            assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
+        }
+    }
+
+    #[test]
     fn full_width_result_and_propagation_use_private_win64_registers() {
         let build = crate::tests::in_memory_build(r#"
             pub fn widen(input: Result<uint32, int32>) -> Result<uint64, int32> {
