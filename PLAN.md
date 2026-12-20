@@ -892,3 +892,8 @@ Windows 功能与重构全部落地后，在同一干净候选上运行以下本
 - Windows 兼容修复：checked scoped-leaf 陈旧测试夹具改回未证明图；`library_profile_tests` 并发缓存槽原子递增；git-next 下 `GIT_CONFIG_GLOBAL` 用空串替换 `NUL`，受限环境块补 `SystemDrive` 并按大小写无关 key 排序，静默空 stderr 只读 Git 查询重试；`local_path_lock` 使用当前不支持版本 4；`sandbox_fs` 与 `Fs.symlink` 清理无符号链接权限时的残留占位目录，Windows 已创建 reparse point 但 API 报错时按实际链接成功返回；`typed_child` 调度探针夹具统一在断言后放行；并发 archive replace 对暂时性 Win32 共享/访问错误重试；`closing` 通道版本断言兼容并行测试推进全局版本；`fixture_process` 对已退出子进程容忍 Job 分配失败并短重试；nested Git drain 上限调为 5s 以容忍并行负载下短生命周期 Git helpers。
 - Windows 真机继续验证：`verify-windows-resumable-tasks.ps1` 在 PowerShell 7.7.1（.NET 11 `StartSuspended`/`Resume`）下完整通过 VM、PE、Hosted 全部 resumable 夹具与竞态；`scheduled_workers` 线程清点改为按基线扣除四门控线程，兼容宿主注入线程。
 - 下一步优先级与收益（用户新增需求，P0）：官方 `blackengine-asset` Manager 对标 YooAsset 3.0.7 全场景（编辑器/运行时、资源清单、依赖图、版本/补丁、校验、热更、加载缓存、卸载策略、事件与错误恢复），并实现智能分包、边玩边下与微信小游戏 AB 分包/首包/分包加载；同时补齐 LZ4、glTF、ASEprite 游戏资源库（LZ4 可先落地高压缩比块编解码与流式帧，收益最高、可直接接入 AB 包）。
+
+### 2026-12-20 · wang-lz4 官方库
+
+- 新增独立仓 `libraries/wang-lz4`（本地 `v0.1.0`，`local_only:true`，remote 预登记 `neko233-com/wang-lz4`）：纯 Wang LZ4 raw block 压缩/解压，支持字面量/重叠 match、长度扩展、严格边界与输出上限检查、`CompressHex`/`DecompressHex`。
+- 测试：Codec 5/5 VM、5/5 native、AOT smoke PASS；覆盖空块、已知字面量向量、64B 重复压缩、300 段长匹配、坏 offset/截断/输出上限/负上限拒绝。

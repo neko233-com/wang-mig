@@ -694,6 +694,17 @@
       "aot": true,
       "tests": 2,
       "description": "Tiled JSON map loader for tile layers and object layers; no TMX/XML, external tilesets or chunked infinite maps"
+    },
+    {
+      "name": "wang-lz4",
+      "path": "libraries/wang-lz4",
+      "remote": "https://github.com/neko233-com/wang-lz4.git",
+      "tag": "v0.1.0",
+      "local_only": true,
+      "status": "partial",
+      "aot": true,
+      "tests": 5,
+      "description": "Pure Wang LZ4 raw block compression/decompression with bounded decoder; no frame/xxhash/dictionary layer"
     }
   ]
 }
