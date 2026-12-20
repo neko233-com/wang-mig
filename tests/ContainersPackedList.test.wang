@@ -1,0 +1,42 @@
+fn exercise_floats() {
+    let floats: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(floats.TryPush(1.5));
+    Assert(floats.TryPush(-12.5));
+    AssertEq(floats.Len(), 2);
+    AssertEq(floats.Capacity(), 2);
+    AssertEq(Math.Float32ToBits(floats.Get(0)), Math.Float32ToBits(1.5));
+    AssertEq(Math.Float32ToBits(floats.Get(1)), Math.Float32ToBits(-12.5));
+
+    let other: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(other.TryPush(9.25));
+    Assert(floats.TryPush(8.0));
+    AssertEq(other.Get(0), 9.25);
+    AssertEq(floats.Len(), 3);
+}
+
+fn exercise_signs() {
+    let signs: PackedList<int32> = List.NewPackedInt32(1);
+    Assert(signs.TryPush(-2147483648));
+    Assert(signs.TryPush(2147483647));
+    let low: int64 = signs.Get(0);
+    let high: int64 = signs.Get(1);
+    AssertEq(low, -2147483648);
+    AssertEq(high, 2147483647);
+
+    let flags: PackedList<uint32> = List.NewPackedUInt32(0);
+    Assert(flags.TryPush(4294967295));
+    let flag: uint64 = flags.Get(0);
+    AssertEq(flag, 4294967295);
+}
+
+@Test
+fn packed_lanes_are_consecutive_scalar_copies_and_owners_are_disjoint() {
+    exercise_floats();
+    exercise_signs();
+}
+
+fn main() {
+    exercise_floats();
+    exercise_signs();
+    Io.Println("containers packed list passed");
+}

@@ -1,0 +1,19 @@
+// Numbers int32x4 宽归约金向量：逐路符号扩展后横向求和，结果落在 int64 不回绕。
+// 注：AOT 宽归约当前仅在 Win64 自链接后端启用；Linux native 记录为 unsupported。
+
+fn sum_tiles(a: int32, b: int32, c: int32, d: int32) -> int64 {
+    return Simd.SumWideInt32(Simd.Int32x4(a, b, c, d));
+}
+
+@Test
+fn int32x4_sum_wide_extends_sign_then_adds_lanes() {
+    // MIN + (-1) + MAX + 7 = 5，宽归约不回绕。
+    AssertEq(sum_tiles(-2147483648, -1, 2147483647, 7), 5);
+    AssertEq(sum_tiles(1, 2, 3, 4), 10);
+    AssertEq(sum_tiles(-5, -6, 7, 8), 4);
+}
+
+fn main() {
+    int32x4_sum_wide_extends_sign_then_adds_lanes();
+    Io.Println("int32x4 wide reduction gold vector passed");
+}

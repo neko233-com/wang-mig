@@ -40,7 +40,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | P1 · 常量求值 `const-eval` | 纯函数子集，限制步数、内存、递归，无宿主 I/O。 | [partial] [`@ConstEval`](const-eval.md) 强制求值零参纯标量返回，VM / Cranelift 读取同一结果；普通 `@Pure` 保留原运行路径。 见[可选折叠范围](bounded-constant-calls.md)。 | 共用整数数值规则，保留导入辅助函数上的陷阱位置；强制求值超预算拒绝，未覆盖通用 CTFE。 |
 | P1 · 可观测性 `observability` | 性能事件按符号、任务、模块和源码范围归因。 | [partial] 有解释器分析；原生分配跟踪和调试符号未闭合。 | 对照真实计数和调用树；零分配契约有编译期与运行时双证据。 |
 | P1 · 增量编译 `incremental` | 缓存键包含输入内容、依赖接口、目标、工具版本、策略与编译选项。 | [Windows 固定工程已验](../openspec/changes/serve-incremental-local-checks/verification.md)：本地检查会话和原生缓存隔离；非全链路增量。源码 watch [复用未改模块语法和同一进程的等价检查结果](incremental-syntax.md)，每轮仍重新加载和授权；实际检查输入变化则重新类型检查。能力摘要（`wang capabilities`）：有文件图和局部缓存，非全链路增量。 | 冷/热结果一致；改接口、布局、权限或锁文件均正确失效。 |
-| P1 · Agent 工具链 `agent` | 单文档、稳定排序、明确作用域与退出码；不执行用户程序。 | [partial] 有版本化 check/layout/symbols/ir/capabilities JSON。 | 逐步补 AST、引用、分配、测试、ABI/Schema 差异、bench、迁移及诊断解释。 |
+| P1 · Agent 工具链 `agent` | 单文档、稳定排序、明确作用域与退出码；不执行用户程序。 | [partial] 有版本化 check/layout/symbols/ir/capabilities JSON；新增只读单文件 `wang ast --json`（`wang-ast/1`，稳定排序与全序诊断，不执行用户程序），`cargo test -p wang-cli --test ast_query` 6 项通过。引用、分配、测试 JSON、ABI/Schema 差异、bench、迁移和诊断解释仍缺。 | 逐步补 AST、引用、分配、测试、ABI/Schema 差异、bench、迁移及诊断解释。 |
 
 ## 身份、版本与兼容
 
@@ -69,8 +69,11 @@ wang check examples/ValueLayout.wang --json
 wang layout examples/ValueLayout.wang --type Vector3 --json
 wang symbols examples/ValueLayout.wang --json
 wang ir examples/ValueLayout.wang --json
+wang ast examples/ValueLayout.wang --json
 wang capabilities --json
 ```
+
+`wang ast <path> --json`（`wang-ast/1`）是只读单文件解析接口：不加载项目、不做类型检查、不执行入口/钩子/插件，失败非零退出且 stdout 只输出单份 JSON；顶层 items 按 span 稳定排序，区间为 UTF-8 字节偏移左闭右开，诊断复用 `wang check` 的全序排序。它只覆盖 AST 子项，不替代引用、分配、测试 JSON、ABI/Schema 差异、bench 或迁移工具。
 
 `wang symbols --json` 的 `symbol_id` 标识声明，`type_id` 标识已检查类型。例如 `enum EnumMotion { Idle(), Move(int32) }` 的声明仍是 `enum:m0::EnumMotion`，类型键是 `payload-enum:10:m0::EnumMotion`，与函数参数和返回值中的键一致。普通整数枚举沿用 `enum:` 类型前缀。旧版若已缓存载荷枚举的声明行，请重查；不要把这两种 ID 跨工程持久化。
 

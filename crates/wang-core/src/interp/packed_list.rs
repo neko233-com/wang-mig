@@ -1,8 +1,8 @@
 //! Fixed private owner slots per invocation. A lexical alias resolves to its
 //! checked place; it cannot keep a Vec pointer, borrow or storage alive.
 use super::*;
-use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedOp, PackedPlace,
-    PackedFloatPacket, PackedReadWindow, PackedSpanBinding, PackedSpanCall};
+use crate::ir::{PackedBinding, PackedCall, PackedF32, PackedLoan, PackedLoanMode, PackedOp,
+    PackedPlace, PackedFloatPacket, PackedReadWindow, PackedSpanBinding, PackedSpanCall};
 use crate::types::PackedElement;
 use crate::value::Float32x4;
 
@@ -426,6 +426,57 @@ mod tests {
         }
         drop(frame);
         assert!(before.upgrade().is_none() && after.upgrade().is_none());
+    }
+
+    #[test]
+    fn install_refuses_out_of_range_capacity_and_leaves_slot_empty() {
+        let place = PackedPlace::new(41, 0).unwrap();
+        let mut frame = Frame::default();
+        assert!(frame.install(place, -1).is_none());
+        assert!(frame.install(place, PackedF32::MAX + 1).is_none());
+        assert!(frame.get(place).is_none());
+        assert!(frame.install(place, 2).is_some());
+        assert!(frame.get(place).is_some());
+    }
+
+    #[test]
+    fn restored_empty_frame_rejects_the_expired_loan_identity() {
+        let place = PackedPlace::new(42, 0).unwrap();
+        let mut frame = Frame::default();
+        frame.install(place, 1).unwrap();
+        let plan = PackedLoan { owner: place, view: 11, mode: PackedLoanMode::Read };
+        let loan = Loan { identity: plan, range: PackedReadWindow::checked(0, 0, 0).unwrap() };
+        frame.get_mut(place).unwrap().loan = Some(loan);
+        // The active plan matches the cached loan identity.
+        assert!(frame.get(place).unwrap().loan.filter(|l| l.identity == plan).is_some());
+        // Lexical exit restores an empty loan frame: the stale plan no longer matches.
+        frame.get_mut(place).unwrap().loan = None;
+        assert!(frame.get(place).unwrap().loan.filter(|l| l.identity == plan).is_none());
+        // A loan with a different view identity never matches the stale plan either.
+        let other = PackedLoan { view: 12, ..plan };
+        frame.get_mut(place).unwrap().loan = Some(Loan {
+            identity: other,
+            range: PackedReadWindow::checked(0, 0, 0).unwrap(),
+        });
+        assert!(frame.get(place).unwrap().loan.filter(|l| l.identity == plan).is_none());
+    }
+
+    #[test]
+    fn lane_pack_refuses_a_value_of_the_wrong_element_type() {
+        assert!(pack_lane(PackedElement::I32, Value::Float(1.0)).is_none());
+        assert!(pack_lane(PackedElement::F32, Value::Int(5)).is_none());
+        assert!(pack_lane(PackedElement::U32, Value::Int(-1)).is_none());
+        let bits = pack_lane(PackedElement::I32, Value::Int(-2147483648)).unwrap();
+        assert_eq!(bits, 0x8000_0000u32);
+        assert!(matches!(unpack_lane(PackedElement::I32, bits), Value::Int(-2147483648)));
+    }
+
+    #[test]
+    fn count_and_capacity_rejects_a_header_longer_than_the_backing() {
+        let mut data = vec![0u8; PackedF32::bytes(3).unwrap() as usize];
+        assert_eq!(count_and_capacity(&data), Some((0, 3)));
+        data[..4].copy_from_slice(&4u32.to_le_bytes());
+        assert!(count_and_capacity(&data).is_none());
     }
 
     #[test]

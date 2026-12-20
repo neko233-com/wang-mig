@@ -1,0 +1,132 @@
+//! numbers / errors 契约拒绝门：AOT 编译前由检查器拒绝不合法收窄、移位形状与
+//! 不受支持的 Result 上下文。接受侧金向量在 `tests/Numbers*.test.wang` 与
+//! `tests/Errors*.test.wang` 中经 VM 与 native 双端执行。
+use std::sync::Arc;
+
+use wang_core::driver::build_sources;
+use wang_core::{CheckedProject, Diagnostic};
+
+fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
+    build_sources("main.wang", &[("main.wang".into(), source.into())])
+}
+
+fn rejects_code(source: &str, code: &str) {
+    let issues = checked(source).expect_err(source);
+    assert!(
+        issues.iter().any(|d| d.code.as_deref() == Some(code)),
+        "{source}: {issues:?}"
+    );
+}
+
+fn rejects_message(source: &str, excerpt: &str) {
+    let issues = checked(source).expect_err(source);
+    assert!(
+        issues.iter().any(|d| d.message.contains(excerpt)),
+        "{source}: {issues:?}"
+    );
+}
+
+#[test]
+fn implicit_lossy_narrowing_is_rejected_at_check_time() {
+    // 宽操作数收窄到更窄返回类型。
+    rejects_message(
+        "fn bad(a: int16, b: int8) -> int8 { return a + b; }",
+        "expected `int8`, found `int16`",
+    );
+    // 有符号/无符号混算不收窄成另一侧。
+    rejects_message(
+        "fn bad(a: int8, b: uint8) -> int64 { return a + b; }",
+        "expected `int64`, found `uint8`",
+    );
+    // 字面量放不下目标宽度。
+    rejects_message(
+        "fn bad(a: uint8) -> uint8 { return a + 256; }",
+        "does not fit in `uint8`",
+    );
+}
+
+#[test]
+fn explicit_narrowing_cast_is_allowed_but_cross_family_casts_are_rejected() {
+    // 显式 `as` 收窄是允许的逃生门：宽整数显式降到窄整数不被拒绝。
+    checked("fn f(n: int64) -> int32 { return n as int32; }").unwrap();
+    // bool 不能显式转浮点族。
+    rejects_message(
+        "fn f(b: bool) -> float32 { return b as float32; }",
+        "cannot cast `bool` to `float32`",
+    );
+}
+
+#[test]
+fn shift_count_must_be_literal_in_range_and_operand_must_be_integer() {
+    rejects_code("fn bad(n: int8) { Math.ShiftLeft(n, 8); }", "E_SHIFT_COUNT");
+    rejects_code("fn bad(n: int64) { Math.ShiftRight(n, 64); }", "E_SHIFT_COUNT");
+    rejects_code(
+        "fn bad(n: int32, index: int32) { Math.ShiftLeft(n, index); }",
+        "E_SHIFT_COUNT",
+    );
+    rejects_code("fn bad(flag: bool) { Math.ShiftLeft(flag, 1); }", "E_SHIFT_TYPE");
+}
+
+#[test]
+fn removed_result_err_name_is_rejected_constructor_and_pattern() {
+    rejects_code("fn f() -> Result<int32, int32> { return Result.Err(0); }", "E_RESULT_ERR_REMOVED");
+    rejects_code(
+        "fn f(r: Result<int32, int32>) -> int32 { return match(r) { Result.Ok(x) => x, Result.Err(e) => e }; }",
+        "E_RESULT_ERR_REMOVED",
+    );
+}
+
+#[test]
+fn result_is_unsupported_in_storage_erasure_extern_async_and_channel() {
+    for source in [
+        "let global: Result<int32, int32> = Result.Ok(0);",
+        "class T { v: Result<int32, int32>; }",
+        "fn f() { let packed = [Result.Ok(0)]; }",
+        "fn f() { let erased: any = Result.Error(0); }",
+        "extern fn f(x: Result<int32, int32>);",
+        "async fn f() { let r = Result.Ok(0); }",
+        "fn f(v: Channel<Result<int32, int32>>) {}",
+    ] {
+        rejects_code(source, "E_RESULT_CONTEXT");
+    }
+}
+
+#[test]
+fn accepted_wrap_and_result_source_still_compiles_to_aot() {
+    let build = crate::tests::in_memory_build(
+        r#"
+fn inner(value: int32) -> Result<int32, int16> {
+    if (value < 0) { return Result.Error(-7); }
+    return Result.Ok(value * 2);
+}
+
+fn outer(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(input);
+    return Result.Ok(passed + 1);
+}
+
+fn read_int(result: Result<int32, int16>) -> int32 {
+    return match (result) {
+        Result.Ok(number) => number,
+        Result.Error(code) => code as int32,
+    };
+}
+
+fn main() {
+    let ok = outer(inner(5));
+    let err = outer(inner(-3));
+    AssertEq(read_int(ok), 11);
+    AssertEq(read_int(err), -7);
+}
+"#,
+    );
+    let compiler = crate::AotCompiler::new(
+        &build,
+        false,
+        None,
+        Vec::new(),
+        false,
+    )
+    .expect("accepted numbers/errors source must build");
+    compiler.compile().expect("accepted source must lower to native object");
+}

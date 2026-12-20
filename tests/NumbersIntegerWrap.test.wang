@@ -1,0 +1,228 @@
+// Numbers 整数契约金向量：补码回绕、最小负数、除法/余数边界、移位边界。
+// 可本地执行的用例在 VM 与 `--native` 双端对拍；除零/NaN 比较陷阱走受检任务。
+
+fn i32_max_plus_one(a: int32, b: int32) -> int32 {
+    return a + b;
+}
+
+fn i32_min_minus_one(a: int32, b: int32) -> int32 {
+    return a - b;
+}
+
+fn i32_negate_min(a: int32) -> int32 {
+    return -a;
+}
+
+fn i32_mul_overflow(a: int32, b: int32) -> int32 {
+    return a * b;
+}
+
+fn u8_wrap(a: uint8, b: uint8) -> uint8 {
+    return a + b;
+}
+
+fn u32_wrap(a: uint32, b: uint32) -> uint32 {
+    return a + b;
+}
+
+fn u64_wrap(a: uint64, b: uint64) -> uint64 {
+    return a + b;
+}
+
+fn div_trunc(a: int64, b: int64) -> int64 {
+    return a / b;
+}
+
+fn rem_sign(a: int64, b: int64) -> int64 {
+    return a % b;
+}
+
+fn udiv(a: uint64, b: uint64) -> uint64 {
+    return a / b;
+}
+
+fn urem(a: uint64, b: uint64) -> uint64 {
+    return a % b;
+}
+
+fn i32_min_div_minus_one(a: int32, b: int32) -> int32 {
+    return a / b;
+}
+
+fn i32_min_rem_minus_one(a: int32, b: int32) -> int32 {
+    return a % b;
+}
+
+fn shl_one_30() -> int32 {
+    let one: int32 = 1;
+    return Math.ShiftLeft(one, 30);
+}
+
+fn shl_one_31() -> int32 {
+    let one: int32 = 1;
+    return Math.ShiftLeft(one, 31);
+}
+
+fn shr_arithmetic_min() -> int32 {
+    let value: int32 = -2147483648;
+    return Math.ShiftRight(value, 31);
+}
+
+fn shr_arithmetic_neg3() -> int32 {
+    let value: int32 = -3;
+    return Math.ShiftRight(value, 1);
+}
+
+fn shr_logical_hi() -> uint32 {
+    let value: uint32 = 2147483648;
+    return Math.ShiftRight(value, 31);
+}
+
+fn shr_logical_half() -> uint32 {
+    let value: uint32 = 2147483648;
+    return Math.ShiftRight(value, 1);
+}
+
+fn shl_u64_63() -> uint64 {
+    let one: uint64 = 1;
+    return Math.ShiftLeft(one, 63);
+}
+
+fn shr_zero_count(value: int32) -> int32 {
+    return Math.ShiftRight(value, 0);
+}
+
+@Test
+fn signed_integer_arithmetic_wraps_two_s_complement() {
+    let i32_min: int32 = -2147483648;
+    AssertEq(i32_max_plus_one(2147483647, 1), i32_min);
+    AssertEq(i32_min_minus_one(i32_min, 1), 2147483647);
+    AssertEq(i32_negate_min(i32_min), i32_min);
+    // 30000 * 80000 = 2_400_000_000，溢出 int32 后回绕为 -1_894_967_296。
+    AssertEq(i32_mul_overflow(30000, 80000), -1894967296);
+    AssertEq(u8_wrap(255, 1), 0);
+    AssertEq(u32_wrap(4294967295, 1), 0);
+    AssertEq(u64_wrap(18446744073709551615, 1), 0);
+}
+
+@Test
+fn division_and_remainder_follow_truncation_toward_zero() {
+    AssertEq(div_trunc(-7, 3), -2);
+    AssertEq(div_trunc(7, -3), -2);
+    AssertEq(div_trunc(-7, -3), 2);
+    AssertEq(rem_sign(-7, 3), -1);
+    AssertEq(rem_sign(7, -3), 1);
+    AssertEq(rem_sign(-7, -3), -1);
+    AssertEq(udiv(255, 10), 25);
+    AssertEq(urem(255, 10), 5);
+    // 有符号最小值 / -1 修复为最小值，余数为 0（全宽度规则的 int32 落点）。
+    AssertEq(i32_min_div_minus_one(-2147483648, -1), -2147483648);
+    AssertEq(i32_min_rem_minus_one(-2147483648, -1), 0);
+}
+
+@Test
+fn shifts_preserve_input_width_and_sign_rule() {
+    AssertEq(shl_one_30(), 1073741824);
+    AssertEq(shl_one_31(), -2147483648);
+    // 负数算术右移做符号扩展；最小负数右移 31 位为全 -1。
+    AssertEq(shr_arithmetic_min(), -1);
+    AssertEq(shr_arithmetic_neg3(), -2);
+    // 无符号逻辑右移补 0。
+    AssertEq(shr_logical_hi(), 1);
+    AssertEq(shr_logical_half(), 1073741824);
+    AssertEq(shl_u64_63(), 9223372036854775808);
+    AssertEq(shr_zero_count(123), 123);
+}
+
+// --- 除零 / 有序比较遇 NaN：受检任务失败路径，双端一致 ---
+
+fn marker_int(out: Channel<int32>, tag: int32, value: int32) -> int32 {
+    out.Send(tag);
+    return value;
+}
+
+fn div_zero_worker(out: Channel<int32>, divisor: int32) {
+    let value = marker_int(out, 1, 36);
+    let result = value / marker_int(out, 2, divisor);
+    out.Send(result);
+}
+
+fn marker_uint32(out: Channel<int32>, tag: int32, value: uint32) -> uint32 {
+    out.Send(tag);
+    return value;
+}
+
+fn rem_zero_worker(out: Channel<int32>, divisor: uint32) {
+    var value: uint32 = marker_uint32(out, 1, 12);
+    value %= marker_uint32(out, 2, divisor);
+    out.Send(value as int32);
+}
+
+fn marker_float(out: Channel<int32>, tag: int32, value: float64) -> float64 {
+    out.Send(tag);
+    return value;
+}
+
+fn nan_compare_worker(out: Channel<int32>, zero: float64) {
+    let lhs = zero / zero;
+    if (lhs < marker_float(out, 2, 3.0)) {
+        out.Send(3);
+    }
+    out.Send(4);
+}
+
+fn assert_failed(task: Task) {
+    Assert(!task.Join());
+    Assert(task.IsDone());
+    Assert(task.IsFailed());
+    Assert(!task.IsCancelled());
+    Assert(!task.IsCompleted());
+}
+
+@Test
+fn division_by_zero_stops_the_fallible_worker() {
+    let out: Channel<int32> = Channel.Create(4);
+    let failed = Task.LaunchFallible(div_zero_worker, out, 0);
+    assert_failed(failed);
+    AssertEq(out.Len(), 2);
+    AssertEq(out.ReceiveOr(-1), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+
+    let normal = Task.LaunchFallible(div_zero_worker, out, 3);
+    Assert(normal.Join());
+    Assert(normal.IsCompleted());
+    Assert(!normal.IsFailed());
+    AssertEq(out.Len(), 3);
+    AssertEq(out.ReceiveOr(-1), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+    AssertEq(out.ReceiveOr(-1), 12);
+}
+
+@Test
+fn remainder_by_zero_is_the_same_failure_edge() {
+    let out: Channel<int32> = Channel.Create(4);
+    let failed = Task.LaunchFallible(rem_zero_worker, out, 0);
+    assert_failed(failed);
+    AssertEq(out.Len(), 2);
+    AssertEq(out.ReceiveOr(-1), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+}
+
+@Test
+fn ordered_comparison_against_nan_traps() {
+    let out: Channel<int32> = Channel.Create(4);
+    let failed = Task.LaunchFallible(nan_compare_worker, out, 0.0);
+    assert_failed(failed);
+    AssertEq(out.Len(), 1);
+    AssertEq(out.ReceiveOr(-1), 2);
+}
+
+fn main() {
+    signed_integer_arithmetic_wraps_two_s_complement();
+    division_and_remainder_follow_truncation_toward_zero();
+    shifts_preserve_input_width_and_sign_rule();
+    division_by_zero_stops_the_fallible_worker();
+    remainder_by_zero_is_the_same_failure_edge();
+    ordered_comparison_against_nan_traps();
+    Io.Println("integer wrap/edge/shift gold vectors passed");
+}

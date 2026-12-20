@@ -55,6 +55,8 @@ mod native_case_tests;
 mod integer_bool_tests;
 #[cfg(test)]
 mod float64_cast_tests;
+#[cfg(test)]
+mod contract_reject_tests;
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod fallible_inline_result_tests;
 mod logging;

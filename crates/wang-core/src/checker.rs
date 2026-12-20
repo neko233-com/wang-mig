@@ -6785,6 +6785,56 @@ fn atomic_bytes_requires_exact_arguments_without_io() {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn packed_views_and_containers_reject_alias_write_escape_and_async_crossing() {
+    let check = |source: &str| {
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+    };
+    let reject = |source: &str, code: &str| {
+        let errors = check(source).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some(code)),
+            "{source}: {errors:?}");
+    };
+    // Owner cannot be erased, generic-boxed, passed, returned, rebound or doubled.
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); let y: any = xs; }",
+        "E_PACKED_LIST_TYPE");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); let y: List<float32> = xs; }",
+        "E_PACKED_LIST_TYPE");
+    reject("fn consume(v: any) {} fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); consume(xs); }",
+        "E_PACKED_LIST_USE");
+    reject("fn f() -> any { let xs: PackedList<float32> = List.NewPackedFloat32(1); return xs; } fn main() {}",
+        "E_PACKED_LIST_USE");
+    reject("fn main() { let a: PackedList<float32> = List.NewPackedFloat32(1); let b: PackedList<float32> = List.NewPackedFloat32(1); let c: PackedList<float32> = List.NewPackedFloat32(1); }",
+        "E_PACKED_LIST_CONTEXT");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); var y = xs; }",
+        "E_PACKED_LIST_CONTEXT");
+    reject("async fn bad() { let xs: PackedList<float32> = List.NewPackedFloat32(1); } fn main() {}",
+        "E_PACKED_LIST_CONTEXT");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); let y: PackedList<int32> = xs; }",
+        "E_PACKED_LIST_TYPE");
+    // Read-only window rejects alias writes through itself or the owner alias.
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); { let r: PackedRead<float32> = xs.ReadSpan(0, 0); r.Set(0, 1.0); } }",
+        "E_PACKED_READ_USE");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); { let r: PackedRead<float32> = xs.ReadSpan(0, 0); let y: any = r; } }",
+        "E_PACKED_READ_USE");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); let a = xs; { let r: PackedRead<float32> = xs.ReadSpan(0, 0); a.Set(0, 1.0); } }",
+        "E_PACKED_READ_LOAN");
+    // Exclusive write window reserves the owner; the window itself stays a place.
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); { let w: PackedWrite<float32> = xs.WriteSpan(0, 0); let n = xs.Len(); } }",
+        "E_PACKED_WRITE_LOAN");
+    reject("fn main() { let xs: PackedList<float32> = List.NewPackedFloat32(1); { let w: PackedWrite<float32> = xs.WriteSpan(0, 0); let n = w.Capacity(); } }",
+        "E_PACKED_WRITE_USE");
+    // A lawful paired read/write check remains clean.
+    check("fn main() {
+        let left: PackedList<float32> = List.NewPackedFloat32(1);
+        let right: PackedList<float32> = List.NewPackedFloat32(1);
+        { let r: PackedRead<float32> = left.ReadSpan(0, 0);
+          let w: PackedWrite<float32> = right.WriteSpan(0, 0);
+          let both = r.Len() + w.Len(); }
+    }").unwrap();
+}
+
 fn type_has_erased_param(ty: &Type) -> bool {
     use Type::*;
     match ty {

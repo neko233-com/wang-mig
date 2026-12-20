@@ -1,0 +1,129 @@
+// Numbers 浮点与向量契约金向量：NaN / 符号零 / 次正规、位模式往返、
+// int32x4 宽归约、float32x4 通道往返与选择、FMA 单步融合。VM 与 native 双端对拍。
+
+fn fma_exact(a: uint32, b: uint32, c: uint32) -> uint32 {
+    let fa = Math.Float32FromBits(a);
+    let fb = Math.Float32FromBits(b);
+    let fc = Math.Float32FromBits(c);
+    return Math.Float32ToBits(Math.Fma32(fa, fb, fc));
+}
+
+fn separate(a: float32, b: float32, c: float32) -> float32 {
+    return a * b + c;
+}
+
+@Test
+fn fma_single_rounding_diverges_from_two_step_rounding() {
+    let one_up = Math.Float32FromBits(0x3f800001);
+    let one_down = Math.Float32FromBits(0x3f7fffff);
+    let minus_one = Math.Float32FromBits(0xbf800000);
+    let fused = Math.Float32ToBits(Math.Fma32(one_up, one_down, minus_one));
+    let split = Math.Float32ToBits(separate(one_up, one_down, minus_one));
+    AssertEq(fused, 864026622);
+    AssertEq(split, 0);
+}
+
+@Test
+fn scalar_float32_keeps_nan_signed_zero_and_subnormal_bits() {
+    let qnan = Math.Float32FromBits(0x7fc00000);
+    Assert(qnan != qnan);
+    Assert(!(qnan == qnan));
+
+    let plus_zero = Math.Float32FromBits(0x00000000);
+    let minus_zero = Math.Float32FromBits(0x80000000);
+    Assert(plus_zero == minus_zero);
+    AssertEq(Math.Float32ToBits(plus_zero), 0);
+    AssertEq(Math.Float32ToBits(minus_zero), 2147483648 as uint32);
+
+    let min_sub = Math.Float32FromBits(0x00000001);
+    AssertEq(Math.Float32ToBits(min_sub), 1);
+    let twice_sub = Math.Float32FromBits(0x00000002);
+    // 次正规数翻倍仍是次正规数，位型 2^-148。
+    AssertEq(Math.Float32ToBits(min_sub + min_sub), Math.Float32ToBits(twice_sub));
+
+    // 提升到 binary64 后仍是正数且远小于 1。
+    let wide: float64 = min_sub;
+    Assert(wide > 0.0);
+    Assert(wide < 1.0);
+}
+
+@Test
+fn fma32_is_single_rounding_on_exact_products() {
+    // 2*3+4 = 10.0（4.0 = 0x40800000）
+    AssertEq(fma_exact(0x40000000, 0x40400000, 0x40800000), 0x41200000);
+    // 1.5*2-1 = 2.0
+    AssertEq(fma_exact(0x3fc00000, 0x40000000, 0xbf800000), 0x40000000);
+    // 0.5*0.5+0.25 = 0.5
+    AssertEq(fma_exact(0x3f000000, 0x3f000000, 0x3e800000), 0x3f000000);
+    // 1*(-1)+1 = +0
+    AssertEq(fma_exact(0x3f800000, 0xbf800000, 0x3f800000), 0x00000000);
+}
+
+// --- float32x4 通道位型往返 ---
+
+fn write_word(data: bytes, start: int32, word: uint32) {
+    data[start] = (word % 256) as int32;
+    data[start + 1] = (word / 256 % 256) as int32;
+    data[start + 2] = (word / 65536 % 256) as int32;
+    data[start + 3] = (word / 16777216) as int32;
+}
+
+fn read_word(data: bytes, start: int32) -> uint32 {
+    let a = data[start] as uint32;
+    let b = data[start + 1] as uint32;
+    let c = data[start + 2] as uint32;
+    let d = data[start + 3] as uint32;
+    return a + b * 256 + c * 65536 + d * 16777216;
+}
+
+fn load_words(a: uint32, b: uint32, c: uint32, d: uint32) -> float32x4 {
+    let src = Bytes.New(17);
+    write_word(src, 1, a);
+    write_word(src, 5, b);
+    write_word(src, 9, c);
+    write_word(src, 13, d);
+    return Simd.LoadFloat32(src, 1);
+}
+
+@Test
+fn float32x4_roundtrips_raw_bits_through_store_and_load() {
+    let vector = load_words(0x00000001, 0x80000000, 0x7fc00000, 0x3f800000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(vector, 0)), 1);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(vector, 1)), 2147483648 as uint32);
+    // 提取出的 NaN 规范为安静 NaN 载荷。
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(vector, 2)), 2143289344 as uint32);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(vector, 3)), 1065353216);
+
+    let dest = Bytes.New(17);
+    Simd.StoreFloat32(dest, 1, vector);
+    AssertEq(read_word(dest, 1), 0x00000001);
+    AssertEq(read_word(dest, 5), 0x80000000);
+    AssertEq(read_word(dest, 9), 0x7fc00000);
+    AssertEq(read_word(dest, 13), 0x3f800000);
+
+    let reload = Simd.LoadFloat32(dest, 1);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(reload, 1)), 2147483648 as uint32);
+}
+
+@Test
+fn select_float32_keeps_the_selected_signed_zero() {
+    let minus_zero = Math.Float32FromBits(0x80000000);
+    let one = Math.Float32FromBits(0x3f800000);
+    let yes = Simd.Float32x4(one, minus_zero, one, minus_zero);
+    let no = Simd.Float32x4(minus_zero, one, minus_zero, one);
+    // 掩码 [-1, 0, 0, 1]：lane2/lane3 选中带符号零的候选。
+    let selected = Simd.SelectFloat32(Simd.Int32x4(-1, 0, 0, 1), yes, no);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 0)), 0x3f800000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 1)), 0x3f800000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 2)), 0x80000000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 3)), 0x80000000);
+}
+
+fn main() {
+    fma_single_rounding_diverges_from_two_step_rounding();
+    scalar_float32_keeps_nan_signed_zero_and_subnormal_bits();
+    fma32_is_single_rounding_on_exact_products();
+    float32x4_roundtrips_raw_bits_through_store_and_load();
+    select_float32_keeps_the_selected_signed_zero();
+    Io.Println("float/scalar/vector gold vectors passed");
+}

@@ -1,0 +1,40 @@
+fn exercise_windows() {
+    let src: PackedList<float32> = List.NewPackedFloat32(4);
+    let dst: PackedList<float32> = List.NewPackedFloat32(4);
+    Assert(src.TryPush(1.0));
+    Assert(src.TryPush(2.0));
+    Assert(src.TryPush(3.0));
+    Assert(src.TryPush(4.0));
+    Assert(dst.TryPush(9.0));
+    Assert(dst.TryPush(9.0));
+    Assert(dst.TryPush(9.0));
+    Assert(dst.TryPush(9.0));
+
+    {
+        let reader: PackedRead<float32> = src.ReadSpan(1, 2);
+        let writer: PackedWrite<float32> = dst.WriteSpan(1, 2);
+        Assert(writer.CopyFrom(reader, 0, 0, 2));
+        {
+            let child: PackedWrite<float32> = writer.WriteSpan(0, 1);
+            child.Set(0, 7.5);
+        }
+        Assert(writer.CopyWithin(1, 0, 1));
+    }
+
+    AssertEq(dst.Get(0), 9.0);
+    AssertEq(dst.Get(1), 7.5);
+    AssertEq(dst.Get(2), 7.5);
+    AssertEq(dst.Get(3), 9.0);
+    AssertEq(src.Get(1), 2.0);
+    AssertEq(src.Get(2), 3.0);
+}
+
+@Test
+fn read_write_windows_copy_and_reborrow_without_escaping() {
+    exercise_windows();
+}
+
+fn main() {
+    exercise_windows();
+    Io.Println("views packed windows passed");
+}

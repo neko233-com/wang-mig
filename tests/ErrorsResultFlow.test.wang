@@ -1,0 +1,111 @@
+// Errors Result 流程金向量：Ok/Err 匹配、Result.Try 跨调用传播、早返回清理、
+// float32 结果相等规则。VM 与 native 双端对拍。
+
+fn inner(value: int32) -> Result<int32, int16> {
+    if (value < 0) {
+        return Result.Error(-7);
+    }
+    return Result.Ok(value * 2);
+}
+
+fn middle(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(input);
+    return Result.Ok(passed + 1);
+}
+
+fn outer(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(middle(input));
+    return Result.Ok(passed);
+}
+
+fn read_int(result: Result<int32, int16>) -> int32 {
+    return match (result) {
+        Result.Ok(number) => number,
+        Result.Error(code) => code as int32,
+    };
+}
+
+var trace: int32 = 0;
+
+fn mark(value: int32, digit: int32) -> int32 {
+    trace = trace * 10 + digit;
+    return value;
+}
+
+fn chained(ok: bool, value: int32, code: int16) -> Result<int32, int16> {
+    if (ok) {
+        return outer(inner(mark(value, 1)));
+    }
+    return outer(Result.Error(mark(code, 2) as int16));
+}
+
+fn cleanup_balance(shared: Arc<int32>, value: int32) -> Result<int32, int16> {
+    let outer_clone = shared.Clone();
+    {
+        let inner_clone = shared.Clone();
+        let passed = Result.Try(inner(value));
+        return Result.Ok(passed + inner_clone.Get() + outer_clone.Get());
+    }
+    return Result.Error(-7);
+}
+
+fn ok_zero() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x00000000));
+}
+
+fn ok_neg_zero() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x80000000));
+}
+
+fn ok_nan() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x7fc00000));
+}
+
+fn ok_zero_int() -> Result<int32, int32> {
+    return Result.Ok(0);
+}
+
+fn err_zero_int() -> Result<int32, int32> {
+    return Result.Error(0);
+}
+
+@Test
+fn try_propagates_error_across_nested_calls_and_repays_payload() {
+    AssertEq(read_int(outer(inner(5))), 11);
+    AssertEq(read_int(outer(inner(-3))), -7);
+
+    trace = 0;
+    AssertEq(read_int(chained(true, 5, 0)), 11);
+    AssertEq(trace, 1);
+    trace = 0;
+    AssertEq(read_int(chained(false, 0, -7)), -7);
+    AssertEq(trace, 2);
+}
+
+@Test
+fn early_return_releases_local_clones_on_both_arms() {
+    let shared: Arc<int32> = Arc.New(40);
+    let before = shared.StrongCount();
+    let good = cleanup_balance(shared, 2);
+    AssertEq(read_int(good), 84);
+    AssertEq(shared.StrongCount(), before);
+    let bad = cleanup_balance(shared, -3);
+    AssertEq(read_int(bad), -7);
+    AssertEq(shared.StrongCount(), before);
+    AssertEq(shared.Get(), 40);
+}
+
+@Test
+fn result_equality_follows_variant_then_ieee_payload() {
+    Assert(ok_zero() == ok_neg_zero());
+    Assert(ok_nan() != ok_nan());
+    Assert(ok_zero_int() != err_zero_int());
+    Assert(ok_zero_int() == ok_zero_int());
+}
+
+fn main() {
+    try_propagates_error_across_nested_calls_and_repays_payload();
+    early_return_releases_local_clones_on_both_arms();
+    result_equality_follows_variant_then_ieee_payload();
+    Io.Println("Result flow gold vectors passed");
+}

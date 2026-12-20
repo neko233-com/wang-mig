@@ -22,6 +22,7 @@ use wang_core::Vm;
 #[cfg(test)]
 mod library_profile_tests;
 mod analysis_transport;
+mod ast_query;
 mod refactor;
 mod bundle;
 mod build_plan;
@@ -159,6 +160,15 @@ enum Command {
     },
     /// List checked declarations and their project-local identities.
     Symbols(inspect::Input),
+    /// Parse one source file into a machine-readable AST; no check, no execution.
+    Ast {
+        /// Single .wang source file to parse.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Compact machine-readable output. The default is pretty JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect the checked local dependency graph and consumed lock hashes.
     PackageGraph(package_graph::Options),
     /// Manage explicitly approved exact offline releases for this Windows account.
@@ -622,6 +632,9 @@ fn main() {
         }
         Command::Layout { input, ty } => return inspect::query(input, inspect::View::Layout(ty)),
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
+        Command::Ast { path, json } => {
+            return ast_query::run(ast_query::Options { path, json })
+        }
         Command::PackageGraph(input) => return package_graph::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::Module { command } => exit(module_trust::run(command)),
