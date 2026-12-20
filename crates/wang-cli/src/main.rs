@@ -136,9 +136,12 @@ enum Command {
         /// Diagnostic output format: `text` (default) or `json`.
         #[arg(long, default_value = "text")]
         error_format: String,
-        /// Analyze the program under the single-owner (no-GC) model.
-        #[arg(long)]
+        /// Conservative single-owner ownership/borrow analysis (strict mode).
+        #[arg(long, conflicts_with = "no_ownership")]
         ownership: bool,
+        /// Disable the ownership/borrow analysis entirely.
+        #[arg(long, conflicts_with = "ownership")]
+        no_ownership: bool,
         /// Produce a single versioned document per check, including diagnostics.
         #[arg(long, conflicts_with = "error_format")]
         json: bool,
@@ -674,12 +677,13 @@ fn main() {
             }
         }
         Command::Check {
-            path, all, workspace_member, profile, error_format, ownership, json, session,
+            path, all, workspace_member, profile, error_format, ownership, no_ownership, json, session,
             #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
             affected,
             #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
             changed,
         } => {
+            let ownership = ownership_mode(ownership, no_ownership);
             #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
             if affected {
                 exit(workspace_affected::run(&path, &changed));
@@ -1082,7 +1086,11 @@ fn cmd_run(
     }
     if workspace_member.is_none() && path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         if !watch && error_format == "json" {
-            run_diagnostics::run_archive(path, args, module_profile);
+            let host_policy = Project::discover(path)
+                .ok()
+                .filter(|project| !project.manifest.modules.is_default())
+                .map(|project| project.manifest.modules);
+            run_diagnostics::run_archive(path, args, module_profile, host_policy.as_ref());
             return Ok(());
         }
         return cmd_run_lib(path, watch, args, module_profile);
@@ -1258,8 +1266,15 @@ fn cmd_run_lib(
     path: &Path, watch: bool, args: Vec<String>, module_profile: Option<&str>,
 ) -> Result<(), String> {
     use wang_core::wanglib::{ArchiveWatch, open_fresh_cli_run_archive};
+    // When a host project manifest is discoverable from the archive path, its
+    // `[modules]` policy narrows archive admission as the host policy; a
+    // standalone archive with no manifest stays under its own baked ceiling.
+    let host_policy = Project::discover(path)
+        .ok()
+        .filter(|project| !project.manifest.modules.is_default())
+        .map(|project| project.manifest.modules);
     if !watch {
-        let packet = open_fresh_cli_run_archive(path, module_profile)?;
+        let packet = open_fresh_cli_run_archive(path, module_profile, host_policy.as_ref())?;
         eprintln!("{}", packet.banner());
         return finish_fresh_vm_once(
             Vm::<StdHost>::run_opened_cli_run_archive(packet, args, |diagnostics| {
@@ -1288,7 +1303,7 @@ fn cmd_run_lib(
         first.entry
     );
     let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load_cli_observed_archive(archive)
+    vm.load_cli_observed_archive_with_host(archive, host_policy.as_ref(), module_profile)
         .map_err(|diags| render_diagnostics(&diags))?;
     {
         let mut observer = observer;
@@ -2082,7 +2097,7 @@ fn cmd_check(
     all: bool,
     module_profile: Option<&str>,
     error_format: &str,
-    ownership: bool,
+    ownership: inspect::OwnershipMode,
 ) -> Result<(), String> {
     let workspace = match requested_workspace(path, all) {
         Ok(workspace) => workspace,
@@ -2133,7 +2148,7 @@ fn cmd_check(
 }
 
 fn cmd_check_member(
-    root: &Path, member: &str, profile: Option<&str>, error_format: &str, ownership: bool, json: bool,
+    root: &Path, member: &str, profile: Option<&str>, error_format: &str, ownership: inspect::OwnershipMode, json: bool,
 ) -> Result<(), String> {
     let build = wang_core::driver::check_workspace_member(root, member, profile);
     if json {
@@ -2156,7 +2171,7 @@ fn cmd_check_member(
 fn check_one(
     path: &Path,
     module_profile: Option<&str>,
-    ownership: bool,
+    ownership: inspect::OwnershipMode,
 ) -> Result<(), CheckFailure> {
     let project = Project::discover(path).map_err(CheckFailure::Setup)?;
     validate_profile(&project, module_profile).map_err(CheckFailure::Setup)?;
@@ -2168,24 +2183,38 @@ fn check_one(
     report_check(&build, ownership)
 }
 
-fn report_check(build: &Build, ownership: bool) -> Result<(), CheckFailure> {
+fn report_check(build: &Build, ownership: inspect::OwnershipMode) -> Result<(), CheckFailure> {
     println!(
         "ok: {} module(s), {} function(s), {} struct(s)",
         build.program.modules.len(),
         build.program.functions.len(),
         build.program.structs.len()
     );
-    if ownership {
-        let diagnostics = wang_core::ownership::check(&build.program);
-        if !diagnostics.is_empty() {
-            return Err(CheckFailure::Checked {
-                summary: format!("ownership check failed: {} violation(s)", diagnostics.len()),
-                diagnostics,
-            });
-        }
+    let diagnostics = match ownership {
+        inspect::OwnershipMode::Off => Vec::new(),
+        inspect::OwnershipMode::Relaxed => wang_core::ownership::check_relaxed(&build.program),
+        inspect::OwnershipMode::Strict => wang_core::ownership::check(&build.program),
+    };
+    if !diagnostics.is_empty() {
+        return Err(CheckFailure::Checked {
+            summary: format!("ownership check failed: {} violation(s)", diagnostics.len()),
+            diagnostics,
+        });
+    }
+    if ownership == inspect::OwnershipMode::Strict {
         println!("ownership: ok (single-owner model)");
     }
     Ok(())
+}
+
+fn ownership_mode(strict: bool, off: bool) -> inspect::OwnershipMode {
+    if off {
+        inspect::OwnershipMode::Off
+    } else if strict {
+        inspect::OwnershipMode::Strict
+    } else {
+        inspect::OwnershipMode::Relaxed
+    }
 }
 
 fn cmd_format(path: &Path, check: bool) -> Result<(), String> {

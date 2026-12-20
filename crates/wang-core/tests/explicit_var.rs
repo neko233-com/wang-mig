@@ -62,11 +62,12 @@ fn the_borrowed_handle_cannot_be_materialized_or_forwarded() {
         "fn helper(x:C) {} fn f(var x:C) { helper(x); }",
         "fn f(var x:C) { bump(x); }",
         "fn helper(take x:C) {} fn f(var x:C) { helper(x); }",
-        "fn background(x:C) {} fn f(var x:C) { Task.Launch(background, x); }",
         "extern fn publish(x:any); fn f(var x:C) { publish(x); }",
     ] {
         rejects("E_BORROW_ESCAPE", input);
     }
+    rejects("E_TASK_CAPTURE_UNSAFE",
+        "fn background(x:C) {} fn f(var x:C) { Task.Launch(background, x); }");
     check(&format!("{DECL} fn copy(var x:C) -> int32 {{ return x.v; }}")).unwrap();
 }
 

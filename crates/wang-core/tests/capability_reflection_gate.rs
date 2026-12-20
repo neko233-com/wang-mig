@@ -72,18 +72,27 @@ fn reflect_cannot_resolve_disabled_or_unknown_names_at_runtime() {
     };
     assert!(!kind.is_empty(), "resolved kind must not be empty");
 
-    // An unknown name and a disabled builtin module name both fail resolution:
-    // there is no string -> function/builtin lookup that reaches a denied host.
-    for name in ["NoSuchType", "Sys", "Io"] {
+    // Builtin namespace names reach the policy boundary: denied with the
+    // module-policy code, not a type-resolution error.
+    for name in ["Sys", "Io", "Reflect", "Ptr"] {
         let errors = vm
             .run_function(0, "new_named", vec![Value::str(name)])
             .expect_err("reflection must not construct or resolve `{name}`");
         assert!(
-            errors.iter().all(|d| d.code.as_deref() != Some("E_MODULE_DENIED")
-                || !d.message.contains("Reflect")),
-            "{name} must not be admitted through the reflection namespace"
+            errors.iter().any(|d| d.code.as_deref() == Some("E_MODULE_DENIED")),
+            "{name} must be denied as a module policy boundary: {errors:?}"
         );
     }
+
+    // A name that is neither a checked declaration nor a builtin namespace
+    // stays an ordinary unknown-declaration resolution error.
+    let errors = vm
+        .run_function(0, "new_named", vec![Value::str("NoSuchType")])
+        .expect_err("unknown declaration must fail resolution");
+    assert!(
+        errors.iter().all(|d| d.code.as_deref() != Some("E_MODULE_DENIED")),
+        "unknown struct must not be reported as a policy denial: {errors:?}"
+    );
 }
 
 #[test]

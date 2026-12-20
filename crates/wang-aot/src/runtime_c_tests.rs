@@ -223,10 +223,61 @@ static void rc_atomic_contracts(void) {
     rc_expect_error(unknown, "invalid memory order for atomic load");
 }
 
+extern int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d);
+extern void wang_test_begin(void);
+extern int wang_test_failure_pending(void);
+
+/* AOT/native view freshness: after the backing owner is Clear-truncated, every
+ * access path on the still-held window (Get / Set / Sub / AsString) must be
+ * rejected by the runtime guard, while a freshly derived empty window stays
+ * clean. Mirrors the VM-side builtins stale contracts. */
+static void rc_view_stale_contracts(void) {
+    wang_test_begin();
+    int64_t owner = wang_bytes_op(0, 6, 0, 0, 0);
+    rc_check(owner != 0, "stale: owner allocated");
+    char payload[] = "abcdef";
+    for (int i = 0; i < 6; ++i)
+        wang_bytes_op(3, owner, i, (int64_t)payload[i], 0);
+    rc_check(!wang_test_failure_pending(), "stale: owner writes clean");
+
+    int64_t view = wang_bytes_op(5, owner, 1, 4, 0);
+    rc_check(view != 0, "stale: sub view allocated");
+    int64_t ch = wang_bytes_op(2, view, 0, 0, 0);
+    rc_check(!wang_test_failure_pending(), "stale: fresh read clean");
+    rc_check(ch == 98, "stale: fresh read value");
+
+    /* Truncate the backing; the held view becomes stale. */
+    wang_bytes_op(16, owner, 0, 0, 0);
+
+    wang_test_begin();
+    wang_bytes_op(2, view, 0, 0, 0);
+    rc_check(wang_test_failure_pending(), "stale: Get rejected after Clear");
+
+    wang_test_begin();
+    wang_bytes_op(3, view, 0, 120, 0);
+    rc_check(wang_test_failure_pending(), "stale: Set rejected after Clear");
+
+    wang_test_begin();
+    wang_bytes_op(5, view, 0, 1, 0);
+    rc_check(wang_test_failure_pending(), "stale: Sub rejected after Clear");
+
+    wang_test_begin();
+    wang_bytes_op(6, view, 0, 0, 0);
+    rc_check(wang_test_failure_pending(), "stale: AsString rejected after Clear");
+
+    /* A fresh view over the truncated backing is an empty clean window. */
+    wang_test_begin();
+    int64_t fresh = wang_bytes_op(9, owner, 0, 0, 0);
+    int64_t fresh_len = wang_bytes_op(1, fresh, 0, 0, 0);
+    rc_check(!wang_test_failure_pending(), "stale: fresh view clean after Clear");
+    rc_check(fresh_len == 0, "stale: fresh view empty");
+}
+
 int main(void) {
     rc_utf8_contracts();
     rc_json_contracts();
     rc_atomic_contracts();
+    rc_view_stale_contracts();
     puts("runtime c contracts ok");
     return 0;
 }

@@ -13,7 +13,8 @@ fn invoke(reader: Reader) -> int32 { return reader.sample(); }
 let nonproof: string = "outside the constructive nominal prefix";
 var numeric_default: int32;
 let default_seen = numeric_default + 0;
-let later: memview = b"four".View();
+let later_source = b"four";
+let later: memview = later_source.View();
 let observed = invoke(make_reader());
 
 fn main() {

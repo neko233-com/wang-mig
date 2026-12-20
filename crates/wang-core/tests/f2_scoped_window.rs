@@ -47,7 +47,7 @@ fn reader_must_not_store_return_write_spawn_or_delegate_the_window() {
         "fn scan(w: memview) -> int32 { w.Set(0,9); return 0; }",
         "fn scan(w: memview) -> int32 { w[0] = 9; return 0; }",
         "fn scan(w: memview) -> int32 { let alias = w; return alias.Get(0); }",
-        "var stored:memview = b\"a\".View(); fn scan(w: memview) -> int32 { stored = w; return 0; }",
+        "let stored_backing = b\"a\"; var stored:memview = stored_backing.View(); fn scan(w: memview) -> int32 { stored = w; return 0; }",
         "fn delegate(w:memview) -> int32 { return w.Get(0); } fn scan(w:memview) -> int32 { return delegate(w); }",
         "fn worker(w:memview) {} fn scan(w:memview) -> int32 { wang func worker(w); return 0; }",
         "var x:int32=0; fn scan(w:memview) -> int32 { return x; }",

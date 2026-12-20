@@ -152,7 +152,7 @@ fn import_does_not_bypass_reader_effects_or_owner_provenance() {
         ("pub fn scan(w:memview)->int32 { w[0] = 9; return 0; }", "w[0]"),
         ("pub fn scan(w:memview)->int32 { let alias = w; return 0; }", "w"),
         ("pub fn scan(w:memview)->int32 { let erased:any = w; return 0; }", "w"),
-        ("var stored:memview = b\"a\".View(); pub fn scan(w:memview)->int32 { stored = w; return 0; }", "stored"),
+        ("let stored_backing = b\"a\"; var stored:memview = stored_backing.View(); pub fn scan(w:memview)->int32 { stored = w; return 0; }", "stored"),
         ("extern fn inspect(w:ptr); pub fn scan(w:memview)->int32 { inspect(w); return 0; }", "inspect"),
         ("fn delayed(w:memview) {} pub fn scan(w:memview)->int32 { wang func delayed(w); return 0; }", "delayed"),
     ] {

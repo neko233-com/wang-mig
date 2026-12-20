@@ -1,0 +1,34 @@
+// File 可恢复 Result 入口：try_exists / try_write_text 返回标量 inline Result，
+// 失败走 Err 载荷而不是 Panic 边界 trap。VM 与 native(AOT) 双端对拍。
+// 字符串/字节载荷的文件读取仍走 JSON 信封（见 Fs.wang 注释），不在本文件范围。
+
+import fs;
+
+@Test
+fn try_exists_tracks_present_and_absent_paths_without_trap() {
+    let root = fs.temp_dir("errors-fs-result");
+    let file = root + "/probe.txt";
+
+    // 路径不存在是正常的 Ok(false)，不是 Err；Err 只表示探测本身失败。
+    let absent = fs.try_exists(file);
+    Assert(Result.IsOk(absent));
+    AssertEq(Result.UnwrapOr(absent, true), false);
+
+    let written = fs.try_write_text(file, "ok");
+    Assert(Result.IsOk(written));
+    AssertEq(Result.UnwrapOr(written, false), true);
+
+    let present = fs.try_exists(file);
+    Assert(Result.IsOk(present));
+    AssertEq(Result.UnwrapOr(present, false), true);
+
+    fs.grant("delete");
+    fs.remove(file);
+    fs.remove(root);
+    fs.revoke("delete");
+}
+
+fn main() {
+    try_exists_tracks_present_and_absent_paths_without_trap();
+    Io.Println("Fs recoverable Result passed");
+}

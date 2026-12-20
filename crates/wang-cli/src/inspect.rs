@@ -22,8 +22,30 @@ pub struct Input {
     pub json: bool,
 }
 
+/// Ownership/borrow analysis mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OwnershipMode {
+    /// Skip the ownership pass entirely.
+    Off,
+    /// Default safety net: run the pass but treat reference-counted handles as
+    /// aliasable shared references; the direct read-only write gate is off.
+    Relaxed,
+    /// Conservative single-owner model: move/escape/write/arena rules all fire.
+    Strict,
+}
+
+impl OwnershipMode {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Relaxed => "relaxed",
+            Self::Strict => "strict",
+        }
+    }
+}
+
 pub enum View {
-    Check(bool),
+    Check(OwnershipMode),
     Layout(Option<String>),
     Symbols,
     StableSymbols(Option<PathBuf>),
@@ -167,14 +189,16 @@ fn symbols(p: &CheckedProject) -> Value {
     json!({"scope":"checked-project","modules":modules,"symbols":rows})
 }
 
-fn check_result(p: &CheckedProject, ownership: bool) -> Result<Value, Vec<Diagnostic>> {
-    if ownership {
-        let diags = wang_core::ownership::check(p);
-        if !diags.is_empty() {
-            return Err(diags);
-        }
+fn check_result(p: &CheckedProject, ownership: OwnershipMode) -> Result<Value, Vec<Diagnostic>> {
+    let diags = match ownership {
+        OwnershipMode::Off => Vec::new(),
+        OwnershipMode::Relaxed => wang_core::ownership::check_relaxed(p),
+        OwnershipMode::Strict => wang_core::ownership::check(p),
+    };
+    if !diags.is_empty() {
+        return Err(diags);
     }
-    Ok(json!({"modules":p.modules.len(),"functions":p.functions.len(),"ownership":ownership}))
+    Ok(json!({"modules":p.modules.len(),"functions":p.functions.len(),"ownership":ownership.label()}))
 }
 
 fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
@@ -258,7 +282,7 @@ pub fn query(input: Input, view: View) {
     }
 }
 
-pub(super) fn query_member_check(result: Result<wang_core::driver::Build, Vec<Diagnostic>>, ownership: bool) {
+pub(super) fn query_member_check(result: Result<wang_core::driver::Build, Vec<Diagnostic>>, ownership: OwnershipMode) {
     let result = result.and_then(|build| check_result(&build.program, ownership));
     let failed = result.is_err();
     output(document(CHECK_FORMAT, result), true);

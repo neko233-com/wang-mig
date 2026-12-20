@@ -137,14 +137,14 @@ fn scalar_filter(input: [int32]) -> [int32] {
     items.Set(0, 9);
     return items;
 }
+let owned_first = b"a";
+let owned_where = b"b";
 class Owner {
     fn First() -> memview {
-        let owned = b"a";
-        return owned.View();
+        return owned_first.View();
     }
     fn Where() -> [memview] {
-        let owned = b"b";
-        return [owned.View()];
+        return [owned_where.View()];
     }
 }
 fn owned(input: Owner) -> [memview] {

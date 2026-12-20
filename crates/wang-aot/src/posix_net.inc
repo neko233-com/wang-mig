@@ -27,7 +27,11 @@ static int64_t pn_fail(const char *format, ...) {
     va_start(args, format);
     vsnprintf(msg, sizeof(msg), format, args);
     va_end(args);
-    wang_fail(msg, (int64_t)strlen(msg));
+    /* Native net transport failures (connect/accept/recv/send) cross the
+     * trap boundary with the same stable IO-unavailable label as the VM. */
+    char labelled[512];
+    snprintf(labelled, sizeof(labelled), "[E_TRAP_IO_UNAVAILABLE] %s", msg);
+    wang_fail(labelled, (int64_t)strlen(labelled));
     return 0;
 }
 
@@ -121,12 +125,13 @@ fail: {
 #endif
 }
 
-static int pn_open(slot_t address, enum PxSocketKind kind) {
+static int pn_open_recoverable(slot_t address, enum PxSocketKind kind) {
     const char *addr = px_text(address);
-    const char *action = kind == PX_STREAM ? "connect" : kind == PX_UDP ? "bind udp" : "bind";
     struct addrinfo *all = NULL;
-    const char *reason = pn_resolve(addr, kind == PX_UDP ? SOCK_DGRAM : SOCK_STREAM, &all);
-    if (reason) { pn_fail("%s %s: %s", action, addr ? addr : "", reason); return -1; }
+    if (pn_resolve(addr, kind == PX_UDP ? SOCK_DGRAM : SOCK_STREAM, &all)) {
+        freeaddrinfo(all);
+        return -1;
+    }
     int fd = -1, error = EADDRNOTAVAIL;
     for (struct addrinfo *it = all; it; it = it->ai_next) {
         int type = it->ai_socktype;
@@ -151,7 +156,14 @@ static int pn_open(slot_t address, enum PxSocketKind kind) {
         fd = -1;
     }
     freeaddrinfo(all);
-    if (fd < 0) pn_fail("%s %s: %s", action, addr, strerror(error));
+    return fd;
+}
+
+static int pn_open(slot_t address, enum PxSocketKind kind) {
+    const char *addr = px_text(address);
+    const char *action = kind == PX_STREAM ? "connect" : kind == PX_UDP ? "bind udp" : "bind";
+    int fd = pn_open_recoverable(address, kind);
+    if (fd < 0) pn_fail("%s %s: %s", action, addr, strerror(errno));
     return fd;
 }
 
@@ -282,6 +294,18 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
                 op == T_SYS_NET_LISTEN ? PX_LISTENER : PX_UDP;
             int fd = pn_open(a, kind);
             return fd < 0 ? 0 : pn_register(fd, kind);
+        }
+        case T_SYS_NET_TRY_CONNECT: {
+            int fd = pn_open_recoverable(a, PX_STREAM);
+            if (fd < 0) {
+                /* Err(1): packed Result<bool,int32> — tag bit 1<<32, err payload 1. */
+                return (slot_t)((1LL << 32) | 1);
+            }
+            int h = pn_register(fd, PX_STREAM);
+            /* Probe reports reachability only; drop the connected handle. */
+            pn_close(h);
+            /* Ok(true): tag 0, bool payload 1. */
+            return 1;
         }
         case T_SYS_NET_ACCEPT: {
             int fd = pn_borrow(a, PX_LISTENER, NULL);

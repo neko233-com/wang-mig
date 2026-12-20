@@ -8,7 +8,7 @@ use wang_core::{
 };
 
 const READY: &str = include_str!("../../../tests/fixtures/ColdInitializationOpaqueReady.wang");
-const SLOT: &str = "let later: memview = b\"four\".View();\n";
+const SLOT: &str = "let later_source = b\"four\";\nlet later: memview = later_source.View();\n";
 const ROOT: &str = "let observed = invoke(make_reader());\n";
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
@@ -131,7 +131,8 @@ fn no_wang_invocation_and_finite_scoped_windows_do_not_fabricate_unknown_effects
     let admitted = r#"
 var default_number: int32;
 let computed = inspect();
-let later: memview = b"ready".View();
+let later_source = b"ready";
+let later: memview = later_source.View();
 fn later_reader(item: any) -> bool { return later.Len() > 0; }
 fn reader(view: memview) -> int32 { return view.Get(0); }
 fn writer(var view: memview) -> int32 { view.Set(0, 41); return view.Get(0); }
@@ -160,7 +161,8 @@ fn main() { Io.Println(computed); }
     let host = r#"
 extern fn host_value(value: int32) -> int32;
 let observed = host_value(1);
-let later: memview = b"x".View();
+let later_source = b"x";
+let later: memview = later_source.View();
 fn main() {}
 "#;
     check(host).unwrap();

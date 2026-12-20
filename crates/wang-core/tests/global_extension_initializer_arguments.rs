@@ -5,7 +5,7 @@ use wang_core::{checker::Res, driver::build_sources, CheckedProject, Diagnostic}
 const BASE: &str = include_str!("../../../tests/F2GlobalInterfaceRead.test.wang");
 const ANCHOR: &str = "let early = ready.sample(2);";
 const MARKER: &str = "let audit_label = \"ready\";";
-const VIEW: &str = "let later: memview = b\"ab\".View();";
+const VIEW: &str = "let later_src = b\"ab\";\nlet later: memview = later_src.View();";
 
 fn project(new_initializers: &str) -> String {
     assert_eq!(BASE.matches(ANCHOR).count(), 1);
@@ -95,7 +95,7 @@ fn extension_receiver_and_argument_reads_precede_the_selected_body() {
             "{helper}
              let result = {receiver}.with_offset(input.Len());
              let unready: Reader = ready;
-             let input: memview = b\"x\".View();"
+             let input_backing = b\"x\"; let input: memview = input_backing.View();"
         ));
         let issue = refuses(&source, first_read, first_read);
         assert_eq!(issue.notes.len(), 1, "a selected method must not mask the operand: {issue:?}");

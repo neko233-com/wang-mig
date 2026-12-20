@@ -295,8 +295,50 @@ pub fn read_bytes(path: string) -> string {
     return Json.AsString(expect_ok(Sys.FsReadBytes(path)));
 }
 
+// Recoverable text read record. The checked inline Result carrier admits
+// scalar payloads only, so a string payload cannot be carried as
+// `Result<string, int32>` yet; this class is the VM + native recoverable form
+// that never crosses the panic/trap boundary on a missing or inaccessible path.
+pub class TextReadResult {
+    ok: bool;
+    kind: string;
+    path: string;
+    data: string;
+}
+
+// Recoverable read: a missing/inaccessible path returns a failed record
+// instead of a trap. `kind`/`path` carry the failure envelope; `data` is ""
+// when `ok` is false.
+pub fn read_text_record(path: string) -> TextReadResult {
+    let result = Sys.FsReadText(path);
+    if (!envelope_ok(result)) {
+        return new TextReadResult {
+            ok: false, kind: envelope_kind(result), path: envelope_path(result), data: ""
+        };
+    }
+    return new TextReadResult {
+        ok: true, kind: "", path: "", data: Json.AsString(envelope_value(result))
+    };
+}
+
+// Recoverable text-read entry (VM + native). The typed `Result<string, int32>`
+// carrier is still scalar-only; this record is the dual-backend non-trap form.
+pub fn try_read_text(path: string) -> TextReadResult {
+    return read_text_record(path);
+}
+
 pub fn write_text(path: string, text: string) -> void {
     expect_ok(Sys.FsWriteText(path, text));
+}
+
+// Recoverable scalar-Result entry: write failure returns Err instead of a
+// panic boundary trap.
+pub fn try_write_text(path: string, text: string) -> Result<bool, int32> {
+    let envelope = Sys.FsWriteText(path, text);
+    if (Json.AsBool(Json.Get(envelope, "ok"))) {
+        return Result.Ok(true);
+    }
+    return Result.Error(1);
 }
 
 pub fn write_bytes(path: string, hex: string) -> void {
@@ -411,6 +453,19 @@ pub fn lstat(path: string) -> json {
 
 pub fn exists(path: string) -> bool {
     return Json.AsBool(expect_ok(Sys.FsExists(path)));
+}
+
+// Recoverable scalar-Result entry: existence probe never traps on a missing or
+// inaccessible path; the Err payload is a stable non-zero status code. String
+// and byte[] payloads (read_text/read_byte_buf) stay on the JSON envelope
+// channel because the checked inline Result carrier currently admits scalar
+// payloads only.
+pub fn try_exists(path: string) -> Result<bool, int32> {
+    let envelope = Sys.FsExists(path);
+    if (Json.AsBool(Json.Get(envelope, "ok"))) {
+        return Result.Ok(Json.AsBool(Json.Get(envelope, "value")));
+    }
+    return Result.Error(1);
 }
 
 // ---- directories ------------------------------------------------------------

@@ -14,7 +14,8 @@ let nested: int32 = match (false) {
     },
     true => later.Len(),
 };
-let later: memview = b"wang".View();
+let later_src = b"wang";
+let later: memview = later_src.View();
 
 fn counted_guard() -> bool {
     guard_visits += 1;

@@ -15,9 +15,11 @@ class Late implements Reader {
     fn read() -> int32 { return self.offset + later.Len(); }
 }
 
-let ready: memview = b"abc".View();
+let ready_src = b"abc";
+let ready: memview = ready_src.View();
 let before = choose(ready.Len() > 0, false);
-let later: memview = b"wxyz".View();
+let later_src = b"wxyz";
+let later: memview = later_src.View();
 let after = with_late(true);
 
 fn choose(prefer: bool, once: bool) -> int32 {

@@ -24,7 +24,8 @@ fn each_named_query_callback_can_observe_a_required_global() {
             r#"
 let items: [int32] = [1, 2];
 let observed = {query};
-let later: memview = b"ok".View();
+let later_src = b"ok";
+let later: memview = later_src.View();
 fn matches_size(value: int32) -> bool {{ return value == later.Len(); }}
 fn main() {{}}
 "#
@@ -39,7 +40,8 @@ fn transitive_query_preserves_the_root_call_and_actual_reader() {
         let source = format!(
             r#"
 let observed = inspect();
-let later: memview = b"ok".View();
+let later_src = b"ok";
+let later: memview = later_src.View();
 fn inspect() -> int32 {{
     let items: List<int32> = [1, 2];
     let rows: {receiver} = items;
@@ -60,7 +62,8 @@ fn only_reachable_resolved_invocations_count() {
 import "ready.wang" as data;
 let observed = data.total();
 let safe = inspect();
-let later: memview = b"abc".View();
+let later_src = b"abc";
+let later: memview = later_src.View();
 fn selected(value: int32) -> bool { return later.Len() == value; }
 fn inspect() -> int32 {
     let items = [1, 2];

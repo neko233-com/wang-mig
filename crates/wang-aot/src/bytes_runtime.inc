@@ -38,6 +38,20 @@ static void bytes_fail_utf8(t_u64 offset) {
 }
 
 #define BYTES_ERROR(msg) do { wang_fail(msg, sizeof(msg) - 1); return 0; } while (0)
+
+/* A view is stale when its ultimate owner's current length no longer matches
+ * the snapshot taken at creation (owner cleared, shrunk or regrown). Owners
+ * link themselves and immutable strings leave the link null, so neither
+ * reports a stale owner. */
+static int wang_view_stale(const TWangStr *v) {
+    return v->owner != 0 && v->owner != v && v->owner->len != v->owner_len;
+}
+
+static void wang_view_require_fresh(const TWangStr *v) {
+    if (wang_view_stale(v)) {
+        BYTES_ERROR("[E_TRAP_VIEW_EXPIRED] memview window no longer covers backing storage");
+    }
+}
 #if defined(_WIN32)
 int64_t wang_win_recv_into(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
     TWangStr *dst = (TWangStr *)(intptr_t)b;
@@ -48,7 +62,7 @@ int64_t wang_win_recv_into(int64_t op, int64_t a, int64_t b, int64_t c, int64_t 
     int n = op == 10 ? recv(socket, dst->data + c, (int)d, 0)
                      : recvfrom(socket, dst->data + c, (int)d, 0, 0, 0);
     if (n < 0 && op == 11 && WSAGetLastError() == T_WSAEMSGSIZE) return d;
-    if (n < 0) BYTES_ERROR("net: recv_into failed");
+    if (n < 0) BYTES_ERROR("[E_TRAP_IO_UNAVAILABLE] net: recv_into failed");
     return n;
 }
 #endif
@@ -59,6 +73,8 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         TWangStr *out = t_wstr_new(0, a);
         if (!out) BYTES_ERROR("bytes: allocation failed");
         for (int64_t i = 0; i < a; ++i) out->data[i] = 0;
+        out->owner = out;
+        out->owner_len = out->len;
         return (intptr_t)out;
     }
     TWangStr *buf = (TWangStr *)(intptr_t)a;
@@ -66,29 +82,35 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
     switch (op) {
     case 1: return (int64_t)buf->len;
     case 2: case 3:
-        if (b < 0 || (t_u64)b >= buf->len) BYTES_ERROR("byte[] index out of bounds");
+        wang_view_require_fresh(buf);
+        if (b < 0 || (t_u64)b >= buf->len) BYTES_ERROR("[E_TRAP_BOUNDS] byte[] index out of bounds");
         if (op == 2) return (unsigned char)buf->data[b];
         buf->data[b] = (char)(unsigned char)c;
         return 0;
     case 4: case 5: case 12: {
+        wang_view_require_fresh(buf);
         if (b < 0 || c < b || (t_u64)c > buf->len) {
-            if (op == 12) BYTES_ERROR("read window range out of bounds");
-            BYTES_ERROR("byte[] slice out of bounds");
+            if (op == 12) BYTES_ERROR("[E_TRAP_BOUNDS] read window range out of bounds");
+            BYTES_ERROR("[E_TRAP_BOUNDS] byte[] slice out of bounds");
         }
         if (op == 4) return (intptr_t)t_wstr_new(buf->data + b, c - b);
-        if (op == 12 && c - b > 2147483647) BYTES_ERROR("read window range out of bounds");
+        if (op == 12 && c - b > 2147483647) BYTES_ERROR("[E_TRAP_BOUNDS] read window range out of bounds");
         /* op12 uses the caller's aligned stack slot, not a second heap header. */
-        typedef char wang_read_window_header_size[(sizeof(TWangStr) == 24) ? 1 : -1];
+        typedef char wang_read_window_header_size[(sizeof(TWangStr) == 40) ? 1 : -1];
         TWangStr *view = op == 12 ? (TWangStr *)(intptr_t)d : (TWangStr *)t_alloc(sizeof(TWangStr));
         if (!view) {
             if (op == 12) BYTES_ERROR("read window descriptor is unavailable");
             BYTES_ERROR("bytes: allocation failed");
         }
+        TWangStr *ultimate = buf->owner != 0 ? buf->owner : buf;
         view->data = buf->data + b;
         view->len = view->cap = c - b;
+        view->owner = ultimate;
+        view->owner_len = ultimate->len;
         return (intptr_t)view;
     }
     case 6: {
+        wang_view_require_fresh(buf);
         t_u64 prefix = bytes_utf8_prefix((const unsigned char *)buf->data, buf->len);
         if (prefix != buf->len) {
             bytes_fail_utf8(prefix);

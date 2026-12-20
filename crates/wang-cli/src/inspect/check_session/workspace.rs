@@ -146,7 +146,7 @@ impl WorkspaceSession {
         Ok((root, current))
     }
 
-    fn check(&mut self, input: &Input, ownership: bool, count: usize, trace: bool) -> Frame {
+    fn check(&mut self, input: &Input, ownership: super::super::OwnershipMode, count: usize, trace: bool) -> Frame {
         let (root, current) = match self.discover(input) {
             Ok(current) => current,
             Err(diagnostic) => return reply(Vec::new(), vec![diagnostic], None),
@@ -234,7 +234,7 @@ fn reply(members: Vec<MemberReply>, diagnostics: Vec<DiagnosticRow>, log: Option
 
 pub(super) fn serve(
     input: &Input,
-    ownership: bool,
+    ownership: super::super::OwnershipMode,
     reader: impl BufRead,
     output: impl Write,
     stats: Option<&mut dyn Write>,

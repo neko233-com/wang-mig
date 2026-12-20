@@ -1,8 +1,10 @@
 let zero_before_init: int = read_number();
 var number: int = 7;
-let earlier: memview = b"wang".View();
+let earlier_src = b"wang";
+let earlier: memview = earlier_src.View();
 let observed: int32 = through_helper();
-var later: memview = b"after".View();
+var later_src = b"after";
+var later: memview = later_src.View();
 
 fn read_number() -> int {
     return number;

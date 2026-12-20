@@ -5,7 +5,8 @@ fn project(body: &str) -> String {
     format!(
         r#"
 let observed = inspect();
-let later: memview = b"ab".View();
+let later_src = b"ab";
+let later: memview = later_src.View();
 fn inspect() -> int32 {{
     let items = [1, 2];
     {body}
@@ -83,8 +84,8 @@ fn inner_mutable_and_early_exits_do_not_leak_targets() {
     assert_eq!(&unproven[span.start as usize..span.end as usize], "inspect()");
     assert!(issue.notes[0].contains("unproven call in `inspect`"));
     let ready = unproven.replace(
-        "let observed = inspect();\nlet later: memview = b\"ab\".View();",
-        "let later: memview = b\"ab\".View();\nlet observed = inspect();",
+        "let observed = inspect();\nlet later_src = b\"ab\";\nlet later: memview = later_src.View();",
+        "let later_src = b\"ab\";\nlet later: memview = later_src.View();\nlet observed = inspect();",
     );
     assert_ne!(ready, unproven);
     accepted(&ready);
@@ -107,7 +108,8 @@ fn references_skipped_queries_and_empty_receivers_are_not_calls() {
     accepted(
         r#"
 let observed = inspect();
-let later: memview = b"ok".View();
+let later_src = b"ok";
+let later: memview = later_src.View();
 fn inspect() -> int32 {
     let callback = reads_any;
     return List.New().Count(callback);
@@ -122,7 +124,8 @@ fn main() {}
 fn alias_can_read_an_earlier_initialized_global() {
     accepted(
         r#"
-let ready: memview = b"ok".View();
+let ready_src = b"ok";
+let ready: memview = ready_src.View();
 let observed = inspect();
 fn inspect() -> int32 {
     let rows: List<int32> = [1, 2];

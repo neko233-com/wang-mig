@@ -141,10 +141,23 @@ impl Edges {
     }
 }
 
-/// Run the opt-in owned-mode analysis over an already checked project.
-/// An empty result means no violation of the supported local-move, borrow-escape or
-/// direct read-only place rules.
+/// Run the conservative single-owner analysis over an already checked project.
+/// This is the strict mode: it reports local-move, borrow-escape, direct
+/// read-only place writes and the tracked lifetime rules.
 pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
+    check_with(project, true)
+}
+
+/// Default safety-net analysis. It runs the same pass, but reference-counted
+/// handles (classes, containers, JSON) are treated as aliasable shared
+/// references rather than exclusive owners or borrows, matching the runtime
+/// reference semantics. The direct read-only write gate is disabled. Arena
+/// lifetime and explicit `take`/`var` parameter rules still apply.
+pub fn check_relaxed(project: &CheckedProject) -> Vec<Diagnostic> {
+    check_with(project, false)
+}
+
+fn check_with(project: &CheckedProject, strict: bool) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let checked_writes = read_only::entry_functions(project);
     let mut keys: Vec<_> = project.functions.keys().collect();
@@ -155,26 +168,28 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         let Some(module) = project.modules.get(def.module) else {
             continue;
         };
-        let check_writes = checked_writes.contains(key);
+        let check_writes = strict && checked_writes.contains(key);
         let stores = if check_writes {
             crate::ir::executable_body(project, def).ok().flatten()
                 .map_or_else(HashMap::new, read_only::store_bases)
         } else { HashMap::new() };
         let mut state = State::default();
         state.enter_scope();
-        if let Some((owner, _)) = def.key.rsplit_once("::") {
-            if project
-                .structs
-                .get(owner)
-                .is_some_and(|owner| !owner.is_value)
-            {
-                state.declare(
-                    "self",
-                    Binding {
-                        borrowed: true,
-                        ..Binding::default()
-                    },
-                );
+        if strict {
+            if let Some((owner, _)) = def.key.rsplit_once("::") {
+                if project
+                    .structs
+                    .get(owner)
+                    .is_some_and(|owner| !owner.is_value)
+                {
+                    state.declare(
+                        "self",
+                        Binding {
+                            borrowed: true,
+                            ..Binding::default()
+                        },
+                    );
+                }
             }
         }
         for (i, (name, ty)) in def.params.iter().enumerate() {
@@ -183,8 +198,8 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             state.declare(
                 name,
                 Binding {
-                    borrowed: !taken && borrowed::is_reference_type(project, ty),
-                    read_only: if check_writes && !taken && !mutable && borrowed::is_reference_type(project, ty) {
+                    borrowed: strict && !taken && borrowed::is_reference_type(project, ty),
+                    read_only: if strict && check_writes && !taken && !mutable && borrowed::is_reference_type(project, ty) {
                         read_only::Origin::BORROW
                     } else { read_only::Origin::default() },
                     owning: taken,
@@ -199,6 +214,7 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             reported: HashSet::new(),
             reported_borrows: HashSet::new(),
             reported_writes: HashSet::new(),
+            strict,
             check_writes,
             stores,
         };
@@ -214,6 +230,7 @@ struct Analysis<'a> {
     reported: HashSet<ExprId>,
     reported_borrows: HashSet<ExprId>,
     reported_writes: HashSet<ExprId>,
+    strict: bool,
     check_writes: bool,
     stores: HashMap<ExprId, &'a Expr>,
 }
@@ -528,6 +545,11 @@ impl Analysis<'_> {
     }
 
     fn is_owning(&self, expr: &Expr) -> bool {
+        if !self.strict {
+            // Relaxed mode treats reference-counted handles as aliasable
+            // shared references; a local binding does not exclusively own them.
+            return false;
+        }
         match self.project.types.get(expr.id as usize) {
             Some(Type::Struct(key)) => !self
                 .project

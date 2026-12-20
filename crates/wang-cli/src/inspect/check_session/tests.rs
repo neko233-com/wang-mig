@@ -1,6 +1,6 @@
 //! No process launch, Git commands, hooks or application evaluation.
 use super::*;
-use crate::inspect::{inspect, View};
+use crate::inspect::{inspect, OwnershipMode, View};
 use clap::Parser;
 use std::fs;
 
@@ -57,7 +57,7 @@ impl Drop for Tree {
     }
 }
 
-fn compare(session: &mut Session, input: &Input, ownership: bool, success: bool) -> Value {
+fn compare(session: &mut Session, input: &Input, ownership: super::super::OwnershipMode, success: bool) -> Value {
     let warm = document(CHECK_FORMAT, session.check(input, ownership));
     let cold = document(CHECK_FORMAT, inspect(input, View::Check(ownership)));
     assert_eq!(warm.to_string(), cold.to_string());
@@ -85,7 +85,7 @@ impl Write for Output {
 fn frames(input: &Input, data: &[u8], expected: i32) -> (Vec<Value>, String) {
     let mut out = Output::default();
     let mut log = Vec::new();
-    let code = serve(input, false, data, &mut out, Some(&mut log)).unwrap();
+    let code = serve(input, OwnershipMode::Relaxed, data, &mut out, Some(&mut log)).unwrap();
     assert_eq!(code, expected);
     let text = String::from_utf8(out.bytes).unwrap();
     let replies: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -105,7 +105,7 @@ fn exact_frames_are_flushed_one_per_request_and_quit_or_eof_stop() {
     crate::Cli::try_parse_from(["wang", "check", "--session", "--json", "--all"]).unwrap();
     let f = Tree::new();
     let input = f.input("app");
-    let expected = document(CHECK_FORMAT, inspect(&input, View::Check(false)));
+    let expected = document(CHECK_FORMAT, inspect(&input, View::Check(OwnershipMode::Relaxed)));
     assert_eq!(expected["ok"], true);
     let first = format!("{}{}", " ".repeat(MAX_LINE - CHECK.len()), CHECK);
     let second = CHECK.replace('\n', "\r\n");
@@ -117,7 +117,7 @@ fn exact_frames_are_flushed_one_per_request_and_quit_or_eof_stop() {
     assert!(frames(&input, b"", 0).0.is_empty());
     f.put("app/main.wang", "fn main() { unknown(); }");
     let (rows, _) = frames(&input, CHECK.as_bytes(), 1);
-    assert_eq!(rows, [document(CHECK_FORMAT, inspect(&input, View::Check(false)))]);
+    assert_eq!(rows, [document(CHECK_FORMAT, inspect(&input, View::Check(OwnershipMode::Relaxed)))]);
 }
 
 #[test]
@@ -160,34 +160,34 @@ fn current_bytes_layout_interface_profile_and_locks_control_reuse() {
         let point = p.structs.values().find(|d| d.name == "Point").unwrap();
         p.value_layout(&point.key).unwrap().size
     };
-    compare(&mut session, &input, false, true);
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
     assert_eq!(session.checker.check_stats().hits, 1);
     assert_eq!(size(&session), 4);
     f.put("dep/lib.wang", "pub struct Point { x: uint64; }\npub fn value() -> int { return 3; }\n");
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
     assert_eq!(size(&session), 8);
     assert_eq!(session.checker.check_stats().checks, 2);
     f.put("dep/wang.lock", "version=1\n");
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
     f.put("dep/wang.lock", "version=1\n# same selections, new bytes\n");
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
     assert_eq!(session.checker.check_stats().checks, 4);
     f.put("dep/wang.lock", "version=999\n");
-    compare(&mut session, &input, false, false);
+    compare(&mut session, &input, OwnershipMode::Relaxed, false);
     assert_eq!(session.checker.check_stats().checks, 4);
     f.put("dep/wang.lock", "version=1\n");
     f.put("app/wang.toml", &format!("{MANIFEST}{DEP}{PROFILE}deny=['Io']\n"));
-    let rejected = compare(&mut session, &input, false, false);
+    let rejected = compare(&mut session, &input, OwnershipMode::Relaxed, false);
     assert!(rejected["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "E_MODULE_DENIED"));
     f.put("app/wang.toml", &format!("{MANIFEST}{DEP}"));
-    compare(&mut session, &input, false, false);
+    compare(&mut session, &input, OwnershipMode::Relaxed, false);
     f.put("app/wang.toml", &format!("{MANIFEST}{DEP}{PROFILE}"));
     f.put("dep/lib.wang", "pub fn value(n: int) -> int { return n; }");
-    let invalid = compare(&mut session, &input, false, false);
+    let invalid = compare(&mut session, &input, OwnershipMode::Relaxed, false);
     assert!(invalid["diagnostics"][0]["span"].is_object());
     f.put("dep/lib.wang", "pub fn value() -> int { return 4; }");
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
 }
 
 #[test]
@@ -197,31 +197,31 @@ fn local_admission_precedes_resolution_and_root_changes_require_restart() {
     let mut input = f.input("app/main.wang");
     input.profile = Some("local".into());
     let mut session = Session::new();
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
     // Do not invoke the ordinary resolver on deliberately nonlocal edges.
     for spec in ["{git='fixture'}", "{git='fixture',path='../dep'}"] {
         f.put("app/wang.toml", &format!("{MANIFEST}[dependencies]\ndep={spec}\n{PROFILE}"));
-        let doc = document(CHECK_FORMAT, session.check(&input, false));
+        let doc = document(CHECK_FORMAT, session.check(&input, OwnershipMode::Relaxed));
         assert_eq!(doc["diagnostics"][0]["code"], "E_CHECK_SESSION_NONLOCAL", "{doc}");
     }
     f.dependency();
     f.put("dep/wang.toml", "[package]\nname='dep'\nentry='lib.wang'\n[dependencies]\ndep={git='fixture'}\n");
     f.put("dep/lib.wang", "import dep as nested;\npub fn value() -> int { return 3; }");
-    let denied = document(CHECK_FORMAT, session.check(&input, false));
+    let denied = document(CHECK_FORMAT, session.check(&input, OwnershipMode::Relaxed));
     assert_eq!(denied["diagnostics"][0]["code"], "E_CHECK_SESSION_NONLOCAL", "{denied}");
     f.dependency();
     f.put("wang.toml", MANIFEST);
     fs::rename(f.0.join("app/wang.toml"), f.0.join("app/parked.toml")).unwrap();
-    let drift = document(CHECK_FORMAT, session.check(&input, false));
+    let drift = document(CHECK_FORMAT, session.check(&input, OwnershipMode::Relaxed));
     assert!(drift["diagnostics"][0]["message"].as_str().unwrap().contains("project changed"));
     fs::rename(f.0.join("app/parked.toml"), f.0.join("app/wang.toml")).unwrap();
     f.put("app/wang.toml", &format!("{}{PROFILE}", MANIFEST.replace("main.wang", "../outside.wang")));
     f.put("outside.wang", "fn main() {}");
     let mut other = Session::new();
-    let escape = document(CHECK_FORMAT, other.check(&f.input("app"), false));
+    let escape = document(CHECK_FORMAT, other.check(&f.input("app"), OwnershipMode::Relaxed));
     assert!(escape["diagnostics"][0]["message"].as_str().unwrap().contains("outside its package"));
     f.dependency();
-    compare(&mut session, &input, false, true);
+    compare(&mut session, &input, OwnershipMode::Relaxed, true);
 }
 
 #[test]
@@ -232,11 +232,11 @@ fn ownership_failure_is_not_success_and_repaired_input_recovers() {
     let bad = "class Ctx { n: int; }\nfn touch(c: Ctx) -> int { return 1; }\n\
                fn main() { var a = new Ctx { n: 0 }; var b = a; Io.Println(\"{touch(a)}\"); }";
     f.put("app/main.wang", bad);
-    let failure = compare(&mut session, &input, true, false);
+    let failure = compare(&mut session, &input, OwnershipMode::Strict, false);
     assert!(failure["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "E_MOVE_USE"));
     assert!(session.last_success.is_none());
     f.put("app/main.wang", &bad.replace("touch(a)", "touch(b)"));
-    compare(&mut session, &input, true, true);
-    compare(&mut session, &input, true, true);
+    compare(&mut session, &input, OwnershipMode::Strict, true);
+    compare(&mut session, &input, OwnershipMode::Strict, true);
     assert_eq!(session.checker.check_stats().hits, 1);
 }

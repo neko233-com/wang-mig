@@ -112,3 +112,42 @@ fn native_host_c_once_accepts_an_ordinary_checked_scalar_archive() {
     let path = CString::new(path.to_str().unwrap()).unwrap();
     assert_eq!(wang_host_run(path.as_ptr()), 11);
 }
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+#[test]
+fn hosted_session_apply_rejects_candidate_outside_host_policy_and_keeps_old_generation() {
+    use std::collections::BTreeMap;
+    use wang_core::interp::HostedArchiveSession;
+    use wang_core::manifest::ModulePolicy;
+
+    fn image(body: &str) -> Vec<u8> {
+        let program = build_sources(
+            "main.wang",
+            &[("main.wang".into(), format!("pub fn tick() -> int32 {{ {body} }}"))],
+        )
+        .unwrap();
+        let build = Build::from_checked(program, ".".into(), "session-policy", "1");
+        wanglib::encode_for(&build, "server").unwrap()
+    }
+
+    let host = ModulePolicy {
+        allow: vec!["Assert".to_owned(), "Math".to_owned()],
+        deny: Vec::new(),
+        profiles: BTreeMap::new(),
+    };
+    let first = image("return 11;");
+    let candidate = image("Io.Println(\"candidate\"); return 22;");
+
+    let mut session =
+        HostedArchiveSession::open_with_policy(BufferHost::new(), &first, "tick", Some(&host)).unwrap();
+    assert_eq!(session.step().unwrap(), 11);
+
+    let rejected = session.apply(&candidate).unwrap_err();
+    assert!(
+        rejected.iter().any(|d| d.code.as_deref() == Some("E_MODULE_DENIED")),
+        "{rejected:?}"
+    );
+
+    // The refused candidate must not replace the running generation.
+    assert_eq!(session.step().unwrap(), 11);
+}

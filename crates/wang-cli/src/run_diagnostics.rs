@@ -21,9 +21,12 @@ pub(super) fn run_source(path: &Path, workspace_member: Option<&str>, args: Vec<
     finish(result(), "source run failed");
 }
 
-pub(super) fn run_archive(path: &Path, args: Vec<String>, profile: Option<&str>) {
+pub(super) fn run_archive(
+    path: &Path, args: Vec<String>, profile: Option<&str>,
+    host_policy: Option<&wang_core::manifest::ModulePolicy>,
+) {
     let result = || -> Result<i32, Vec<Diagnostic>> {
-        let package = wang_core::wanglib::open_fresh_cli_run_archive_diagnostics(path, profile)?;
+        let package = wang_core::wanglib::open_fresh_cli_run_archive_diagnostics(path, profile, host_policy)?;
         Vm::<StdHost>::run_opened_cli_run_archive(package, args, |diagnostics| {
             emit_diagnostics(diagnostics, "json");
             exit(1)

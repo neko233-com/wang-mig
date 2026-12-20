@@ -40,6 +40,22 @@ type R<T> = Result<T, RuntimeError>;
 /// list `Ffi` before a checked program may declare or call either form.
 pub const FFI_CAPABILITY: &str = "Ffi";
 
+/// Module-policy capability token for the raw native pointer surface: `Ptr.*`
+/// allocation/dereference/call thunks and `Lib.Open`/`Lib.Sym`/`Lib.Close`
+/// dynamic-symbol resolution. A restricted policy must list `NativePointer`
+/// before a checked program may use either root.
+pub const NATIVE_POINTER_CAPABILITY: &str = "NativePointer";
+
+/// Map a builtin root namespace to its policy token. Raw pointer roots are
+/// admitted under the dedicated native-pointer token instead of their root
+/// spelling; every other root keeps its own module token.
+pub fn root_capability(root: &str) -> &str {
+    match root {
+        "Ptr" | "Lib" => NATIVE_POINTER_CAPABILITY,
+        other => other,
+    }
+}
+
 fn err(module: usize, span: Span, message: impl Into<String>) -> RuntimeError {
     RuntimeError::new(module, span, message)
 }

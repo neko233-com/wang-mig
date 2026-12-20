@@ -18,6 +18,7 @@ use crate::ir::{canonical_f32_bits, AssertionFailure, SignedDecimal, SimdElement
 use crate::ir::{AtomicAccess, OrderedAtomicOp};
 use crate::logging::{self, Appender, Format, Level};
 use crate::source::Span;
+use crate::types::InlineVariant;
 use crate::value::{values_equal, ArenaRefInner, CancellationToken, Float32x4, FnValue, Int32x4, LocalRcOption, MemView, Obj, Value};
 use base64::Engine as _;
 use flate2::write::{GzDecoder, GzEncoder, ZlibDecoder, ZlibEncoder};
@@ -64,6 +65,22 @@ fn declaration<'a, H: Host>(
 ) -> R<crate::reflection::class_target::Declaration<'a>> {
     let Some(p) = vm.project() else { return Ok(Default::default()) };
     p.reflection.declaration(target).map_err(|message| err(module, span, message))
+}
+
+/// Reflection may only address declarations admitted into the checked project.
+/// A builtin namespace name reaches the policy boundary, not a struct lookup,
+/// so it is denied with the module-policy code rather than a type error.
+fn reflect_policy_guard(target: &str, module: usize, span: Span) -> R<()> {
+    let root = target.split('.').next().unwrap_or(target);
+    if crate::checker::is_builtin_namespace(root) {
+        return Err(err(
+            module,
+            span,
+            format!("reflection cannot address builtin module `{root}`"),
+        )
+        .with_code("E_MODULE_DENIED"));
+    }
+    Ok(())
 }
 
 fn field_target<'a, H: Host>(
@@ -2674,6 +2691,30 @@ pub fn call_builtin<H: Host>(
         return apply_assertion(vm, failure, &args, None, module, span);
     }
     match name {
+        "Result.IsOk" | "Result.IsErr" => {
+            let value = arg(&args, 0, module, span)?;
+            let Some(variant) = value.inline_variant() else {
+                return Err(err(module, span, format!("`{name}` expects a Result operand")));
+            };
+            let is_ok = variant == InlineVariant::Ok;
+            Ok(Value::Bool(if name == "Result.IsOk" { is_ok } else { !is_ok }))
+        }
+        "Result.UnwrapOr" => {
+            let result = arg(&args, 0, module, span)?;
+            let fallback = arg(&args, 1, module, span)?;
+            match result.inline_variant() {
+                Some(InlineVariant::Ok) => Ok(result.inline_payload().unwrap_or(fallback)),
+                _ => Ok(fallback),
+            }
+        }
+        "Result.ErrorOr" => {
+            let result = arg(&args, 0, module, span)?;
+            let fallback = arg(&args, 1, module, span)?;
+            match result.inline_variant() {
+                Some(InlineVariant::Err) => Ok(result.inline_payload().unwrap_or(fallback)),
+                _ => Ok(fallback),
+            }
+        }
         "Ptr.Null" | "Ptr.Alloc" | "Ptr.Free" | "Ptr.Add" | "Ptr.Cast" | "Ptr.IsNull"
         | "Ptr.LoadI32" | "Ptr.StoreI32" | "Ptr.LoadI64" | "Ptr.StoreI64" | "Ptr.LoadU8"
         | "Ptr.LoadF64" | "Ptr.StoreF64" | "Ptr.LoadPtr" | "Ptr.StorePtr"
@@ -2970,22 +3011,26 @@ pub fn call_builtin<H: Host>(
         }
         "Reflect.Kind" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let kind = declaration(vm, &target, module, span)?.kind;
             Ok(Value::str(kind))
         }
         "Reflect.Fields" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let fields = field_target(vm, &target, module, span)?.names();
             Ok(Value::array(fields.into_iter().map(Value::str).collect()))
         }
         "Reflect.Annotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let annos = declaration(vm, &target, module, span)?.names();
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
         "Reflect.Has" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let has = declaration(vm, &target, module, span)?.has(&anno);
             Ok(Value::Bool(has))
         }
@@ -2993,18 +3038,21 @@ pub fn call_builtin<H: Host>(
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 2, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let value = declaration(vm, &target, module, span)?.get(&anno, &key);
             Ok(Value::str(value))
         }
         "Reflect.FieldType" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let ty = field_target(vm, &target, module, span)?.type_name(&field);
             Ok(Value::str(ty))
         }
         "Reflect.FieldAnnotations" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let annos = field_target(vm, &target, module, span)?.annotations(&field);
             Ok(Value::array(annos.into_iter().map(Value::str).collect()))
         }
@@ -3013,12 +3061,14 @@ pub fn call_builtin<H: Host>(
             let field = as_str(&arg(&args, 1, module, span)?, module, span)?;
             let anno = as_str(&arg(&args, 2, module, span)?, module, span)?;
             let key = as_str(&arg(&args, 3, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let value = field_target(vm, &target, module, span)?.get(&field, &anno, &key);
             Ok(Value::str(value))
         }
         // Dynamic VM names take the same initializer proof as literals.
         "Reflect.New" => {
             let target = as_str(&arg(&args, 0, module, span)?, module, span)?;
+            reflect_policy_guard(&target, module, span)?;
             let Some(project) = vm.project() else {
                 return Err(err(module, span, "reflect.new needs a loaded project"));
             };
@@ -3103,7 +3153,7 @@ pub fn call_builtin<H: Host>(
             vm.host().args().into_iter().map(Value::str).collect(),
         )),
         "Os.Platform" => Ok(Value::str(std::env::consts::OS)),
-        "Net.TcpListen" | "Net.TcpAccept" | "Net.TcpConnect" | "Net.TcpSend"
+        "Net.TcpListen" | "Net.TcpAccept" | "Net.TcpConnect" | "Net.TryTcpConnect" | "Net.TcpSend"
         | "Net.TcpSendHex" | "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpBind"
         | "Net.UdpSend" | "Net.UdpRecv" | "Net.Close" | "Net.SetTimeout" | "Net.LocalAddr"
         | "Net.PeerAddr" | "Net.TcpSendBytes" | "Net.TcpRecvInto" | "Net.UdpSendBytes"
@@ -7282,6 +7332,31 @@ fn net_call<H: Host>(
         "Net.TcpConnect" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_connect(&addr).map_err(map_err)?))
+        }
+        "Net.TryTcpConnect" => {
+            use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
+            use crate::value::InlineSumValue;
+            let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
+            // Recoverable: a refused/unreachable endpoint returns Err instead of
+            // crossing the panic/trap boundary. The Ok variant carries a bool
+            // only because the checked inline Result carrier admits scalar
+            // payloads; the connected socket handle is not retained here.
+            let layout = InlineSum::Result(SumPayload::Bool, SumPayload::Signed(SumWidth::W32));
+            match vm.net.tcp_connect(&addr) {
+                Ok(handle) => {
+                    // The probe only reports reachability; drop the socket
+                    // handle instead of leaking it in the handle registry.
+                    let _ = vm.net.close(handle);
+                    Ok(Value::InlineSum(
+                        InlineSumValue::new(layout, InlineVariant::Ok, Some(&Value::Bool(true)))
+                            .expect("checked Result<bool,int32> Ok layout"),
+                    ))
+                }
+                Err(_) => Ok(Value::InlineSum(
+                    InlineSumValue::new(layout, InlineVariant::Err, Some(&Value::Int(1)))
+                        .expect("checked Result<bool,int32> Err layout"),
+                )),
+            }
         }
         "Net.TcpSend" => {
             let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;

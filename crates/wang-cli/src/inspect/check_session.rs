@@ -38,7 +38,7 @@ impl Session {
         Self { checker: SourceWatchSession::local_only_with_body_replay(), project: None, last_success: None }
     }
 
-    fn check(&mut self, input: &Input, ownership: bool) -> Result<Value, Vec<Diagnostic>> {
+    fn check(&mut self, input: &Input, ownership: super::OwnershipMode) -> Result<Value, Vec<Diagnostic>> {
         let plain = |message: String| vec![Diagnostic::error_plain(message)];
         let project = Project::discover(&input.path).map_err(plain)?;
         if project.single_file && !input.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wang")) {
@@ -166,7 +166,7 @@ fn serve_protocol(
 
 fn serve(
     input: &Input,
-    ownership: bool,
+    ownership: super::OwnershipMode,
     reader: impl BufRead,
     output: impl Write,
     stats: Option<&mut dyn Write>,
@@ -187,15 +187,15 @@ fn serve(
     })
 }
 
-pub(crate) fn run(input: Input, ownership: bool) -> i32 {
+pub(crate) fn run(input: Input, ownership: super::OwnershipMode) -> i32 {
     run_mode(input, ownership, false)
 }
 
-pub(crate) fn run_workspace(input: Input, ownership: bool) -> i32 {
+pub(crate) fn run_workspace(input: Input, ownership: super::OwnershipMode) -> i32 {
     run_mode(input, ownership, true)
 }
 
-fn run_mode(input: Input, ownership: bool, all: bool) -> i32 {
+fn run_mode(input: Input, ownership: super::OwnershipMode, all: bool) -> i32 {
     let trace = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
     let mut stderr = io::stderr();
     let stats = trace.then_some(&mut stderr as &mut dyn Write);

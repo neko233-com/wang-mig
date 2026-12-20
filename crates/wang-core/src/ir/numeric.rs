@@ -109,6 +109,16 @@ impl NumericTrap {
             Self::InvalidFma32Carrier => "invalid checked binary32 Fma32 carrier",
         }
     }
+
+    /// Stable shared diagnostic code, identical for the VM and the AOT/native
+    /// trap path.
+    pub const fn diagnostic_code(self) -> &'static str {
+        match self {
+            Self::ZeroDivisor => crate::trap::DIV_ZERO,
+            Self::UnorderedComparison => crate::trap::NAN_ORDER,
+            Self::InvalidFma32Carrier => crate::trap::FMA32_CARRIER,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

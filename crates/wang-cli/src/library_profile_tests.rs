@@ -92,8 +92,8 @@ impl Drop for Fixture {
 fn deny_beats_default_grant_before_either_output() {
     let fixture = Fixture::new(MATH, POLICY);
     let profile = Some("locked");
-    cmd_check(&fixture.0, false, None, "text", false).unwrap();
-    assert!(cmd_check(&fixture.0, false, profile, "text", false).is_err());
+    cmd_check(&fixture.0, false, None, "text", crate::inspect::OwnershipMode::Relaxed).unwrap();
+    assert!(cmd_check(&fixture.0, false, profile, "text", crate::inspect::OwnershipMode::Relaxed).is_err());
     assert!(fixture.build(profile).is_err());
     fixture.assert_unpublished();
 }
@@ -102,8 +102,8 @@ fn deny_beats_default_grant_before_either_output() {
 fn grant_replaces_default_allow_and_keeps_both_denials() {
     let fixture = Fixture::new(MATH, &POLICY.replacen(r#"["Math", "Io"]"#, r#"["Io"]"#, 1));
     let profile = Some("pure");
-    assert!(cmd_check(&fixture.0, false, None, "text", false).is_err());
-    cmd_check(&fixture.0, false, profile, "text", false).unwrap();
+    assert!(cmd_check(&fixture.0, false, None, "text", crate::inspect::OwnershipMode::Relaxed).is_err());
+    cmd_check(&fixture.0, false, profile, "text", crate::inspect::OwnershipMode::Relaxed).unwrap();
     fixture.build(profile).unwrap();
     let package = wanglib::open(&fixture.archive()).unwrap();
     assert_eq!(package.policy.allow, ["Math"]);

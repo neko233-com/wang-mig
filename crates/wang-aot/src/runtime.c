@@ -461,6 +461,8 @@ typedef struct WangStr {
     char *data;
     fs_size_t len;
     fs_size_t cap; /* usable bytes in `data`, excluding the trailing NUL */
+    fs_size_t owner_len;
+    struct WangStr *owner;
 } WangStr;
 
 #else
@@ -503,6 +505,8 @@ typedef struct WangStr {
     char *data;
     size_t len;
     size_t cap; /* usable bytes in `data`, excluding the trailing NUL */
+    size_t owner_len;
+    struct WangStr *owner;
 } WangStr;
 
 /* Runtime allocation statistics (CRT branch). Reported at exit on stderr when
@@ -671,7 +675,7 @@ void wang_ptr_check(void *p, PtrSize size) {
     ptr_enter();
     PtrSize left = ptr_remaining((PtrSize)p);
     ptr_leave();
-    if (size > left) ptr_error("ptr.access: access out of bounds");
+    if (size > left) ptr_error("[E_TRAP_BOUNDS] ptr.access: access out of bounds");
 }
 
 static int ptr_grow(void) {
@@ -1413,6 +1417,8 @@ static WangStr *fs_str_alloc_cap(fs_size_t len, fs_size_t cap) {
     }
     s->len = len;
     s->cap = cap;
+    s->owner_len = 0;
+    s->owner = 0;
     s->data[len] = '\0';
     return s;
 }
@@ -3380,6 +3386,8 @@ static WangStr *wang_str_alloc_cap(size_t len, size_t cap) {
     rt_record_alloc(cap + 1);
     s->len = len;
     s->cap = cap;
+    s->owner_len = 0;
+    s->owner = 0;
     s->data[len] = '\0';
     return s;
 }

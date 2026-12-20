@@ -9,6 +9,8 @@ pub(crate) const MAX_STOCK_TYPED_GROUP: usize = 4;
 mod task_capture_literals;
 mod task_capture_safety;
 pub use task_capture_safety::E_TASK_CAPTURE_UNSAFE;
+mod shared_write;
+pub use shared_write::E_UNSYNCED_SHARED_WRITE;
 mod definite_return;
 mod extensions;
 mod initialization;
@@ -96,6 +98,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "Arc"
             | "Arena"
             | "Runtime"
+            | "Result"
     )
 }
 
@@ -738,19 +741,22 @@ impl CheckedProject {
         let packed = !self.packed_lists.owners.is_empty();
         let tcp_window = self.resolutions.iter().any(|r|
             matches!(r, Res::Builtin { name } if name == "Net.TcpSendWindow"));
+        let native_ptr = self.resolutions.iter().any(|r|
+            matches!(r, Res::Builtin { name } if name.starts_with("Ptr.") || name.starts_with("Lib.")));
         self.imported_packages().chain(simd.then_some(SimdOp::MODULE))
             .chain((windows || packed || tcp_window).then_some("Bytes"))
             .chain(packed.then_some("List")).chain(tcp_window.then_some("Net"))
             .chain(self.uses_typed_tasks().then_some("Task"))
             .chain(self.functions.values().any(|f| f.is_extern)
                 .then_some(crate::ffi::FFI_CAPABILITY))
+            .chain(native_ptr.then_some(crate::ffi::NATIVE_POINTER_CAPABILITY))
     }
 
     /// Admission checks also cover resolved builtins, not just wire metadata.
     /// A free builtin is its own module; a dotted one uses its root namespace.
     pub(crate) fn referenced_capabilities(&self) -> impl Iterator<Item = &str> {
         self.required_capabilities().chain(self.resolutions.iter().filter_map(|res| match res {
-            Res::Builtin { name } => name.split('.').next(),
+            Res::Builtin { name } => name.split('.').next().map(crate::ffi::root_capability),
             Res::IntegerShift { .. } => Some(IntegerShift::MODULE),
             Res::Fma32 { .. } => Some(Fma32::MODULE),
             _ => None,
@@ -769,6 +775,18 @@ impl CheckedProject {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewOrigin {
+    /// A function parameter or `self`: a borrowed input the caller owns.
+    Param,
+    /// A module-level global the owner outlives the view.
+    Global,
+    /// A local binding or byte literal temporary: dropped on scope exit.
+    Local,
+    /// Provenance not traced by the narrow conservative analysis.
+    Unknown,
+}
+
 #[derive(Clone)]
 struct VarInfo {
     ty: Type,
@@ -777,6 +795,8 @@ struct VarInfo {
     class_constructor: Option<ExprId>,
     // Only immutable Any bindings can relay a proven raw view to a call.
     async_view_origin: Option<ExprId>,
+    // Provenance of a memview held by this binding, for escape rejection.
+    view_origin: Option<ViewOrigin>,
 }
 
 pub fn check(
@@ -980,6 +1000,9 @@ fn check_profile(
     }
     if diagnostics.is_empty() {
         diagnostics = checker.prove_stock_record_worker(&project);
+    }
+    if diagnostics.is_empty() {
+        diagnostics = shared_write::check(&project);
     }
     if diagnostics.is_empty() && profile == ExecutorProfile::HostedHotPod {
         diagnostics = crate::hot_schema::pod_state::check_hosted_globals(&project);
@@ -2068,6 +2091,7 @@ impl Checker {
             let ty = if let Some(init) = &g.init {
                 let before = self.diagnostics.len();
                 let ty = self.check_expr(init, expected.as_ref());
+                self.reject_local_view_escape(init, &ty, "stored in a module-level global");
                 if ty == Type::Error && self.diagnostics.len() == before {
                     self.error_code(g.module, init.span, "E_GLOBAL_INFERENCE",
                         "global initializer type could not be determined");
@@ -2207,6 +2231,9 @@ impl Checker {
                 _ => ty.clone(),
             };
             self.declare(name, body_ty, false, f.span);
+            if let Some(local) = self.scopes.last_mut().and_then(|s| s.get_mut(name)) {
+                local.view_origin = Some(ViewOrigin::Param);
+            }
         }
         let body = f.body.as_ref().unwrap();
         // A watch body replay does not carry the private helper's affine
@@ -2657,6 +2684,7 @@ impl Checker {
             }
             scope.insert(name.to_string(), VarInfo {
                 ty, mutable, packed: None, class_constructor: None, async_view_origin: None,
+                view_origin: None,
             });
         }
     }
@@ -2671,6 +2699,47 @@ impl Checker {
 
     fn lookup_global(&self, module: usize, name: &str) -> Option<&GlobalDef> {
         self.globals.get(&format!("m{}::{}", module, name))
+    }
+
+    /// Narrow provenance for a raw memview: does its backing owner come from
+    /// a caller parameter, a global, a local temporary/buffer, or something
+    /// the analysis does not trace? Only `Local` is rejected on escape.
+    fn classify_view_origin(&self, e: &Expr) -> ViewOrigin {
+        match &e.kind {
+            ExprKind::BytesLit(_) => ViewOrigin::Local,
+            ExprKind::Ident(name) => {
+                if let Some(local) = self.lookup_local(name) {
+                    return local.view_origin.unwrap_or(ViewOrigin::Unknown);
+                }
+                if self.lookup_global(self.current_module, name).is_some() {
+                    ViewOrigin::Global
+                } else {
+                    ViewOrigin::Unknown
+                }
+            }
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field { base, .. } => self.classify_view_origin(base),
+                _ => ViewOrigin::Unknown,
+            },
+            ExprKind::Field { base, .. } => self.classify_view_origin(base),
+            ExprKind::Index { base, .. } => self.classify_view_origin(base),
+            ExprKind::Cast { expr, .. } => self.classify_view_origin(expr),
+            _ => ViewOrigin::Unknown,
+        }
+    }
+
+    fn reject_local_view_escape(&mut self, e: &Expr, actual: &Type, context: &str) {
+        if self.async_depth != 0 || *actual != Type::MemView {
+            return;
+        }
+        if self.classify_view_origin(e) == ViewOrigin::Local {
+            self.error_code(
+                self.current_module,
+                e.span,
+                "E_VIEW_ESCAPE",
+                format!("a memview derived from a local temporary or local buffer cannot be {context}; return an owned byte copy (`Slice`) or a scalar"),
+            );
+        }
     }
 
     fn lookup_struct(&self, key: &str) -> Option<&StructDef> {
@@ -2794,10 +2863,13 @@ impl Checker {
                 };
                 let async_view_origin = (!*mutable && final_ty == Type::Any
                     && self.async_views.has_operand_origin(init.id)).then_some(init.id);
+                let view_origin = (final_ty == Type::MemView || final_ty == Type::Bytes)
+                    .then(|| self.classify_view_origin(init));
                 self.declare(name, final_ty, *mutable, *span);
                 if let Some(local) = self.scopes.last_mut().and_then(|scope| scope.get_mut(name)) {
                     local.class_constructor = class_constructor;
                     local.async_view_origin = async_view_origin;
+                    local.view_origin = view_origin;
                 }
             }
             Stmt::Assign {
@@ -2912,6 +2984,7 @@ impl Checker {
                     // evaluation (including script tail expressions).
                     let expected = (self.current_ret != Type::Any).then(|| self.current_ret.clone());
                     let actual = self.check_expr(v, expected.as_ref());
+                    self.reject_local_view_escape(v, &actual, "returned from a function");
                     if self.current_ret == Type::Any && self.is_record(&actual) {
                         self.error(self.current_module, v.span, "cannot return a value struct as `any`");
                     }
@@ -3550,7 +3623,10 @@ impl Checker {
                 let result = self.check_call(e, callee, args, expected);
                 let direct_wang = matches!(self.resolutions.get(e.id as usize),
                     Some(Res::Fn { is_extern: false, .. }));
-                if !direct_wang {
+                let result_combinator = matches!(self.resolutions.get(e.id as usize),
+                    Some(Res::Builtin { name }) if matches!(name.as_str(),
+                        "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"));
+                if !direct_wang && !result_combinator {
                     if let Some(family) = self.sum_argument(args) {
                         return self.reject_sum(module, e.span, family, "erased, indirect, builtin or method arguments");
                     }
@@ -5368,12 +5444,14 @@ impl Checker {
     }
 
     fn check_builtin_module(&mut self, name: &str, span: Span) -> bool {
-        if self.allowed.as_ref().is_some_and(|allowed| !allowed.contains(name)) {
+        let root = name.split('.').next().unwrap_or(name);
+        let token = crate::ffi::root_capability(root);
+        if self.allowed.as_ref().is_some_and(|allowed| !allowed.contains(token)) {
             self.error_code(
                 self.current_module,
                 span,
                 "E_MODULE_DENIED",
-                format!("builtin module `{name}` is disabled by the project module policy"),
+                format!("builtin module `{root}` is disabled by the project module policy"),
             );
             return false;
         }
@@ -6339,6 +6417,15 @@ impl Checker {
             "Net.TcpListen" | "Net.TcpConnect" | "Net.UdpBind" => {
                 simple(self, args, &[Type::Str], Type::Int(IntTy::I64))
             }
+            "Net.TryTcpConnect" => simple(
+                self,
+                args,
+                &[Type::Str],
+                Type::InlineSum(InlineSum::Result(
+                    SumPayload::Bool,
+                    SumPayload::Signed(SumWidth::W32),
+                )),
+            ),
             "Net.TcpAccept" => simple(self, args, &[Type::Int(IntTy::I64)], Type::Int(IntTy::I64)),
             "Net.TcpSend" | "Net.TcpSendHex" | "Net.UdpSend" => {
                 let params = if name == "Net.UdpSend" {
@@ -6791,6 +6878,68 @@ impl Checker {
                 }
                 Type::Json
             }
+            name if name.starts_with("Result.") => {
+                match name {
+                    "Result.IsOk" | "Result.IsErr" => {
+                        let [r] = args else {
+                            self.error(module, span, format!("`{name}` expects one argument"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let actual = self.check_expr(r, None);
+                        match actual {
+                            Type::InlineSum(InlineSum::Result(..)) => Type::Bool,
+                            _ if actual.is_error() => Type::Error,
+                            _ => {
+                                self.error(module, r.span, format!(
+                                    "`{name}` expects a Result operand, found `{actual}`"
+                                ));
+                                Type::Error
+                            }
+                        }
+                    }
+                    "Result.UnwrapOr" => {
+                        let [r, fallback] = args else {
+                            self.error(module, span, format!("`{name}` expects two arguments"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let rt = self.check_expr(r, None);
+                        let Type::InlineSum(InlineSum::Result(okp, _)) = rt else {
+                            if !rt.is_error() {
+                                self.error(module, r.span, format!(
+                                    "`{name}` expects a Result operand, found `{rt}`"
+                                ));
+                            }
+                            return Some(Type::Error);
+                        };
+                        let ft = self.check_expr(fallback, Some(&okp.ty()));
+                        if ft.is_error() { Type::Error } else { okp.ty() }
+                    }
+                    "Result.ErrorOr" => {
+                        let [r, fallback] = args else {
+                            self.error(module, span, format!("`{name}` expects two arguments"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let rt = self.check_expr(r, None);
+                        let Type::InlineSum(InlineSum::Result(_, errp)) = rt else {
+                            if !rt.is_error() {
+                                self.error(module, r.span, format!(
+                                    "`{name}` expects a Result operand, found `{rt}`"
+                                ));
+                            }
+                            return Some(Type::Error);
+                        };
+                        let ft = self.check_expr(fallback, Some(&errp.ty()));
+                        if ft.is_error() { Type::Error } else { errp.ty() }
+                    }
+                    _ => {
+                        self.error(module, span, format!("builtin namespace `Result` has no function `{}`", &name[7..]));
+                        Type::Error
+                    }
+                }
+            }
             _ => return None,
         };
         if args.iter().filter_map(|arg| self.types.get(arg.id as usize))
@@ -6922,11 +7071,40 @@ fn general_memview_async_crossing_is_rejected_and_sync_copy_returns() {
     reject("async fn make() -> memview { return b\"ab\".View(); } fn main() {}",
         "E_VIEW_ASYNC");
     // Healthy controls: a sync helper may return a copied bytes snapshot or a
-    // memview over its own buffer; an async scalar function stays clean.
+    // memview over a borrowed parameter; an async scalar function stays clean.
     check("fn snapshot(b: bytes) -> bytes { return b.Slice(0, 1); }
            async fn step(n: int32) -> int32 { return n + 1; } fn main() {}").unwrap();
-    check("fn read(v: memview) -> int32 { return v.Get(0); }
-           fn make() -> memview { return b\"ab\".View(); } fn main() {}").unwrap();
+    check("fn read(v: memview) -> int32 { return v.Get(0); } fn main() {}").unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn local_derived_memview_escape_is_rejected() {
+    let check = |source: &str| {
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+    };
+    let reject = |source: &str| {
+        let errors = check(source).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some("E_VIEW_ESCAPE")),
+            "{source}: {errors:?}");
+    };
+    // A view over a literal temporary cannot leave the function body.
+    reject("fn make() -> memview { return b\"ab\".View(); } fn main() {}");
+    reject("fn make_sub() -> memview { return b\"abcd\".View().Sub(0, 2); } fn main() {}");
+    // A view over a local bytes buffer is dropped with the local on return.
+    reject("fn local() -> memview { let t = b\"abc\"; return t.View(); } fn main() {}");
+    reject("fn local_sub() -> memview { let t = b\"abcd\"; return t.View().Sub(0, 2); } fn main() {}");
+    // A raw view cannot be stored in a module-level global.
+    reject("let g: memview = b\"abc\".View(); fn main() {}");
+
+    // Allowed: identity return of a borrowed parameter view.
+    check("fn read(v: memview) -> memview { return v; } fn main() {}").unwrap();
+    // Allowed: a view over a function-owned bytes parameter.
+    check("fn over_param(b: bytes) -> memview { return b.View(); } fn main() {}").unwrap();
+    // Allowed: a global view over another global owner.
+    check("let owner = b\"abc\"; let g: memview = owner.View(); fn main() {}").unwrap();
+    // Allowed: an owned byte copy escapes freely.
+    check("fn snapshot(b: bytes) -> bytes { return b.Slice(0, 2); } fn main() {}").unwrap();
 }
 
 fn type_has_erased_param(ty: &Type) -> bool {

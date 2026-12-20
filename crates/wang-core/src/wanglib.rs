@@ -339,6 +339,20 @@ pub fn open_bytes_for_consumer(
     decode(bytes, consumer)
 }
 
+/// Decode an archive and admit it against the host's active module policy.
+/// `None` host policy keeps the archive's own baked-policy/ceiling checks; a
+/// narrow host policy rejects, and a wide host policy cannot cross the archive
+/// ceiling.
+pub fn open_bytes_for_host(
+    bytes: &[u8],
+    host_policy: Option<&ModulePolicy>,
+    profile: Option<&str>,
+) -> Result<LibPackage, String> {
+    let package = open_bytes_for_consumer(bytes, ArchiveConsumer::Interpreter)?;
+    package.check_host_admission(host_policy, profile)?;
+    Ok(package)
+}
+
 fn validate_mobile_program(program: &CheckedProject) -> Result<(), String> {
     if program.functions.values().any(|f| f.dll.is_some()) {
         return Err("E_MOBILE_NATIVE: DLL imports are not allowed in mobile archives".into());
@@ -420,11 +434,16 @@ pub struct CheckedEmbedArchive {
 pub fn open_embed_archive_for_install(
     bytes: &[u8],
     packages: Option<&crate::driver::EmbedPackageCeiling>,
+    host_policy: Option<&ModulePolicy>,
+    profile: Option<&str>,
 ) -> Result<CheckedEmbedArchive, EmbedArchiveOpenError> {
     let package = open_embed_archive_diagnostics(bytes, packages)?;
     if let Some(ceiling) = packages {
         ceiling.check(&package.program).map_err(EmbedArchiveOpenError::Checked)?;
     }
+    package
+        .check_host_admission(host_policy, profile)
+        .map_err(EmbedArchiveOpenError::Archive)?;
     Ok(CheckedEmbedArchive { package, retain_policy: packages.is_some() })
 }
 
@@ -564,6 +583,60 @@ impl LibPackage {
         }
         Ok(())
     }
+
+    /// Intersection of the host's active allow list and the archive's own
+    /// ceiling. The host may narrow admission, but cannot grant a module the
+    /// archive was not built with; an open archive (default policy) carries no
+    /// ceiling, so only the host policy restricts it.
+    pub fn host_admission_allowed(
+        &self,
+        host_policy: Option<&ModulePolicy>,
+        profile: Option<&str>,
+    ) -> Option<BTreeSet<String>> {
+        let host = host_policy
+            .filter(|p| !p.is_default())
+            .map(|p| p.effective_allow(profile));
+        let ceiling = self.runtime_capability_ceiling();
+        match (host, ceiling) {
+            (None, None) => None,
+            (Some(h), None) => Some(h),
+            (None, Some(c)) => Some(c),
+            (Some(h), Some(c)) => Some(h.intersection(&c).cloned().collect()),
+        }
+    }
+
+    /// Embedder/native-host admission: every required or referenced module must
+    /// be permitted by both the host policy and the archive ceiling. A host
+    /// policy narrower than the ceiling rejects; a host policy wider than the
+    /// ceiling still cannot cross it. `None` host policy keeps the archive's
+    /// own baked-policy/ceiling checks.
+    pub fn check_host_admission(
+        &self,
+        host_policy: Option<&ModulePolicy>,
+        profile: Option<&str>,
+    ) -> Result<(), String> {
+        let allowed = self.host_admission_allowed(host_policy, profile);
+        let host_allow = host_policy
+            .filter(|p| !p.is_default())
+            .map(|p| p.effective_allow(profile));
+        let ceiling = self.runtime_capability_ceiling();
+        let label = profile.unwrap_or("default");
+        let declared = self.required.iter().map(String::as_str);
+        for module in declared.chain(self.program.referenced_capabilities()) {
+            let Some(allowed) = &allowed else { continue };
+            if allowed.contains(module) { continue }
+            let denied_by_host = host_allow.as_ref().is_some_and(|h| !h.contains(module));
+            let crosses_ceiling = ceiling.as_ref().is_some_and(|c| !c.contains(module));
+            let reason = match (denied_by_host, crosses_ceiling) {
+                (true, true) => format!("host policy and archive ceiling (profile {label})"),
+                (true, false) => format!("host policy profile {label}"),
+                (false, true) => format!("archive ceiling (profile {label})"),
+                (false, false) => format!("policy profile {label}"),
+            };
+            return Err(format!("module {module} not allowed by {reason}"));
+        }
+        Ok(())
+    }
 }
 
 fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {
@@ -700,8 +773,8 @@ fn main() {
         assert!(bytes.starts_with(b"WANGLIB\x02"));
         assert!(open(&out).is_err());
         assert!(ArchiveWatch::open_observed(&out).is_err());
-        assert!(open_fresh_cli_archive(&out, Some("default")).is_err());
-        let packet = open_fresh_cli_archive(&out, None).unwrap();
+        assert!(open_fresh_cli_archive(&out, Some("default"), None).is_err());
+        let packet = open_fresh_cli_archive(&out, None, None).unwrap();
         fs::write(&entry, "fn main() { Assert(false); }").unwrap();
         pack();
         assert!(fs::read(&out).unwrap().starts_with(MAGIC));
@@ -715,7 +788,7 @@ fn main() {
         let path = case.0.join("artifact.wanglib");
         fs::write(&path, b"WANGLIB\x02{").unwrap();
 
-        let typed = open_fresh_cli_archive_diagnostics(&path, None).err().unwrap();
+        let typed = open_fresh_cli_archive_diagnostics(&path, None, None).err().unwrap();
         assert_eq!(typed.len(), 1);
         assert_eq!(typed[0].code.as_deref(), Some("E_ARCHIVE_TYPED_FORMAT"));
         let row: serde_json::Value = serde_json::from_str(&typed[0].json_line()).unwrap();
@@ -723,16 +796,16 @@ fn main() {
         assert!(row["line"].is_null());
         assert!(!typed[0].message.contains(&*case.0.to_string_lossy()));
 
-        let denied = open_fresh_cli_archive_diagnostics(&path, Some("other")).err().unwrap();
+        let denied = open_fresh_cli_archive_diagnostics(&path, Some("other"), None).err().unwrap();
         assert_eq!(denied[0].code.as_deref(), Some("E_MODULE_DENIED"));
         assert!(denied[0].span.is_none());
 
         fs::write(&path, b"WANGLIB\x01{").unwrap();
-        let ordinary = open_fresh_cli_archive_diagnostics(&path, None).err().unwrap();
+        let ordinary = open_fresh_cli_archive_diagnostics(&path, None, None).err().unwrap();
         assert_eq!(ordinary.len(), 1);
         assert!(ordinary[0].code.is_none());
         assert_eq!(ordinary[0].message, open(&path).err().unwrap());
-        assert_eq!(ordinary[0].message, open_fresh_cli_archive(&path, None).err().unwrap());
+        assert_eq!(ordinary[0].message, open_fresh_cli_archive(&path, None, None).err().unwrap());
     }
 
 

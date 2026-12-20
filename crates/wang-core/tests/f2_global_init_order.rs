@@ -10,7 +10,7 @@ fn self_and_forward_reads_of_required_globals_are_rejected_at_the_use() {
     for (source, read) in [
         ("let view: memview = view; fn main() {}", "view"),
         (
-            "let a: memview = later; let later: memview = b\"\".View(); fn main() {}",
+            "let a: memview = later; let later_src = b\"\"; let later: memview = later_src.View(); fn main() {}",
             "later",
         ),
     ] {
@@ -35,7 +35,8 @@ class Reader {
 }
 let reader = new Reader { unused: 0 };
 let observed: int32 = wrapper(true);
-let later: memview = b"wang".View();
+let later_src = b"wang";
+let later: memview = later_src.View();
 fn wrapper(take_branch: bool) -> int32 {
     if (take_branch) { return one_more(1); }
     return 0;
@@ -85,7 +86,8 @@ fn main() {{
                 (
                     "shared.wang".into(),
                     r#"
-pub let backing: memview = b"wang".View();
+pub let backing_src = b"wang";
+pub let backing: memview = backing_src.View();
 pub let scalar: int = 7;
 pub fn size() -> int32 { return backing.Len(); }
 "#
@@ -119,9 +121,11 @@ fn existing_scalar_defaults_and_reachable_store_order_still_run() {
     let code = r#"
 let numeric_snapshot: int = read_scalar();
 var scalar: int = 7;
-let ready: memview = b"abc".View();
+let ready_src = b"abc";
+let ready: memview = ready_src.View();
 let written: int32 = write_without_reading();
-var later: memview = b"wang".View();
+var later_src = b"wang";
+var later: memview = later_src.View();
 fn read_scalar() -> int {
     return scalar;
 }
@@ -158,7 +162,8 @@ fn a_local_named_like_a_later_global_is_not_a_global_read() {
     let program = checked(
         r#"
 let early: int32 = helper();
-let later: memview = b"wang".View();
+let later_src = b"wang";
+let later: memview = later_src.View();
 fn helper() -> int32 {
     let later = b"safe".View();
     return later.Len();
@@ -177,7 +182,8 @@ fn main() { Io.Println(early); }
 fn detached_body_is_later_but_its_evaluated_argument_is_not() {
     let program = r#"
 let kickoff: int32 = setup();
-let later: memview = b"wang".View();
+let later_src = b"wang";
+let later: memview = later_src.View();
 fn worker(n: int32) { Io.Println(later.Len() + n); }
 fn setup() -> int32 {
     wang func worker(1);
@@ -240,7 +246,7 @@ fn boolean_match_initialization_preserves_reachable_reads_and_exact_spans() {
     ] {
         let source = format!(
             "var decision: bool = false; let early: int32 = {expr}; \
-             let later: memview = b\"wang\".View(); fn main() {{}}"
+             let view_backing = b\"wang\"; let later: memview = view_backing.View(); fn main() {{}}"
         );
         let issues = checked(&source).unwrap_err();
         assert_eq!(issues.len(), 1, "{expr}: {issues:?}");
@@ -256,7 +262,8 @@ fn boolean_match_initialization_preserves_reachable_reads_and_exact_spans() {
 fn boolean_match_initialization_reports_only_the_reachable_helper() {
     let source = r#"
 let early: int32 = inspect();
-let later: memview = b"wang".View();
+let later_src = b"wang";
+let later: memview = later_src.View();
 fn inspect() -> int32 {
     return match (false) {
         true if (dead_guard()) => 1,

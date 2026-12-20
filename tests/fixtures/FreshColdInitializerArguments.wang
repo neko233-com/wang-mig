@@ -19,7 +19,8 @@ fn inspect(reader: Reader, offset: int32) -> int32 {
 // This string root is legal but ends the separate constructive prefix proof.
 let audit_label = "ready";
 let before: int32 = inspect(new Eager { bias: 10 }, 2);
-let later: memview = b"ab".View();
+let later_src = b"ab";
+let later: memview = later_src.View();
 let after: int32 = inspect(new Deferred { bias: 20 }, 1);
 
 fn main() {

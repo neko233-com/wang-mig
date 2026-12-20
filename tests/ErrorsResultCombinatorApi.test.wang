@@ -1,0 +1,53 @@
+// Result 组合子内置契约：IsOk/IsErr/UnwrapOr/ErrorOr 在 VM 与 native(AOT)
+// 双端对拍。组合子不接收闭包，只判别 inline Result 的变体并取出标量载荷。
+// 可恢复失败仍走 Result；越界/除零等边界违规由 E_TRAP_* 诊断码覆盖。
+
+fn ok_int() -> Result<int32, int16> {
+    return Result.Ok(42);
+}
+
+fn err_int() -> Result<int32, int16> {
+    return Result.Error(-7);
+}
+
+fn ok_flag() -> Result<bool, int32> {
+    return Result.Ok(true);
+}
+
+fn err_flag() -> Result<bool, int32> {
+    return Result.Error(2);
+}
+
+@Test
+fn int_result_combinators_select_ok_payload_or_fallback() {
+    let a = ok_int();
+    Assert(Result.IsOk(a));
+    Assert(!Result.IsErr(a));
+    AssertEq(Result.UnwrapOr(a, 0), 42);
+    AssertEq(Result.ErrorOr(a, -1), -1);
+
+    let b = err_int();
+    Assert(!Result.IsOk(b));
+    Assert(Result.IsErr(b));
+    AssertEq(Result.UnwrapOr(b, 0), 0);
+    AssertEq(Result.ErrorOr(b, -1), -7);
+}
+
+@Test
+fn bool_result_combinators_preserve_flag_payload() {
+    let a = ok_flag();
+    Assert(Result.IsOk(a));
+    AssertEq(Result.UnwrapOr(a, false), true);
+    AssertEq(Result.ErrorOr(a, -1), -1);
+
+    let b = err_flag();
+    Assert(Result.IsErr(b));
+    AssertEq(Result.UnwrapOr(b, false), false);
+    AssertEq(Result.ErrorOr(b, -1), 2);
+}
+
+fn main() {
+    int_result_combinators_select_ok_payload_or_fallback();
+    bool_result_combinators_preserve_flag_payload();
+    Io.Println("Result combinator API passed");
+}

@@ -34,7 +34,7 @@ fn all_three_checked_paths_visit_the_selected_method_and_its_false_gate() {
 fn an_opaque_prefix_cannot_resume_the_constructive_trace() {
     let prefix = "extern fn foreign_value() -> int32; let unavailable = foreign_value();";
     let source = cases::insert(ORIGINAL, &format!("{prefix}\n{}", cases::setup("false", "5", "number()")));
-    let later = "let later: memview = b\"ab\".View();";
+    let later = "let later_src = b\"ab\";\nlet later: memview = later_src.View();";
     let source = source.replacen(later, "", 1)
         .replacen("let result = inspect();", &format!("{later}\nlet result = inspect();"), 1);
     let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();

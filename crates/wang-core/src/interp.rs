@@ -1342,7 +1342,8 @@ impl<H: Host> Vm<H> {
         // namespace at call time. The open default (`None`) stays unrestricted.
         if let Some(allowed) = &self.allowed_modules {
             let root = name.split('.').next().unwrap_or(name);
-            if !allowed.contains(root) {
+            let token = crate::ffi::root_capability(root);
+            if !allowed.contains(token) {
                 return Err(RuntimeError::new(
                     module,
                     span,
@@ -1499,7 +1500,29 @@ impl<H: Host> Vm<H> {
         &mut self,
         archive: crate::wanglib::ObservedArchive,
     ) -> Result<(), LoadFailure> {
-        let policy = ReloadPolicy::Archive(archive.package().runtime_capability_ceiling());
+        self.load_owned_observed_archive_with_host(archive, None, None)
+    }
+
+    /// Observed owned archive admitted against the host project's module
+    /// policy. The installed policy is the host/ceiling intersection; a
+    /// denied module fails preflight with `E_MODULE_DENIED`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn load_owned_observed_archive_with_host(
+        &mut self,
+        archive: crate::wanglib::ObservedArchive,
+        host_policy: Option<&crate::manifest::ModulePolicy>,
+        profile: Option<&str>,
+    ) -> Result<(), LoadFailure> {
+        let package = archive.package().clone();
+        package
+            .check_host_admission(host_policy, profile)
+            .map_err(|message| {
+                LoadFailure::Preflight(vec![Diagnostic::error_code(
+                    None, Span::default(), "E_MODULE_DENIED", message,
+                )])
+            })?;
+        let policy = ReloadPolicy::Archive(package.host_admission_allowed(host_policy, profile));
         let (program, image) = archive.into_program();
         self.load_for_owned_archive_with_image(program, policy, Some(image))
     }
@@ -4550,12 +4573,7 @@ impl<H: Host> Vm<H> {
 
     fn numeric_failure(&mut self, module: usize, span: Span, trap: NumericTrap) -> RuntimeError {
         let message = trap.message();
-        let code = match trap {
-            NumericTrap::ZeroDivisor => crate::trap::DIV_ZERO,
-            NumericTrap::UnorderedComparison => crate::trap::NAN_ORDER,
-            NumericTrap::InvalidFma32Carrier => crate::trap::FMA32_CARRIER,
-        };
-        let mut error = RuntimeError::new(module, span, message).with_code(code);
+        let mut error = RuntimeError::new(module, span, message).with_code(trap.diagnostic_code());
         error.captured_task_panic = self.capture_task_panic(message);
         error
     }

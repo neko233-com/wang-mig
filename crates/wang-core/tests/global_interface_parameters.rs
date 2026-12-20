@@ -94,7 +94,8 @@ fn rebound_arguments_skipped_calls_and_operand_precedence_are_preserved() {
     let source = project(
         r#"fn inspect(r: Reader, n: int32) -> int32 { return r.sample(n); }
            let result = inspect(replica, input.Len());
-           let input: memview = b"x".View();"#,
+           let input_src = b"x";
+           let input: memview = input_src.View();"#,
     );
     let issue = refusal(&source, "input", &[]);
     assert!(issue.notes[0].contains("`input` has no valid default"));

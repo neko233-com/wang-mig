@@ -21,8 +21,8 @@ fn forward(item: Reader) -> int32 { return read_via(item); }
 "#;
 
 const TRIGGER: &str = "inspect(ready.Len() > 0)";
-const READY: &str = r#"let ready: memview = b"x".View();"#;
-const LATER: &str = r#"let later: memview = b"four".View();"#;
+const READY: &str = r#"let ready_src = b"x"; let ready: memview = ready_src.View();"#;
+const LATER: &str = r#"let later_src = b"four"; let later: memview = later_src.View();"#;
 const SAFE_BRANCH: &str = r#"
     var reader: Reader = new Early { bias: 1 };
     if (pick) { reader = new Alternate { bias: 2 }; }

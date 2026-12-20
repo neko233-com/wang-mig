@@ -2,7 +2,12 @@
 //! These unsigned bytes identify no publisher. They can restrict, but never
 //! extend, the stock executor's own capability set.
 use super::*;
-use crate::{host::StdHost, manifest::Project, source::Diagnostic, Vm};
+use crate::{
+    host::StdHost,
+    manifest::{ModulePolicy, Project},
+    source::Diagnostic,
+    Vm,
+};
 use std::io::Read;
 
 const COLD: &[u8; 8] = b"WANGLIB\x02";
@@ -93,7 +98,12 @@ fn encode(header: &LibHeader) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
+fn verify(
+    bytes: &[u8],
+    host: &BTreeSet<String>,
+    allow_deadline: bool,
+    host_policy: Option<&ModulePolicy>,
+) -> Result<FreshCliArchive, OpenFailure> {
     if bytes.len() > LIMIT {
         return Err(OpenFailure::typed("E_ARCHIVE_TYPED_SIZE", "typed .wanglib exceeds 1 MiB"));
     }
@@ -113,6 +123,10 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
     if !h.policy.is_default() {
         let baked = h.policy.effective_allow(None);
         allowed.retain(|name| baked.contains(name));
+    }
+    if let Some(host_policy) = host_policy {
+        let host_allow = host_policy.effective_allow(None);
+        allowed.retain(|name| host_allow.contains(name));
     }
     let program = crate::driver::check_typed_cold_snapshot(&h.entry, &h.files[0].source, &allowed, allow_deadline)
         .map_err(OpenFailure::from_snapshot)?;
@@ -186,7 +200,12 @@ fn verify(bytes: &[u8], host: &BTreeSet<String>, allow_deadline: bool) -> Result
     })
 }
 
-fn read_once(mut file: File, profile: Option<&str>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
+fn read_once(
+    mut file: File,
+    profile: Option<&str>,
+    allow_deadline: bool,
+    host_policy: Option<&ModulePolicy>,
+) -> Result<FreshCliArchive, OpenFailure> {
     let mut bytes = Vec::new();
     Read::by_ref(&mut file).take(COLD.len() as u64).read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
     if bytes.as_slice() == COLD {
@@ -195,12 +214,16 @@ fn read_once(mut file: File, profile: Option<&str>, allow_deadline: bool) -> Res
         }
         file.take((LIMIT + 1 - COLD.len()) as u64)
             .read_to_end(&mut bytes).map_err(|e| OpenFailure::typed("E_ARCHIVE_TYPED_IO", e.to_string()))?;
-        return verify(&bytes, &ceiling(), allow_deadline);
+        return verify(&bytes, &ceiling(), allow_deadline, host_policy);
     }
     if bytes.as_slice() == MAGIC {
         file.read_to_end(&mut bytes).map_err(|e| OpenFailure::Legacy(e.to_string()))?;
     }
-    let package = open_bytes(&bytes).map_err(OpenFailure::Legacy)?;
+    let package = open_bytes_for_consumer(&bytes, ArchiveConsumer::Interpreter)
+        .map_err(OpenFailure::Legacy)?;
+    package
+        .check_host_admission(host_policy, profile)
+        .map_err(|message| OpenFailure::typed("E_MODULE_DENIED", message))?;
     Ok(FreshCliArchive {
         banner: format!("[wanglib] installed {} v{} ({} module(s), entry {})",
             package.name, package.display_version(), package.program.modules.len(), package.entry),
@@ -208,26 +231,33 @@ fn read_once(mut file: File, profile: Option<&str>, allow_deadline: bool) -> Res
     })
 }
 
-fn read_path(path: &Path, profile: Option<&str>, allow_deadline: bool) -> Result<FreshCliArchive, OpenFailure> {
+fn read_path(
+    path: &Path,
+    profile: Option<&str>,
+    allow_deadline: bool,
+    host_policy: Option<&ModulePolicy>,
+) -> Result<FreshCliArchive, OpenFailure> {
     let file = File::open(path).map_err(|e| OpenFailure::Legacy(format!("cannot read {}: {e}", path.display())))?;
-    read_once(file, profile, allow_deadline).map_err(|error| match error {
+    read_once(file, profile, allow_deadline, host_policy).map_err(|error| match error {
         OpenFailure::Legacy(message) => OpenFailure::Legacy(format!("{}: {message}", path.display())),
         typed => typed,
     })
 }
 
 #[doc(hidden)]
-pub fn open_fresh_cli_archive(path: &Path, profile: Option<&str>) -> Result<FreshCliArchive, String> {
-    read_path(path, profile, false).map_err(OpenFailure::into_text)
+pub fn open_fresh_cli_archive(
+    path: &Path, profile: Option<&str>, host_policy: Option<&ModulePolicy>,
+) -> Result<FreshCliArchive, String> {
+    read_path(path, profile, false, host_policy).map_err(OpenFailure::into_text)
 }
 
 /// Share the exact opener while preserving typed admission error codes and
 /// coordinates in the virtual archive source, not the host filesystem.
 #[doc(hidden)]
 pub fn open_fresh_cli_archive_diagnostics(
-    path: &Path, profile: Option<&str>,
+    path: &Path, profile: Option<&str>, host_policy: Option<&ModulePolicy>,
 ) -> Result<FreshCliArchive, Vec<Diagnostic>> {
-    read_path(path, profile, false).map_err(open_diagnostics)
+    read_path(path, profile, false, host_policy).map_err(open_diagnostics)
 }
 
 /// Opaque from-file origin for the stock one-shot archive command. No
@@ -241,15 +271,17 @@ impl FreshCliRunArchive {
 }
 
 #[doc(hidden)]
-pub fn open_fresh_cli_run_archive(path: &Path, profile: Option<&str>) -> Result<FreshCliRunArchive, String> {
-    read_path(path, profile, true).map(FreshCliRunArchive).map_err(OpenFailure::into_text)
+pub fn open_fresh_cli_run_archive(
+    path: &Path, profile: Option<&str>, host_policy: Option<&ModulePolicy>,
+) -> Result<FreshCliRunArchive, String> {
+    read_path(path, profile, true, host_policy).map(FreshCliRunArchive).map_err(OpenFailure::into_text)
 }
 
 #[doc(hidden)]
 pub fn open_fresh_cli_run_archive_diagnostics(
-    path: &Path, profile: Option<&str>,
+    path: &Path, profile: Option<&str>, host_policy: Option<&ModulePolicy>,
 ) -> Result<FreshCliRunArchive, Vec<Diagnostic>> {
-    read_path(path, profile, true).map(FreshCliRunArchive).map_err(open_diagnostics)
+    read_path(path, profile, true, host_policy).map(FreshCliRunArchive).map_err(open_diagnostics)
 }
 
 fn open_diagnostics(error: OpenFailure) -> Vec<Diagnostic> {
@@ -277,7 +309,8 @@ pub fn pack_cli_server(
         let bytes = encode(&header)?;
         // Reparse exactly what would be published, under the original
         // effective policy as well as its serialized snapshot.
-        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host), true).map_err(OpenFailure::into_text)?;
+        verify(&bytes, build.allowed_modules.as_ref().unwrap_or(&host), true, None)
+            .map_err(OpenFailure::into_text)?;
         bytes
     } else {
         encode_for_target(&build, ArchiveTarget::Server)?

@@ -59,7 +59,7 @@ impl Fixture {
     }
 
     fn check(&self, path: &str, all: bool) -> Result<(), String> {
-        cmd_check(&self.0.join(path), all, None, "text", false)
+        cmd_check(&self.0.join(path), all, None, "text", crate::inspect::OwnershipMode::Relaxed)
     }
 
     fn build(&self, path: &str, all: bool) -> Result<(), String> {

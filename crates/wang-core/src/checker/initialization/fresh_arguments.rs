@@ -92,7 +92,7 @@ mod tests {
     const SOURCE: &str = include_str!("../../../../../tests/fixtures/ColdReadonlyInterfaceField.wang");
 
     fn has_exact_field_proof(text: &str) -> bool {
-        let later = "let later: memview = b\"four\".View();\n";
+        let later = "let later_src = b\"four\";\nlet later: memview = later_src.View();\n";
         let normalized = text.replacen(later, "", 1)
             .replacen("let direct =", &format!("{later}let direct ="), 1);
         let project = crate::driver::build_sources(

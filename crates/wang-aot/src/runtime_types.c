@@ -115,16 +115,21 @@ static void *t_alloc(uint64_t n) {
 }
 #endif
 
-/* Mirrors runtime.c WangStr: data, len, cap. */
+/* Mirrors runtime.c WangStr: data, len, cap. A view additionally records its
+ * ultimate owner header and the owner length snapshot taken at creation;
+ * byte owners link themselves, immutable strings leave the owner link null. */
 typedef struct TWangStr {
     char *data;
 #if defined(WANG_FREESTANDING)
     t_u64 len;
     t_u64 cap;
+    t_u64 owner_len;
 #else
     size_t len;
     size_t cap;
+    size_t owner_len;
 #endif
+    struct TWangStr *owner;
 } TWangStr;
 
 typedef struct WangObj {
@@ -355,6 +360,8 @@ static int64_t t_join_strings(int64_t h, const TWangStr *sep, int brackets) {
     TWangStr *out = (TWangStr *)t_alloc(sizeof(TWangStr));
     out->data = (char *)t_alloc((t_u64)total + 1u);
     out->len = (t_u64)total;
+    out->owner = 0;
+    out->owner_len = 0;
     out->cap = (t_u64)total;
 
     int64_t off = 0;
@@ -399,7 +406,7 @@ slot_t wang_list_pop(int64_t h) {
 slot_t wang_list_get(int64_t h, int64_t i) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
-        wang_fail("get index out of bounds", sizeof("get index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] get index out of bounds", sizeof("[E_TRAP_BOUNDS] get index out of bounds") - 1);
         return 0;
     }
     return s->items[i];
@@ -408,7 +415,7 @@ slot_t wang_list_get(int64_t h, int64_t i) {
 void wang_list_set(int64_t h, int64_t i, slot_t slot) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
-        wang_fail("set index out of bounds", sizeof("set index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] set index out of bounds", sizeof("[E_TRAP_BOUNDS] set index out of bounds") - 1);
         return;
     }
     s->items[i] = slot;
@@ -561,7 +568,7 @@ slot_t wang_arena_ref_get(int64_t h) {
 void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || i < 0 || i > s->len) {
-        wang_fail("insert index out of bounds", sizeof("insert index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] insert index out of bounds", sizeof("[E_TRAP_BOUNDS] insert index out of bounds") - 1);
         return;
     }
     t_seq_grow(s);
@@ -575,7 +582,7 @@ void wang_list_insert(int64_t h, int64_t i, slot_t slot) {
 slot_t wang_list_remove(int64_t h, int64_t i) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || i < 0 || i >= s->len) {
-        wang_fail("remove index out of bounds", sizeof("remove index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] remove index out of bounds", sizeof("[E_TRAP_BOUNDS] remove index out of bounds") - 1);
         return 0;
     }
     slot_t out = s->items[i];
@@ -673,7 +680,7 @@ slot_t wang_list_last(int64_t h) {
 void wang_list_swap(int64_t h, int64_t i, int64_t j) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || i < 0 || j < 0 || i >= s->len || j >= s->len) {
-        wang_fail("swap index out of bounds", sizeof("swap index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] swap index out of bounds", sizeof("[E_TRAP_BOUNDS] swap index out of bounds") - 1);
         return;
     }
     slot_t tmp = s->items[i];
@@ -1085,6 +1092,8 @@ static TWangStr *t_wstr_new(const char *src, int64_t len) {
     s->data[len] = '\0';
     s->len = (t_u64)len;
     s->cap = (t_u64)len;
+    s->owner = 0;
+    s->owner_len = 0;
     return s;
 }
 
@@ -1221,6 +1230,8 @@ int64_t wang_str_concat_imm(int64_t ah, int64_t bh) {
     s->data[n] = '\0';
     s->len = (t_u64)n;
     s->cap = (t_u64)n;
+    s->owner = 0;
+    s->owner_len = 0;
     return (int64_t)(intptr_t)s;
 }
 
@@ -1837,7 +1848,7 @@ static slot_t t_path_walk(slot_t cur, TWangStr *path, int op) {
                 return 0;
             }
             if (part.index >= (uint64_t)wang_list_len(cur)) {
-                if (remove) T_PATH_ERROR("json array index out of bounds");
+                if (remove) T_PATH_ERROR("[E_TRAP_BOUNDS] json array index out of bounds");
                 return 0;
             }
             if (remove) return wang_list_remove(cur, (int64_t)part.index);
@@ -2655,12 +2666,12 @@ int64_t wang_str_substr(int64_t h, int64_t start, int64_t len) {
     int64_t total_b = (int64_t)s->len;
     int64_t total_c = t_cp_count(s->data, total_b);
     if (start < 0 || len < 0) {
-        const char msg[] = "substr start and length must be non-negative";
+        const char msg[] = "[E_TRAP_BOUNDS] substr start and length must be non-negative";
         wang_fail(msg, sizeof(msg) - 1);
         return 0;
     }
     if (start > total_c) {
-        const char msg[] = "substr start is out of bounds";
+        const char msg[] = "[E_TRAP_BOUNDS] substr start is out of bounds";
         wang_fail(msg, sizeof(msg) - 1);
         return 0;
     }
@@ -3625,6 +3636,8 @@ static TWangStr *t_hex_str(const unsigned char *digest, int64_t n) {
     s->data = buf;
     s->len = (t_u64)(n * 2);
     s->cap = (t_u64)(n * 2);
+    s->owner = 0;
+    s->owner_len = 0;
     return s;
 }
 
@@ -3863,6 +3876,8 @@ int64_t wang_b64_encode(int64_t h) {
     out->data = buf;
     out->len = (t_u64)o;
     out->cap = (t_u64)o;
+    out->owner = 0;
+    out->owner_len = 0;
     return (int64_t)(intptr_t)out;
 }
 
@@ -4390,6 +4405,8 @@ static int64_t t_uuid(int version) {
     for (int i = 0; i <= 36; ++i) s->data[i] = buf[i];
     s->len = 36;
     s->cap = 36;
+    s->owner = 0;
+    s->owner_len = 0;
     return (int64_t)(intptr_t)s;
 }
 
@@ -5617,7 +5634,8 @@ enum {
     T_SYS_FS_SEEK,
     T_SYS_EXEC,      /* 61: unwrapped {code,stdout,stderr} */
     T_FS_EXISTS,     /* 62: plain bool, distinct from Sys.FsExists */
-    T_SYS_FS_READ_HEX_LIMITED = 64 /* 63 is the existing raw buffer read */
+    T_SYS_FS_READ_HEX_LIMITED = 64 /* 63 is the existing raw buffer read */,
+    T_SYS_NET_TRY_CONNECT = 65 /* recoverable connect -> packed Result<bool,int32> */
 };
 
 static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {

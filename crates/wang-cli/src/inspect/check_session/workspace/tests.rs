@@ -92,7 +92,7 @@ fn workspace_session_reports_current_same_name_members_and_recovers_after_edit()
     let input = Input { path: tree.0.clone(), profile: None, json: true };
     let stream = format!("{}{QUIT}{CHECK}", CHECK.repeat(4));
     let mut log = Vec::new();
-    assert_eq!(serve(&input, false, stream.as_bytes(), &mut editor, Some(&mut log)).unwrap(), 1);
+    assert_eq!(serve(&input, crate::inspect::OwnershipMode::Relaxed, stream.as_bytes(), &mut editor, Some(&mut log)).unwrap(), 1);
     assert_eq!(editor.flushes, 4);
     let text = std::str::from_utf8(&editor.transcript).unwrap();
     let frames: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();

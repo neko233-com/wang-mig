@@ -25,6 +25,7 @@ fn configure(tag: int, read_only: bool) {
     if (read_only) { fs.grant("read"); }
 }
 
+@Synchronized
 fn report_access(ch: Channel<int>, tag: int) {
     let caps = fs.caps();
     marker = -77;

@@ -569,7 +569,7 @@ slot_t wang_posix_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     if (op != T_FS_EXISTS && op != 63) return envelope;
     if (!wang_json_as_bool(wang_json_get(envelope, px_string("ok")))) {
         if (op == T_FS_EXISTS) return 0;
-        static const char error[] = "fs: read_byte_buf failed";
+        static const char error[] = "[E_TRAP_IO_UNAVAILABLE] fs: read_byte_buf failed";
         wang_fail(error, sizeof(error) - 1);
         return 0;
     }

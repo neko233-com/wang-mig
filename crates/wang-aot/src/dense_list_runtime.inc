@@ -48,7 +48,7 @@ int64_t wang_dense_i32_len(int64_t h) {
 int64_t wang_dense_i32_get(int64_t h, int64_t index) {
     const TDenseI32 *s = (const TDenseI32 *)(intptr_t)h;
     if (s == 0 || s->items == 0 || index < 0 || index >= (int64_t)s->len) {
-        wang_fail("get index out of bounds", sizeof("get index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] get index out of bounds", sizeof("[E_TRAP_BOUNDS] get index out of bounds") - 1);
         return 0;
     }
     return (int64_t)s->items[index];
@@ -57,7 +57,7 @@ int64_t wang_dense_i32_get(int64_t h, int64_t index) {
 void wang_dense_i32_set(int64_t h, int64_t index, int64_t value) {
     TDenseI32 *s = (TDenseI32 *)(intptr_t)h;
     if (s == 0 || s->items == 0 || index < 0 || index >= (int64_t)s->len) {
-        wang_fail("set index out of bounds", sizeof("set index out of bounds") - 1);
+        wang_fail("[E_TRAP_BOUNDS] set index out of bounds", sizeof("[E_TRAP_BOUNDS] set index out of bounds") - 1);
         return;
     }
     s->items[index] = (TDenseI32Word)value;

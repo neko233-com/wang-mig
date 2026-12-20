@@ -300,6 +300,7 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
         // Sockets: the dispatcher mirrors the interpreter's `net.*` surface so
         // the same program runs natively instead of failing to compile.
         "Net.TcpConnect" => (46, 1),
+        "Net.TryTcpConnect" => (65, 1),
         "Net.TcpListen" => (47, 1),
         "Net.TcpAccept" => (48, 1),
         "Net.TcpSend" | "Net.TcpSendBytes" => (49, 2),
@@ -3988,7 +3989,12 @@ impl<'a> AotCompiler<'a> {
             let outside = builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, length);
             builder.ins().brif(outside, failure, &[], load, &[]);
             builder.switch_to_block(failure);
-            self.emit_checked_task_failure(builder, state, plan.storage.kind().task_bounds_message())?;
+            let bounds_message = plan.storage.kind().task_bounds_message();
+            self.emit_checked_task_failure(
+                builder,
+                state,
+                &format!("[{}] {}", wang_core::trap::BOUNDS, bounds_message),
+            )?;
             // A given helper may also execute outside an opt-in worker;
             // keep its usual error/placeholder in the original getter.
             builder.ins().jump(load, &[]);
@@ -4266,10 +4272,10 @@ impl<'a> AotCompiler<'a> {
                 let [owner, start, end] = operands.as_slice() else {
                     return Err("AOT invalid checked byte window operands".into());
                 };
-                // Existing TWangStr ABI: pointer, length, capacity. The C
+                // TWangStr ABI: data, len, cap, owner_len, owner. The C
                 // build asserts the descriptor size; no bytes are copied.
                 let storage = builder.create_sized_stack_slot(
-                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), storage, 0);
                 let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
@@ -4364,7 +4370,7 @@ impl<'a> AotCompiler<'a> {
                 // mutating its single aligned stack descriptor or deriving a
                 // data pointer. It never publishes that descriptor.
                 let slot = builder.create_sized_stack_slot(
-                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
                 let view = self.bytes_call(builder, 12, &[*owner, *start, *end, address])?;
@@ -4434,12 +4440,12 @@ impl<'a> AotCompiler<'a> {
                 let end = self.expr(builder, state, end)?;
 
                 use cranelift_codegen::ir::{StackSlotData, StackSlotKind};
-                // op12 sets a private, aligned (pointer, length, capacity)
-                // stack descriptor only on success. No source operation or
+                // op12 sets a private, aligned (data, len, cap, owner_len,
+                // owner) stack descriptor only on success. No source operation or
                 // callback runs with that descriptor live. op6 validates its
                 // exact range before producing the separately owned string.
                 let slot = builder.create_sized_stack_slot(
-                    StackSlotData::new(StackSlotKind::ExplicitSlot, 24, 3),
+                    StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3),
                 );
                 let address = builder.ins().stack_addr(self.module.target_config().pointer_type(), slot, 0);
                 let window = self.bytes_call(builder, 12, &[owner, start, end, address])?;
@@ -5675,6 +5681,47 @@ fn map_method(
             let zero = builder.ins().iconst(types::I64, 0);
             return Ok(self.own(builder, 228, zero, None));
         }
+        if matches!(
+            name,
+            "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"
+        ) {
+            use wang_core::types::{InlineSum, InlineVariant};
+            let [r, rest @ ..] = args else {
+                return Err(format!("AOT `{name}` expects its Result operand"));
+            };
+            let rty = self.expr_type(r.id)?;
+            let Type::InlineSum(layout @ InlineSum::Result(..)) = rty else {
+                return Err(format!("AOT `{name}` expects a Result operand, found `{rty}`"));
+            };
+            let rv = self.expr(builder, state, r)?;
+            let fallback = match name {
+                "Result.IsOk" | "Result.IsErr" => None,
+                _ => Some(rest.first().ok_or_else(|| {
+                    format!("AOT `{name}` expects a fallback operand")
+                })?),
+            };
+            match name {
+                "Result.IsOk" => {
+                    return Ok(inline_sum::is_variant(builder, layout, rv, InlineVariant::Ok));
+                }
+                "Result.IsErr" => {
+                    return Ok(inline_sum::is_variant(builder, layout, rv, InlineVariant::Err));
+                }
+                "Result.UnwrapOr" => {
+                    let fv = self.expr(builder, state, fallback.unwrap())?;
+                    let (payload, _) = inline_sum::payload(builder, layout, rv, InlineVariant::Ok)?;
+                    let ok = inline_sum::is_variant(builder, layout, rv, InlineVariant::Ok);
+                    return Ok(builder.ins().select(ok, payload, fv));
+                }
+                "Result.ErrorOr" => {
+                    let fv = self.expr(builder, state, fallback.unwrap())?;
+                    let (payload, _) = inline_sum::payload(builder, layout, rv, InlineVariant::Err)?;
+                    let err = inline_sum::is_variant(builder, layout, rv, InlineVariant::Err);
+                    return Ok(builder.ins().select(err, payload, fv));
+                }
+                _ => unreachable!(),
+            }
+        }
         let byte_op = match name {
             "Bytes.New" => Some(0), "Bytes.FromString" => Some(7),
             "Crypto.HexDecodeBytes" => Some(8),
@@ -5919,7 +5966,7 @@ fn map_method(
                 206..=209 => "wang_frame_codec",
                 200..=205 => if windows { "wang_win_server" } else { "wang_posix_server" },
                 100..=133 => if windows { "wang_win_sync" } else { "wang_posix_sync" },
-                46..=59 => if windows { "wang_win_net" } else { "wang_posix_net" },
+                46..=59 | 65 => if windows { "wang_win_net" } else { "wang_posix_net" },
                 61 if windows => "wang_win_exec",
                 61 if platform == OperatingSystem::Linux => "wang_linux_exec",
                 61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",
@@ -6955,9 +7002,11 @@ fn map_method(
         builder.ins().brif(invalid, error, &[], valid, &[]);
 
         builder.switch_to_block(error);
-        let message = trap.message();
-        self.emit_checked_task_failure(builder, state, message)?;
-        self.emit_fail(builder, message)?;
+        // Mirror the VM CLI diagnostic: `[E_TRAP_*] <message>`. The stable code
+        // is shared with wang-core so native and VM traps agree on the label.
+        let message = format!("[{}] {}", trap.diagnostic_code(), trap.message());
+        self.emit_checked_task_failure(builder, state, &message)?;
+        self.emit_fail(builder, &message)?;
         if state.terminal_scalar_numeric {
             // Only the closed, standalone scalar-loop plan sets this bit.
             // Its runtime fail hook exits the process. Defend that boundary

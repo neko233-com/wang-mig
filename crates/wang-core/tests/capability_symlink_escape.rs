@@ -1,8 +1,11 @@
-//! Real-filesystem symlink escape test (Linux). A link planted inside the
+//! Real-filesystem symlink escape test (Unix/Linux). A link planted inside the
 //! sandbox root that redirects outside must be detected while walking the
 //! path, before any read/normalize touches the target outside the root.
+//!
+//! Windows symlink/junction escape behavior is not covered by this host;
+//! see the capabilities P0 residual gaps report.
 
-#![cfg(not(target_arch = "wasm32"))]
+#![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::symlink;

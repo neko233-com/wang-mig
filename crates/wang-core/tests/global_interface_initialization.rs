@@ -39,7 +39,7 @@ fn stable_alias_chain_reaches_the_actual_reader_through_a_helper() {
 fn operands_still_win_before_reading_inside_the_implementation() {
     let argument = HEALTHY.replace(
         "let early = ready.sample(2);",
-        "let early = replica.sample(input.Len());\nlet input: memview = b\"x\".View();",
+        "let early = replica.sample(input.Len());\nlet view_backing = b\"x\"; let input: memview = view_backing.View();",
     );
     let issue = order_error(&argument, "input");
     assert!(issue.notes[0].contains("`input` has no valid default"));
@@ -67,7 +67,8 @@ let early = replica.sample();
 let skipped = false && selected.sample() > 0;
 var current: Reader = selected;
 let reset = choose();
-let later: memview = b"ab".View();
+let later_src = b"ab";
+let later: memview = later_src.View();
 class Eager implements Reader {
     bias: int32;
     fn sample() -> int32 { return self.bias; }
@@ -129,7 +130,7 @@ fn readonly_interface_field_keeps_holder_and_argument_readiness_first() {
     assert!(error.notes[0].contains("`holder` has no valid default"));
 
     let before_argument = READONLY_FIELD.replacen(regular,
-        "let direct = holder.spare.sample(future.Len());\nlet future: memview = b\"x\".View();", 1);
+        "let direct = holder.spare.sample(future.Len());\nlet backing_x = b\"x\"; let future: memview = backing_x.View();", 1);
     let error = order_error(&before_argument, "future");
     assert!(error.notes[0].contains("`future` has no valid default"));
 

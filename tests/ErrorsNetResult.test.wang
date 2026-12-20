@@ -1,0 +1,26 @@
+// Net 可恢复标量 Result 入口：Net.TryTcpConnect 返回 Result<bool, int32>，
+// 连接被拒/不可达走 Err 而不是 Panic/trap 边界。
+//
+// 注意：native(AOT) 当前尚未实现该可恢复入口的 syscall/打包（见交付说明），
+// 本文件按 VM 路径对拍；AOT 遇到 Net.TryTcpConnect 会给出明确 unsupported 门禁。
+
+@Test
+fn try_tcp_connect_recovers_on_refused_and_loopback_without_trap() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+
+    let ok = Net.TryTcpConnect(addr);
+    Assert(Result.IsOk(ok));
+    AssertEq(Result.UnwrapOr(ok, false), true);
+
+    Net.Close(listener);
+
+    let refused = Net.TryTcpConnect("127.0.0.1:1");
+    Assert(!Result.IsOk(refused));
+    Assert(Result.IsErr(refused));
+}
+
+fn main() {
+    try_tcp_connect_recovers_on_refused_and_loopback_without_trap();
+    Io.Println("Net recoverable connect passed");
+}

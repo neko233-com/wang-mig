@@ -31,9 +31,11 @@ fn select_guarded_reader(prefer: bool, gate: bool) -> int32 {
     return receiver.sample();
 }
 
-let ready: memview = b"abc".View();
+let ready_source = b"abc";
+let ready: memview = ready_source.View();
 let first = select_guarded_reader(ready.Len() > 0, ready.Len() == 3);
-let later: memview = b"four".View();
+let later_source = b"four";
+let later: memview = later_source.View();
 
 fn main() {
     Io.Println(first);

@@ -130,7 +130,8 @@ fn write_window_checks_dead_code_aliases_stores_and_every_operand() {
         let source = format!(r#"
             var other: int32 = 0;
             var separate: byte[] = b"z";
-            var saved: memview = b"s".View();
+            var saved_src = b"s";
+            var saved: memview = saved_src.View();
             fn helper(x: memview) -> int32 {{ return x.Len(); }}
             fn background(x: memview) {{}}
             fn edit(var w: memview) -> int32 {{ {body} return w.Len(); }}

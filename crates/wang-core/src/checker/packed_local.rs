@@ -113,6 +113,7 @@ impl Checker {
                 packed: Some(init.id),
                 class_constructor: None,
                 async_view_origin: None,
+                view_origin: None,
             },
         );
         self.packed_declarations += 1;

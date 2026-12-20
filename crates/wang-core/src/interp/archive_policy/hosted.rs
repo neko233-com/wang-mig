@@ -8,7 +8,28 @@ impl<H: Host> Vm<H> {
         &mut self,
         checked: crate::wanglib::HostedArchive,
     ) -> Result<(), Vec<Diagnostic>> {
-        let policy = ReloadPolicy::HostedArchive(checked.package().runtime_capability_ceiling());
+        self.load_hosted_archive_with_host(checked, None, None)
+    }
+
+    /// Native host archive admitted against the host project's module policy.
+    /// The installed policy is the host/ceiling intersection; a denied module
+    /// fails preflight with `E_MODULE_DENIED`.
+    #[doc(hidden)]
+    pub fn load_hosted_archive_with_host(
+        &mut self,
+        checked: crate::wanglib::HostedArchive,
+        host_policy: Option<&crate::manifest::ModulePolicy>,
+        profile: Option<&str>,
+    ) -> Result<(), Vec<Diagnostic>> {
+        let package = checked.package().clone();
+        package
+            .check_host_admission(host_policy, profile)
+            .map_err(|message| {
+                vec![Diagnostic::error_code(
+                    None, Span::default(), "E_MODULE_DENIED", message,
+                )]
+            })?;
+        let policy = ReloadPolicy::HostedArchive(package.host_admission_allowed(host_policy, profile));
         let (program, image) = checked.0.into_program();
         self.load_with_image(program, false, policy, Some(image))
     }
@@ -66,26 +87,61 @@ mod idle {
     /// no filesystem watcher, main restart, raw Value API, or publisher trust.
     pub struct HostedArchiveSession<H: Host> {
         entry: String,
+        host_policy: Option<crate::manifest::ModulePolicy>,
         vm: Option<Vm<H>>,
     }
 
     impl<H: Host> HostedArchiveSession<H> {
         /// Cold-load the exact caller-trusted bytes after checking the entry.
+        /// The legacy caller passes no host module policy (admission stays open
+        /// beyond the archive's own ceiling).
         pub fn open(host: H, bytes: &[u8], entry: &str) -> Result<Self, Vec<Diagnostic>> {
+            Self::open_with_policy(host, bytes, entry, None)
+        }
+
+        /// Cold-load with the host project's module policy saved for every later
+        /// candidate reload. A denied module fails preflight and leaves the
+        /// current generation untouched.
+        pub fn open_with_policy(
+            host: H,
+            bytes: &[u8],
+            entry: &str,
+            host_policy: Option<&crate::manifest::ModulePolicy>,
+        ) -> Result<Self, Vec<Diagnostic>> {
             let checked = Self::decode(bytes)?;
             Self::checked_entry(&checked.package().program, entry)?;
+            checked
+                .package()
+                .check_host_admission(host_policy, None)
+                .map_err(|message| {
+                    vec![Diagnostic::error_code(None, Span::default(), "E_MODULE_DENIED", message)]
+                })?;
             let mut vm = Vm::new(host);
-            vm.load_hosted_archive(checked)?;
-            Ok(Self { entry: entry.into(), vm: Some(vm) })
+            vm.load_hosted_archive_with_host(checked, host_policy, None)?;
+            Ok(Self {
+                entry: entry.into(),
+                host_policy: host_policy.cloned(),
+                vm: Some(vm),
+            })
         }
 
         /// Install only between calls. On a normal refusal the same generation
-        /// can still run; retrying the exact installed image is a no-op.
+        /// can still run; retrying the exact installed image is a no-op. The
+        /// saved host policy re-admits every candidate before it can replace the
+        /// running module.
         pub fn apply(&mut self, bytes: &[u8]) -> Result<HostedArchiveUpdate, Vec<Diagnostic>> {
             let vm = self.vm.as_ref().ok_or_else(Self::unavailable)?;
             // A bad read/decode or missing entry has not started candidate init.
             let checked = Self::decode(bytes)?;
-            let policy = ReloadPolicy::HostedArchive(checked.package().runtime_capability_ceiling());
+            checked
+                .package()
+                .check_host_admission(self.host_policy.as_ref(), None)
+                .map_err(|message| {
+                    vec![Diagnostic::error_code(None, Span::default(), "E_MODULE_DENIED", message)]
+                })?;
+            let policy = ReloadPolicy::HostedArchive(
+                checked.package().host_admission_allowed(self.host_policy.as_ref(), None),
+            );
             let (project, image) = checked.0.into_program();
             if vm.installed_archive_image == Some(image) {
                 return Ok(HostedArchiveUpdate::Unchanged);

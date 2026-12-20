@@ -18,7 +18,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "memory",
         priority: "P0",
         status: "partial",
-        scope: "显式 Rc/Arc/Weak、Arena；ownership 为可选检查，安全性未闭合。",
+        scope: "显式 Rc/Arc/Weak、Arena；ownership 三态默认 Relaxed（`--ownership` Strict 含 E_BORROW_WRITE/E_MOVE_USE/E_BORROW_ESCAPE），默认管线拒绝 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`/`E_TASK_CAPTURE_UNSAFE`/`E_UNSYNCED_SHARED_WRITE`。",
     },
     Contract {
         id: "layout",
@@ -48,13 +48,13 @@ pub const CONTRACTS: &[Contract] = &[
         id: "errors",
         priority: "P0",
         status: "partial",
-        scope: "有 Diagnostic、Panic、受检任务失败和内联标量 Result；通用错误传播未完成。",
+        scope: "Diagnostic、Panic、受检任务失败和内联标量 Result；新增 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 双端、`Result.Try` 早返回；`Fs.try_exists`/`try_write_text`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect` VM+native 返回 Result<bool,int32>；稳定 `E_TRAP_*` 码在 VM 与 native 消息前缀对齐（`errors_trap_codes` 6、`errors_result_combinators` 3、`Errors*Result*` VM/native 全绿）。",
     },
     Contract {
         id: "memory-order",
         priority: "P0",
-        status: "partial",
-        scope: "已有互斥、通道及受限原子操作，未证明所有数据竞争。",
+        status: "signed",
+        scope: "原子操作显式序或省略缺省 SeqCst（非法序仍拒绝，VM/native `F2MemoryOrderDefaultSeqCst`）；任务内直接写模块级可变全局或写捕获的 class/数组/容器句柄字段/元素/变更器方法无同步证据时编译期拒绝 `E_UNSYNCED_SHARED_WRITE`（通道/原子/Arc/取消令牌/`@Synchronized`/只读/局部/非任务函数放行，`shared_write_rejections` 5、`F2MemoryUnsyncedSharedWrite` VM/native）；取消可见性与先行关系沿用既有通道/原子/任务终态回归。",
     },
     Contract {
         id: "runtime",
@@ -107,8 +107,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "views",
         priority: "P0",
-        status: "partial",
-        scope: "已有 bytes 和受限视图，Simd.Load 返回快照而非借用。",
+        status: "signed",
+        scope: "VM 方法路径 backing 守卫 + 公开 `Bytes.Clear()`；AOT/native 视图头带终极 owner 回指与长度快照，Clear 后旧视图 Get/Set/Sub/AsString 干净 trap（`runtime_c_tests` C 级契约，`ViewsMemviewStale`/`ViewsMemviewBounds`/`ViewsMemview`/`ScopedWriteWindow` VM+native 绿）；本地临时/本地所有者派生 memview 从函数 return 或存全局在编译期报 `E_VIEW_ESCAPE`（`ViewsBorrowEscape` VM/native，参数/全局所有者借用放行）；packed 别名写与跨 async 逃逸既有拒绝回归（`async_view_carriers` 6、`async_view_readonly_field` 5）。",
     },
     Contract {
         id: "determinism",
@@ -131,8 +131,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "capabilities",
         priority: "P0",
-        status: "partial",
-        scope: "模块门控、文件沙箱等按宿主有差异。",
+        status: "signed",
+        scope: "模块令牌 `Ffi`（extern/DLL）与 `NativePointer`（`Ptr.`/`Lib.`）在 check/load/call 三层拒绝且正反例覆盖；反射仅解析已检查声明且禁用内置命名空间返回 `E_MODULE_DENIED`；归档 admission 校验 `required ∪ referenced`。宿主策略 host allow ∩ 归档 ceiling 已接入 CLI cold/watch、embed open/install、hosted/owned 装载与原生插件热候选 apply；Linux 真实 symlink 逃逸拒绝与权限撤销回归绿，`capability_*` 与 `host_policy_admission` 全绿。",
     },
     Contract {
         id: "const-eval",

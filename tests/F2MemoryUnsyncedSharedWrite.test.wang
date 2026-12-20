@@ -1,0 +1,62 @@
+// Memory-order contract: synchronized or isolated shared writes are admitted.
+//
+// The conservative compile-time gate (`E_UNSYNCED_SHARED_WRITE`) rejects a
+// launched worker that writes a module-level mutable global, or a mutable
+// field/element of a captured reference handle, without proven synchronization.
+// This positive fixture covers the admitted paths:
+//   * a worker that writes only a local and hands the result off through a channel;
+//   * a read-only access to a captured array;
+//   * a worker marked `@Synchronized`, whose internal serialization is trusted;
+//   * an ordinary (non-task) function writing a module global on its own thread.
+// The negative matrix (two workers writing the same global, a shared class/list
+// field write through a captured handle) lives in the Rust regression tests.
+
+var counter: int64 = 0;
+var sync_counter: int64 = 0;
+
+// Ordinary non-task function: local-thread global write stays legal.
+fn bump_local() {
+    counter += 1;
+}
+
+// Synchronized worker: the annotation asserts the body is internally serialized,
+// so the gate does not flag its global write. It keeps its own global so the
+// positive fixture does not assert a global mutated across threads.
+@Synchronized
+fn sync_worker(reply: Channel<int64>) {
+    sync_counter += 1;
+    reply.Send(sync_counter);
+}
+
+// Channel-only worker: local accumulator, result handed off through the channel.
+fn channel_worker(n: int64, reply: Channel<int64>) {
+    var acc: int64 = n;
+    acc += 1;
+    reply.Send(acc);
+}
+
+// Read-only captured array access is not a shared write.
+fn read_worker(nums: [int64], reply: Channel<int64>) {
+    reply.Send(nums[0]);
+}
+
+@Test
+fn synchronized_channel_and_local_paths_are_admitted() {
+    let reply: Channel<int64> = Channel.Create(4);
+
+    let ch = Task.Launch(channel_worker, 40, reply);
+    AssertEq(reply.Receive(), 41);
+
+    let sw = Task.Launch(sync_worker, reply);
+    AssertEq(reply.Receive(), 1);
+
+    let rw = Task.Launch(read_worker, [1, 2], reply);
+    AssertEq(reply.Receive(), 1);
+
+    bump_local();
+    AssertEq(counter, 1);
+
+    Assert(ch.Join());
+    Assert(sw.Join());
+    Assert(rw.Join());
+}

@@ -131,7 +131,7 @@ fn typed_intrinsics_preserve_check_vm_and_archive_permissions() {
 
     let native = script(
         "fn main() { let v = Simd.Int32x4(1, 2, 3, 4); Ptr.Null(); }",
-        &["Simd", "Ptr"],
+        &["Simd", "NativePointer"],
     ).unwrap();
     assert!(wanglib::encode_for(&native, "ios").unwrap_err().contains("E_MOBILE_NATIVE"));
 }

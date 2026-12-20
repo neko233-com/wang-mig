@@ -50,7 +50,8 @@ fn main() {
 }
 "#;
     let predicates = r#"
-let minimum: memview = b"x".View();
+let minimum_src = b"x";
+let minimum: memview = minimum_src.View();
 let local = accepts;
 pub let Counter = local;
 fn accepts(value: int32) -> bool { return value > minimum.Len(); }
@@ -75,7 +76,8 @@ fn invoking_an_earlier_global_alias_exposes_the_actual_reader() {
 let registered = reader;
 let selection = registered;
 let observed = probe();
-let later: memview = b"ready".View();
+let later_src = b"ready";
+let later: memview = later_src.View();
 fn reader(item: int32) -> {ret} {{ return {result}; }}
 fn probe() -> int32 {{
     let rows: List<int32> = [1, 2];
@@ -93,7 +95,8 @@ fn unready_callback_operand_wins_before_its_body() {
     let source = r#"
 let observed = probe();
 let registered = reader;
-let later: memview = b"ready".View();
+let later_src = b"ready";
+let later: memview = later_src.View();
 fn reader(item: any) -> bool { return later.Len() > 0; }
 fn probe() -> int32 {
     let rows: List<int32> = [1, 2];
@@ -111,7 +114,8 @@ fn holding_the_value_and_proven_no_invoke_do_not_add_an_edge() {
     check(r#"
 let registered = reader;
 let observed = probe();
-let later: memview = b"ready".View();
+let later_src = b"ready";
+let later: memview = later_src.View();
 fn reader(item: any) -> bool { return later.Len() > 0; }
 fn probe() -> int32 {
     let copy = registered;
@@ -129,7 +133,8 @@ fn an_unproven_mutable_source_is_refused_until_required_slots_are_ready() {
     let source = r#"
 var selected = reader;
 let observed = probe();
-let later: memview = b"ready".View();
+let later_src = b"ready";
+let later: memview = later_src.View();
 fn reader(item: int32) -> bool { return later.Len() > item; }
 fn safe(item: int32) -> bool { return item > 0; }
 fn probe() -> int32 {
@@ -147,8 +152,8 @@ fn main() {}
     assert_eq!(&source[span.start as usize..span.end as usize], "probe()");
     assert!(issue.notes[0].contains("unproven call in `probe`"));
     let ready = source.replace(
-        "let observed = probe();\nlet later: memview = b\"ready\".View();",
-        "let later: memview = b\"ready\".View();\nlet observed = probe();",
+        "let observed = probe();\nlet later_src = b\"ready\";\nlet later: memview = later_src.View();",
+        "let later_src = b\"ready\";\nlet later: memview = later_src.View();\nlet observed = probe();",
     );
     assert_ne!(ready, source);
     check(&ready).unwrap();
@@ -156,7 +161,8 @@ fn main() {}
 
 const MATCHED_CALLBACK: &str = r#"
 let observed = probe();
-let later: memview = b"ready".View();
+let later_src = b"ready";
+let later: memview = later_src.View();
 fn late(value: any) -> bool { return later.Len() > 0; }
 fn safe(value: any) -> bool { return true; }
 fn probe() -> int32 {
@@ -209,8 +215,8 @@ fn finite_callback_choices_keep_unreachable_and_noninvoked_bodies_lazy() {
     check(&held).unwrap();
 
     let ready = src.replace(
-        "let observed = probe();\nlet later: memview = b\"ready\".View();",
-        "let later: memview = b\"ready\".View();\nlet observed = probe();",
+        "let observed = probe();\nlet later_src = b\"ready\";\nlet later: memview = later_src.View();",
+        "let later_src = b\"ready\";\nlet later: memview = later_src.View();\nlet observed = probe();",
     );
     assert_ne!(ready, src);
     check(&ready).unwrap();

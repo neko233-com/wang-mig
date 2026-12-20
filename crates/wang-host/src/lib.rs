@@ -194,9 +194,12 @@ impl OwnedArchiveInput {
     }
 
     fn install<H: wang_core::host::Host>(self, vm: &mut Vm<H>) -> Result<(), LoadFailure> {
+        // The native plugin host has no Wang project manifest of its own, so
+        // there is no host module policy to apply; the archive's own ceiling
+        // remains the admission gate.
         match self {
-            Self::Once(package) => vm.load_owned_archive_package(package),
-            Self::Watched(archive) => vm.load_owned_observed_archive(archive),
+            Self::Once(package) => vm.load_owned_archive_package_with_host(package, None, None),
+            Self::Watched(archive) => vm.load_owned_observed_archive_with_host(archive, None, None),
         }
     }
 }

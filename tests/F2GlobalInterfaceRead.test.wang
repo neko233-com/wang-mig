@@ -33,7 +33,8 @@ let selected: Reader = concrete;
 let replica = selected;
 
 let early = ready.sample(2);
-let later: memview = b"ab".View();
+let later_src = b"ab";
+let later: memview = later_src.View();
 let after = replica.sample(1);
 
 @Test

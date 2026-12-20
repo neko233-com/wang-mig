@@ -6,7 +6,7 @@ use wang_core::{
 
 const BASE: &str = include_str!("../../../tests/fixtures/FreshColdInitializerArguments.wang");
 const BEFORE: &str = "let before: int32 = inspect(new Eager { bias: 10 }, 2);";
-const VIEW: &str = "let later: memview = b\"ab\".View();";
+const VIEW: &str = "let later_src = b\"ab\";\nlet later: memview = later_src.View();";
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".to_owned(), source.to_owned())])
@@ -66,7 +66,7 @@ fn fresh_argument_premature_receiver_has_the_actual_reader_and_declaration() {
 fn fresh_argument_does_not_hide_prior_operand_reads() {
     let source = prepend(
         "let order: int32 = inspect(new Deferred { bias: 20 }, operand.Len());\n\
-         let operand: memview = b\"x\".View();",
+         let operand_backing = b\"x\"; let operand: memview = operand_backing.View();",
     );
     let issue = refused(&source, "operand", "operand");
     assert_eq!(issue.notes.len(), 1, "the direct operand precedes the reader");

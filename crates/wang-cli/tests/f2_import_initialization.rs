@@ -101,7 +101,8 @@ entry = "shared.wang"
     p.write(
         "shared_pkg/shared.wang",
         r#"
-pub let backing: memview = b"wang".View();
+pub let backing_src = b"wang";
+pub let backing: memview = backing_src.View();
 pub let seed: int = 7;
 pub let marked: int = mark();
 fn mark() -> int { Io.Println("shared"); return 1; }
@@ -208,7 +209,8 @@ pub let observed: int = a.seed + 5;
         r#"
 import "b.wang";
 pub let seed: int = 3;
-pub let backing: memview = b"wang".View();
+pub let backing_src = b"wang";
+pub let backing: memview = backing_src.View();
 pub fn size() -> int32 { return backing.Len(); }
 pub fn cycle_value() -> int32 { return b.observed; }
 "#,

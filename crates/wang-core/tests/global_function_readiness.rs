@@ -83,7 +83,8 @@ fn skipped_and_shadowed_reads_or_holding_a_function_are_not_calls() {
 let saved = reads;
 let observed = inspect();
 let predicate = positive;
-let later: memview = b"ok".View();
+let later_src = b"ok";
+let later: memview = later_src.View();
 fn inspect() -> int32 {
     let unused = saved;
     let rows = [0, 1, 2];

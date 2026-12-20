@@ -195,7 +195,11 @@ impl WangEngine {
     }
 
     fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::CheckedEmbedArchive, WangStatus> {
-        wanglib::open_embed_archive_for_install(bytes, self.package_ceiling.as_ref())
+        // The embed ABI v1 carries a package ceiling, not a module policy;
+        // host module admission stays open until the embedder supplies one.
+        wanglib::open_embed_archive_for_install(
+            bytes, self.package_ceiling.as_ref(), None, None,
+        )
             .map_err(|failure| {
                 match failure {
                     wanglib::EmbedArchiveOpenError::Archive(message) => {
@@ -225,7 +229,7 @@ impl WangEngine {
         {
             return WangStatus::Ok;
         }
-        let (status, diagnostics) = match self.vm.load_checked_embed_archive(checked, preserve_hot) {
+        let (status, diagnostics) = match self.vm.load_checked_embed_archive_with_host(checked, preserve_hot, None, None) {
             Ok(()) => {
                 self.installed_archive = self.vm.project().map(|project| {
                     (digest, ValueOrigin::from_project(Some(project)))
