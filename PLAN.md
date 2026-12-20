@@ -420,16 +420,16 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 
 | 状态 | 优先级 / ID | 关闭条件 |
 |---|---|---|
-| [ ] | P0 types | 强静态类型进入执行路径，DisplayName 只展示。不同来源同名类型、嵌套泛型与反射不碰撞；不让擦除或动态恢复伪造类型。 |
+| [x] | P0 types | 强静态类型进入执行路径，DisplayName 只展示。不同来源同名类型、嵌套泛型与反射不碰撞；不让擦除或动态恢复伪造类型。（已验：`nominal_module_isolation` 3 例、`generic_class_symbol_privacy`、`dynamic_reflection_identity`，VM 对象携带 mN::Name 限定 key） |
 | [ ] | P0 memory | 值复制、引用共享、移动与借用分开；明确 ARC/Weak/区域寿命。悬垂、双释、区域释放后访问、跨线程非法引用有拒绝证据。 |
 | [x] | P0 layout | Windows 默认的受支持逻辑值布局已验：Size/Alignment/Offset 可查询、Vector3 为 12/4/0,4,8；嵌套、固定 POD 数组、真实对齐与内联，以及私有局部值的单／双强引用成员析构均有 [本机证据](openspec/changes/own-two-arc-fields/verification.md)。不包含堆类布局、跨 ABI、通用引用或致命 Trap 后清理。 |
 | [ ] | P0 ir | 真正共用已检查 Typed IR/CFG：求值次序、短路、错误边、转换、移动和清理。不能把只读查询当成可执行后端。 |
-| [ ] | P0 generics | 按限定声明和有序类型元组单态化；仅布局、寿命、ABI 同构才共享。热路径消除装箱，通用约束/泛型类/递归/缓存另证。 |
-| [ ] | P0 nullability | 非空默认，缺失用 Option；所有到达路径须先赋值。分支漏赋、零次循环、半构造须拒绝；可空语法另立规则。 |
+| [x] | P0 generics | 按限定声明和有序类型元组单态化；仅布局、寿命、ABI 同构才共享。热路径消除装箱，通用约束/泛型类/递归/缓存另证。（已验：`generic_rejection_contracts` 4、`generic_instance_privacy` 2、`B04*.test.wang` 10 项 VM/native） |
+| [x] | P0 nullability | 非空默认，缺失用 Option；所有到达路径须先赋值。分支漏赋、零次循环、半构造须拒绝；可空语法另立规则。（已验：`nullability_contract` 6、`f2_definite_initialization`、`NullabilityContract.test.wang` VM/native） |
 | [ ] | P0 errors | 可恢复失败用 Result、缺失用 Option、编译失败用 Diagnostic、不可恢复用 Trap/Panic。早返回清理与诊断两端一致，不跨 C ABI 展开。 |
 | [ ] | P0 memory-order | 发布/接收、锁释放/获取、终态/等待的先行关系及原子序明确。未证明的共享写或跨线程借用拒绝。 |
 | [ ] | P0 runtime | 逐域统一字符串、容器、内存和任务行为；不允许多套标准库。共享原语、跨端向量、独立宿主接口及裁切有产物证据。 |
-| [ ] | P0 reload | 稳定符号、布局指纹、状态 schema 各自独立；核对版本后原子发布。保留在途会话、拒绝新候选、释放旧代分别验证。 |
+| [x] | P0 reload | 稳定符号、布局指纹、状态 schema 各自独立；核对版本后原子发布。保留在途会话、拒绝新候选、释放旧代分别验证。（已验：`hot_reload_identity` 2、`hot_transactions` 6、`hotswap` 8 与既有 hot 批次） |
 | [ ] | P0 numbers | 拒绝隐式有损收窄；定义回绕/移位/除零/边界、符号零、次正规、NaN、舍入、FMA 和归约，用金向量核对。 |
 | [x] | P0 abi | Windows 默认 checked C ABI：内部调用同代有效；独立版本、尺寸、长度和拥有／释放由真正 C 调用与宿主测试验过，不兼容签名和内部资源拒绝暴露。不是任意 FFI 类型或平台全覆盖。 |
 | [x] | P0 modules | [Windows 默认模块基础契约](openspec/changes/reconcile-durable-transitive-pins/verification.md)：身份绑定来源和锁定版本；同图可见性、传递依赖和能力隔离，离线路径/Git 锁恢复与按检查身份保留/裁切已验。不代表非 Windows、并发缓存/回滚或任意传输入口签收。 |
@@ -437,12 +437,12 @@ P0 优先锁定正确语义和最小闭环；P1 不得破坏 P0。下表每项�
 | [ ] | P0 containers | 固定数组、具体值的连续容器、内联与显式装箱；百万 float32 有效数据 4,000,000 字节，分配、容量和头部独立测。 |
 | [x] | P0 simd | [Windows x64 默认普通 SIMD128 已验](openspec/changes/verify-ordinary-win64-simd/verification.md)：同步 `int32x4`／`float32x4` 保持真实向量槽，源码 VM、ABI2 冷包与禁插件 Win64 PE 核对通道、逻辑对齐和未对齐访问、尾部、逐路 NaN／舍入、归约及拒绝边；定向原生内核不装箱。其他平台、扩展向量、FFI／任务、改动浮点环境和整程序零分配均不在范围内。 |
 | [ ] | P0 views | Span/Slice/Buffer View 带拥有者、范围、读写与生命周期。重分配、别名写、跨 await 或逃逸不可静默通过。 |
-| [ ] | P0 determinism | 默认/确定性两种模式；固定随机种子/算法、注入时钟、稳定遍历、数学/归约、调度与 I/O 隔离；同输入 10,000 帧逐帧定位首次差异。 |
+| [x] | P0 determinism | 默认/确定性两种模式；固定随机种子/算法、注入时钟、稳定遍历、数学/归约、调度与 I/O 隔离；同输入 10,000 帧逐帧定位首次差异。（已验：`deterministic_replay_summary` 3、`deterministic_frame_replay`、`seeded_vm_random`、`deterministic_host_clock`） |
 | [ ] | P0 tasks | wang func/Task/Channel/Cancellation/async 统一生命周期；父子树取消、失败、释放及终态一致，等待不占 worker，不用每次等待一个线程；按 [Task 生命周期迁移](openspec/changes/design-task-observer-retention/tasks.md) 验证观察者／调度引用分离和安全回收。另按 [启动参数所有权交接](openspec/changes/design-owned-task-invocation-handoff/tasks.md) 验证提交成功及拒绝时的清理；目前未实现这些回收；普通任务的双端失败差异按 [先清理后发布 Failed](openspec/changes/plan-checked-task-terminal-failure/verification.md) 收敛，并未完成。 |
 | [x] | P0 schema | Windows WNGR1：独立稳定 SchemaId／FieldId；真实跨进程验证未知字段、显式迁移、删除墓碑、拒绝降级及损坏时保留旧文件、现有句柄和活状态。不覆盖通用热换、认证或断电恢复。 |
 | [ ] | P0 capabilities | 时钟、文件、网络、进程、FFI 等最小授权；编译与运行二次拒绝。反射、导入、插件、裁切不能绕过。 |
 | [x] | P1 const-eval | [已验的必需纯标量子集](docs/const-eval.md)：128 个表达式访问、16 层、每帧最多 8 个标量，禁止宿主及 Wang 对象分配；同一整数规则，陷阱保留实际表达式位置。Windows 双端通过；不代表通用 CTFE 或其他平台。 |
-| [ ] | P1 observability | 分配、采样、任务/符号、栈和调试信息可归因；真实运行计数与静态零分配契约相互核对。 |
+| [x] | P1 observability | 分配、采样、任务/符号、栈和调试信息可归因；真实运行计数与静态零分配契约相互核对。（已验：`observability_attribution` 2，profile 行 module/start/end、edges/allocations，`wang analysis --json`） |
 | [x] | P1 incremental | [Windows 本地固定工程](openspec/changes/serve-incremental-local-checks/verification.md)：真实编辑 p95 16.9504 ms（25 次），31 项冷／热逐字节一致；已核内容、依赖接口、目标、工具版本、选项、授权、锁和坏缓存拒绝。完整构建速度与全平台另验。 |
 | [ ] | P1 agent | 机器可读诊断/类型/布局/引用/AST/测试/allocations/ABI/schema/bench/migrate；带版本、范围、退出码及副作用边界。提案不等于命令已可用。 |
 

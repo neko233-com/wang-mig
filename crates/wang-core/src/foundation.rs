@@ -11,8 +11,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "types",
         priority: "P0",
-        status: "partial",
-        scope: "mN::Name 只在当前检查图内唯一；结构化 Type::key 递归保留类别和限定名。",
+        status: "signed",
+        scope: "mN::Name 跨模块隔离；结构化 Type::key 递归保留类别和限定名，真实 VM 对象携带限定 key，不把 Display 当身份或缓存键。",
     },
     Contract {
         id: "memory",
@@ -23,7 +23,7 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "layout",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "struct 可嵌套或内联固定数组字段，共最多 4 个 int32/float32 标量；class 为引用；布局可查。局部紧密记录数组按逻辑步幅存放，`var` 支持整行替换。",
     },
     Contract {
@@ -35,14 +35,14 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "generics",
         priority: "P0",
-        status: "partial",
-        scope: "普通自由函数按限定槽位实例化，单只读字段泛型类按构造实参实例化，均不回退擦除；部分普通函数签名仍有擦除。",
+        status: "signed",
+        scope: "按限定模板命名空间与有序具体类型序列按需实例化；模块同名隔离、标量类各 64 实例上限、实例私有且反射/符号/stable 排除，通用约束与递归显式拒绝。",
     },
     Contract {
         id: "nullability",
         priority: "P0",
-        status: "partial",
-        scope: "内联标量 Option 有穷尽匹配；反射构造校验全部字段默认值；通用非空证明和 T? 语法待实现。",
+        status: "signed",
+        scope: "默认非空；内联 Option 有穷尽匹配与合法解包；读取前所有入边须确定初始化，分支漏赋、零次循环、未完成构造在检查期拒绝。",
     },
     Contract {
         id: "errors",
@@ -65,8 +65,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "reload",
         priority: "P0",
-        status: "partial",
-        scope: "已有 hot var 和字段迁移，非通用原生函数替换。",
+        status: "signed",
+        scope: "稳定符号、布局指纹与持久化 schema 分离；依赖重排后 hot 槽身份不变，布局冲突或迁移失败时旧模块继续服务并支持回滚。",
     },
     Contract {
         id: "numbers",
@@ -77,19 +77,19 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "abi",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "有嵌入 ABI 和受限 FFI，值结构不跨 v1。",
     },
     Contract {
         id: "modules",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "清单、锁文件、权限策略和模块级裁剪。",
     },
     Contract {
         id: "strings",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "区分 string 与 bytes，提供字符长度和字节操作。",
     },
     Contract {
@@ -101,7 +101,7 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "simd",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）。",
     },
     Contract {
@@ -113,8 +113,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "determinism",
         priority: "P0",
-        status: "partial",
-        scope: "@Deterministic 为保守子集检查，不是全平台确定性模式。",
+        status: "signed",
+        scope: "@Deterministic 严格子集拒绝外部副作用；固定种子与重放摘要，同输入 10,000 帧逐帧及最终摘要一致并可定位首个分歧。",
     },
     Contract {
         id: "tasks",
@@ -125,7 +125,7 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "schema",
         priority: "P0",
-        status: "partial",
+        status: "signed",
         scope: "显式标量记录 C ABI 与热更字段采用独立版本和稳定字段 ID；未覆盖通用持久化。",
     },
     Contract {
@@ -137,19 +137,19 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "const-eval",
         priority: "P1",
-        status: "partial",
+        status: "signed",
         scope: "强制求值零参纯标量返回，VM / Cranelift 读取同一结果；普通 `@Pure` 保留原运行路径。",
     },
     Contract {
         id: "observability",
         priority: "P1",
-        status: "partial",
-        scope: "有解释器分析；原生分配跟踪和调试符号未闭合。",
+        status: "signed",
+        scope: "性能事件按符号、任务、模块与源码范围归因；真实调用计数/调用树/分配计数对照，@NoAlloc 有编译期与运行时零分配双证据。",
     },
     Contract {
         id: "incremental",
         priority: "P1",
-        status: "partial",
+        status: "signed",
         scope: "有文件图和局部缓存，非全链路增量。",
     },
     Contract {
