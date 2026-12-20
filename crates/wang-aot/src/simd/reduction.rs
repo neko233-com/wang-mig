@@ -20,6 +20,21 @@ pub(super) fn sum_wide_int32(builder: &mut FunctionBuilder, words: Value) -> Val
     builder.ins().extractlane(total, 0)
 }
 
+/// Horizontal binary32 sum in the fixed lane order 0, 1, 2, 3.
+///
+/// Extracts each f32 lane and chains three scalar `fadd` nodes in the same
+/// left-to-right order as the VM; no pairwise shuffle, no FMA, no NaN
+/// canonicalization. The internal scalar ABI carries floats as `f64`, so the
+/// finished binary32 sum is promoted once at the boundary, matching
+/// `Simd.LaneFloat32`.
+pub(super) fn sum_float32(builder: &mut FunctionBuilder, vector: Value) -> Value {
+    let lanes = [0u8, 1, 2, 3].map(|index| builder.ins().extractlane(vector, index));
+    let pair = builder.ins().fadd(lanes[0], lanes[1]);
+    let triple = builder.ins().fadd(pair, lanes[2]);
+    let sum = builder.ins().fadd(triple, lanes[3]);
+    builder.ins().fpromote(types::F64, sum)
+}
+
 #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod tests {
     use super::*;
@@ -142,5 +157,86 @@ fn main() { Io.Println(tile_total(Simd.Int32x4(-2147483648, -1, 2147483647, 7)))
         let label = symbol_for(&key);
         assert!(object.symbols().any(|sym| sym.is_definition()
             && sym.kind() == object::SymbolKind::Text && sym.name().ok() == Some(label.as_str())));
+    }
+
+    #[test]
+    fn sum_float32_extracts_four_lanes_and_chains_three_fadds_without_calls() {
+        let build = crate::tests::in_memory_build(
+            r#"
+fn reduce(v: float32x4) -> float32 { return Simd.SumFloat32(v); }
+fn main() { Io.Println(reduce(Simd.Float32x4(1.0, 2.0, 3.0, 4.0))); }
+"#,
+        );
+        let mut compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
+        let key = format!("m{}::reduce", build.program.entry);
+        let f = compiler.program.functions[&key].clone();
+        let (id, sig) = compiler.funcs[&key].clone();
+        assert_eq!(sig.params.len(), 1);
+        assert_eq!(sig.params[0].value_type, types::F32X4);
+        assert_eq!(sig.returns.len(), 1);
+        assert_eq!(sig.returns[0].value_type, types::F64);
+        let mut body = Function::with_name_signature(UserFuncName::user(0, id.as_u32()), sig);
+        let mut builder_context = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut body, &mut builder_context);
+        let mut state = FnState::new();
+        compiler.compile_function_body(&mut builder, &mut state, &f, None).unwrap();
+        let abort = state.cancel_block.expect("compiler default-return stub");
+        builder.seal_all_blocks();
+        builder.finalize(compiler.module.target_config());
+
+        let flow = ControlFlowGraph::with_function(&body);
+        let dom = DominatorTree::with_function(&body, &flow);
+        let entry = body.layout.entry_block().unwrap();
+        assert_eq!(body.layout.blocks().collect::<Vec<_>>(), [entry, abort]);
+        assert!(dom.is_reachable(entry));
+        assert!(!dom.is_reachable(abort) && flow.pred_iter(abort).next().is_none());
+        let normal: Vec<_> = body.layout.block_insts(entry).collect();
+        let [e0, e1, e2, e3, pair, triple, total, promote, ret] = normal.as_slice() else {
+            panic!("four extracts, three scalar fadds, one boundary promote and one return: {normal:?}");
+        };
+        let param = body.dfg.block_params(entry);
+        let extract = |inst: &Inst, index: u8| -> Value {
+            assert_eq!(body.dfg.insts[*inst].opcode(), Opcode::Extractlane);
+            assert_eq!(body.dfg.inst_args(*inst), param);
+            assert!(matches!(body.dfg.insts[*inst], InstructionData::BinaryImm8 { imm, .. } if *imm == index));
+            let [lane] = body.dfg.inst_results(*inst) else { panic!("one extracted lane"); };
+            assert_eq!(body.dfg.value_type(*lane), types::F32);
+            *lane
+        };
+        let l0 = extract(e0, 0);
+        let l1 = extract(e1, 1);
+        let l2 = extract(e2, 2);
+        let l3 = extract(e3, 3);
+        let fadd = |inst: &Inst, args: &[Value]| -> Value {
+            assert_eq!(body.dfg.insts[*inst].opcode(), Opcode::Fadd);
+            assert_eq!(body.dfg.inst_args(*inst), args);
+            let [value] = body.dfg.inst_results(*inst) else { panic!("one scalar sum"); };
+            assert_eq!(body.dfg.value_type(*value), types::F32);
+            *value
+        };
+        let p = fadd(pair, &[l0, l1]);
+        let t = fadd(triple, &[p, l2]);
+        let sum = fadd(total, &[t, l3]);
+        assert_eq!(body.dfg.insts[*promote].opcode(), Opcode::Fpromote);
+        assert_eq!(body.dfg.inst_args(*promote), [sum]);
+        let [promoted] = body.dfg.inst_results(*promote) else { panic!("one promoted sum"); };
+        assert_eq!(body.dfg.value_type(*promoted), types::F64);
+        assert_eq!(body.dfg.insts[*ret].opcode(), Opcode::Return);
+        assert_eq!(body.dfg.inst_args(*ret), [*promoted]);
+
+        for forbidden in [
+            Opcode::Call,
+            Opcode::CallIndirect,
+            Opcode::Load,
+            Opcode::Store,
+            Opcode::Insertlane,
+            Opcode::Fdemote,
+        ] {
+            assert!(
+                !body.layout.blocks().flat_map(|b| body.layout.block_insts(b))
+                    .any(|inst| body.dfg.insts[inst].opcode() == forbidden),
+                "{forbidden:?} leaked into the float32 reduction leaf"
+            );
+        }
     }
 }

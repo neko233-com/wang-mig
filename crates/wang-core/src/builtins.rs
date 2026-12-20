@@ -2530,6 +2530,13 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             // of four lanes is exact in i64.
             Ok(Value::Int(words.0.iter().copied().map(i64::from).sum::<i64>()))
         }
+        (SimdOp::SumFloat32, [Value::Float32x4(v)]) => {
+            // Fixed left-to-right order v0+v1+v2+v3; each addition rounds to
+            // binary32 exactly like `Simd.AddFloat32`, no FMA, no NaN
+            // payload canonicalization. NaN lanes propagate by IEEE rules.
+            let total = (v.0[0] + v.0[1]) + v.0[2] + v.0[3];
+            Ok(Value::Float(f64::from(total)))
+        }
         (SimdOp::MaskBits, [Value::Int32x4(mask)]) => {
             // Lane zero contributes the low bit, regardless of memory or sign.
             let bits = mask.0.iter().enumerate().fold(0, |bits, (i, lane)| {

@@ -5603,6 +5603,27 @@ impl Checker {
                     self.set_res(id, Res::Simd { op });
                     return Some(ret);
                 }
+                if op == SimdOp::SumFloat32 {
+                    let [arg] = args else {
+                        return Some(simple(self, args, params, Type::Error));
+                    };
+                    let before = self.diagnostics.len();
+                    let ordinary = self.async_depth == 0 && !self.in_global_init;
+                    if !ordinary {
+                        self.error_code(module, span, "E_SIMD_F32_SUM_SCOPE",
+                            format!("{name} requires an ordinary synchronous function"));
+                    }
+                    let actual = self.check_expr(arg, None);
+                    if actual != Type::Float32x4 && !actual.is_error() {
+                        self.error_code(module, arg.span, "E_SIMD_F32_SUM_TYPE",
+                            format!("{name} requires a concrete float32x4 operand, found {actual}"));
+                    }
+                    if actual != Type::Float32x4 || !ordinary || self.diagnostics.len() != before {
+                        return Some(Type::Error);
+                    }
+                    self.set_res(id, Res::Simd { op });
+                    return Some(ret);
+                }
                 if op.integer_mask_pipeline() {
                     if args.len() != params.len() {
                         return Some(simple(self, args, params, Type::Error));

@@ -1418,6 +1418,8 @@ fn main() {
 
 `Simd.LessFloat32(a, b)` 逐路做有序的小于比较，返回 `int32x4`，真为 `-1`，假为 `0`。`+0` 与 `-0` 在比较时相等，无穷大有序；任一路任一操作数为 NaN 时仍报 `cannot compare NaN`，不返回掩码。`Simd.SelectFloat32(mask, yes, no)` 按整路选值：掩码为零选 `no`，任意非零整数选 `yes`，保留选中值的有符号零。三个参数从左到右各求值一次，两路候选值都要求值，不是惰性的分支。当前仅支持普通受检向量路径，不进入效果注解或受检任务作用域，不构成外部 ABI。见[Win64 实机证据](../openspec/changes/compare-select-float32x4/verification.md)。
 
+`Simd.SumFloat32(v)` 返回 `float32`，按固定顺序 `((v0 + v1) + v2) + v3` 逐路左链相加，每步单独舍入到 binary32；不做 FMA，不规范化 NaN 载荷（按 IEEE 传播，结果不承诺载荷保持）；样本 `(+0.0, -0.0, -0.0, -0.0)` 按 round-to-nearest 得到 `+0.0`。仅接受 `float32x4` 实参，限普通同步受检函数；受检任务、`@NoAlloc` 或泛型上下文在检查期拒绝（`E_SIMD_F32_SUM_SCOPE`），错类型/错 arity 报 `E_SIMD_F32_SUM_TYPE`。AOT 侧逐路提取 + 3 次标量 fadd，Linux 托管后端按 Win64 专属 SIMD 门禁结构性拒绝（`AOT Simd.SumFloat32 requires the ordinary default Win64 backend`），不静默回退解释器。见 `tests/NumbersSimdSum.test.wang` 与 `crates/wang-core/tests/simd_float32_sum.rs`。
+
 `Simd.LoadFloat32(bytes, int32)` 和 `Simd.StoreFloat32(bytes, int32, float32x4)` 读写连续的 16 个小端字节，无对齐要求。读取复制向量，直接再写回保留四路原始位模式，包括 NaN 载荷。负偏移或范围不足会报错，不部分写入；缓冲区必须是具体 `bytes`，不支持裸指针、`memview` 或 `any`。
 
 检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。通道读取的下标是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权，`.wanglib` 重载也会复查。

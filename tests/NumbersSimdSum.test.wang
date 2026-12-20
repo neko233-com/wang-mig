@@ -1,0 +1,72 @@
+// Numbers float32x4 固定顺序横向归约金向量：`Simd.SumFloat32(v)` 按 lane 0→1→2→3
+// 左链求和 `((v0 + v1) + v2) + v3`，每次加单独舍入到 binary32，不融合乘加，
+// 不改写 NaN 载荷；VM 与 `--native` 双端对拍。
+// 注：AOT 归约当前仅在 Win64 自链接后端启用；Linux native 记录为 unsupported。
+
+fn sum4(a: float32, b: float32, c: float32, d: float32) -> float32 {
+    return Simd.SumFloat32(Simd.Float32x4(a, b, c, d));
+}
+
+fn reference_chain(v: float32x4) -> float32 {
+    return Simd.LaneFloat32(v, 0) + Simd.LaneFloat32(v, 1)
+        + Simd.LaneFloat32(v, 2) + Simd.LaneFloat32(v, 3);
+}
+
+fn from_bits(a: uint32, b: uint32, c: uint32, d: uint32) -> float32x4 {
+    return Simd.Float32x4(
+        Math.Float32FromBits(a), Math.Float32FromBits(b),
+        Math.Float32FromBits(c), Math.Float32FromBits(d),
+    );
+}
+
+@Test
+fn sum_four_exact_decimal_lanes() {
+    AssertEq(sum4(1.0, 2.0, 3.0, 4.0), 10.0);
+    AssertEq(Math.Float32ToBits(sum4(1.0, 2.0, 3.0, 4.0)), 0x41200000);
+    AssertEq(Math.Float32ToBits(sum4(1.5, 2.5, 3.5, 4.5)), 0x41400000);
+}
+
+@Test
+fn reduction_matches_fixed_order_reference_chain() {
+    // 整数可精确表示的四路；内建与显式逐路提取左链逐位一致。
+    let v = from_bits(0x3f800000, 0x40000000, 0x40400000, 0x40800000);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(v)), Math.Float32ToBits(reference_chain(v)));
+}
+
+@Test
+fn signed_zero_lane_sum_returns_positive_zero() {
+    let v = from_bits(0x00000000, 0x80000000, 0x00000000, 0x80000000);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(v)), 0x00000000);
+}
+
+@Test
+fn nan_lane_propagates_and_canonicalizes_on_read() {
+    let v = from_bits(0x3f800000, 0x7fc00000, 0x40000000, 0x40400000);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(v)), 0x7fc00000);
+}
+
+@Test
+fn subnormal_pair_doubles_and_stays_subnormal() {
+    let v = from_bits(0x00000001, 0x00000001, 0x00000000, 0x00000000);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(v)), 0x00000002);
+}
+
+@Test
+fn lane_order_is_pinned_by_gold_vector() {
+    // 0.2 + 1e-7 + 0.1 + 1.0 左链 = 0x3fa66667；把小量与 1.0 调换得 0x3fa66668。
+    let small: uint32 = 0x33d6bf95;
+    let left = from_bits(0x3e4ccccd, small, 0x3dcccccd, 0x3f800000);
+    let swapped = from_bits(0x3e4ccccd, 0x3f800000, small, 0x3dcccccd);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(left)), 0x3fa66667);
+    AssertEq(Math.Float32ToBits(Simd.SumFloat32(swapped)), 0x3fa66668);
+}
+
+fn main() {
+    sum_four_exact_decimal_lanes();
+    reduction_matches_fixed_order_reference_chain();
+    signed_zero_lane_sum_returns_positive_zero();
+    nan_lane_propagates_and_canonicalizes_on_read();
+    subnormal_pair_doubles_and_stays_subnormal();
+    lane_order_is_pinned_by_gold_vector();
+    Io.Println("float32x4 SIMD sum gold vector passed");
+}

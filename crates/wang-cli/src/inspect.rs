@@ -227,6 +227,15 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     })
 }
 
+/// Read-only layout document for one project, without running an entry point.
+/// Shared by `wang layout` and the layout diff agent tool.
+pub(crate) fn layout_document(
+    input: &Input,
+    selector: Option<&str>,
+) -> Result<Value, Vec<Diagnostic>> {
+    inspect(input, View::Layout(selector.map(str::to_string)))
+}
+
 pub fn query(input: Input, view: View) {
     let format = match view {
         View::Check(_) => CHECK_FORMAT,

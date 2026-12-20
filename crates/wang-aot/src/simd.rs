@@ -205,6 +205,14 @@ impl AotCompiler<'_> {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
             }
         }
+        if op == SimdOp::SumFloat32 {
+            if !self.self_link_win64 || state.fallible_task_frame {
+                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            }
+            if self.expr_type(args[0].id)? != Type::Float32x4 {
+                return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
+            }
+        }
         let values = self.eval_args(builder, state, op.operands(args))?;
         if op.int32_word_op() && values.iter().any(|&v| builder.func.dfg.value_type(v) != types::I32X4) {
             return Err(format!("AOT {} requires int32x4 registers", op.name()));
@@ -344,6 +352,13 @@ impl AotCompiler<'_> {
                     return Err(format!("AOT {} requires an int32x4 register", op.name()));
                 }
                 reduction::sum_wide_int32(builder, words)
+            }
+            SimdOp::SumFloat32 => {
+                let vector = values[0];
+                if builder.func.dfg.value_type(vector) != types::F32X4 {
+                    return Err(format!("AOT {} requires a float32x4 register", op.name()));
+                }
+                reduction::sum_float32(builder, vector)
             }
             SimdOp::MaskBits => {
                 let mask = nonzero_int32_lanes(builder, values[0]);
