@@ -166,6 +166,7 @@ pub struct InlineSumValue {
 impl InlineSumValue {
     pub fn new(layout: InlineSum, variant: InlineVariant, payload: Option<&Value>) -> Option<Self> {
         if variant.family() != layout.family() { return None; }
+        if layout.has_owned_payload() { return None; }
         let bits = match (layout.payload(variant), payload) {
             (None, None) => 0,
             (Some(SumPayload::Bool), Some(Value::Bool(value))) => u64::from(*value),
@@ -180,7 +181,7 @@ impl InlineSumValue {
         let (word, split_tag) = match layout.carrier() {
             SumCarrier::Packed { .. } => (layout.tag(variant) | bits, false),
             SumCarrier::SplitU64 => (bits, variant.is_high_tag()),
-            SumCarrier::RcNiche => return None,
+            SumCarrier::RcNiche | SumCarrier::OwnedResult => return None,
         };
         Some(Self { layout, word, split_tag })
     }
@@ -201,6 +202,7 @@ impl InlineSumValue {
             SumCarrier::Packed { .. } => self.layout.variant(self.word),
             SumCarrier::SplitU64 => self.layout.family().variants()[usize::from(self.split_tag)],
             SumCarrier::RcNiche => unreachable!("owned references are not scalar bits"),
+            SumCarrier::OwnedResult => unreachable!("owned results are not scalar bits"),
         }
     }
 
@@ -216,6 +218,7 @@ impl InlineSumValue {
             }
             SumPayload::Float(FloatTy::F32) => Value::Float(f64::from(f32::from_bits(bits as u32))),
             SumPayload::Float(FloatTy::F64) => Value::Float(f64::from_bits(bits)),
+            SumPayload::OwnedStr | SumPayload::OwnedBytes => return None,
         })
     }
 
@@ -240,6 +243,21 @@ impl InlineSumValue {
             _ => false,
         }
     }
+}
+
+/// Boxed Result carrier used only when one arm owns a string or byte[] payload.
+/// The payload stays shared through the ordinary VM value representation.
+#[derive(Clone, Debug)]
+pub struct OwnedResultValue {
+    layout: InlineSum,
+    variant: InlineVariant,
+    payload: Option<Value>,
+}
+
+impl OwnedResultValue {
+    pub fn layout(&self) -> InlineSum { self.layout }
+    pub fn variant(&self) -> InlineVariant { self.variant }
+    pub fn payload(&self) -> Option<Value> { self.payload.clone() }
 }
 
 /// Inline owning payload for the exact checked Option<rc<int64>>.
@@ -290,6 +308,8 @@ pub enum Value {
     Void,
     Bool(bool),
     InlineSum(InlineSumValue),
+    /// Boxed Result when an arm owns a string or byte[] payload.
+    OwnedResult(Rc<OwnedResultValue>),
     #[doc(hidden)]
     PayloadEnum(Arc<str>, u64),
     #[doc(hidden)]
@@ -344,9 +364,37 @@ pub enum Value {
 }
 
 impl Value {
+    /// Construct a checked sum value, choosing the boxed carrier for owned Result payloads.
+    pub fn sum_value(
+        layout: InlineSum,
+        variant: InlineVariant,
+        payload: Option<&Value>,
+    ) -> Option<Self> {
+        if variant.family() != layout.family() { return None; }
+        if layout.has_owned_payload() {
+            let codec = layout.payload(variant);
+            if codec.is_none() != payload.is_none() { return None; }
+            if let (Some(codec), Some(value)) = (codec, payload) {
+                let matches = match codec {
+                    SumPayload::OwnedStr => matches!(value, Value::Str(_)),
+                    SumPayload::OwnedBytes => matches!(value, Value::Bytes(_)),
+                    _ => true,
+                };
+                if !matches { return None; }
+            }
+            return Some(Value::OwnedResult(Rc::new(OwnedResultValue {
+                layout,
+                variant,
+                payload: payload.cloned(),
+            })));
+        }
+        InlineSumValue::new(layout, variant, payload).map(Value::InlineSum)
+    }
+
     pub(crate) fn inline_layout(&self) -> Option<InlineSum> {
         match self {
             Self::InlineSum(value) => Some(value.layout()),
+            Self::OwnedResult(value) => Some(value.layout()),
             Self::LocalRcOption(_) => Some(InlineSum::RcOptionI64),
             _ => None,
         }
@@ -355,6 +403,7 @@ impl Value {
     pub fn inline_variant(&self) -> Option<crate::types::InlineVariant> {
         match self {
             Value::InlineSum(value) => Some(value.variant()),
+            Value::OwnedResult(value) => Some(value.variant()),
             Value::LocalRcOption(LocalRcOption::None) => Some(InlineVariant::None),
             Value::LocalRcOption(_) => Some(InlineVariant::Some),
             _ => None,
@@ -364,6 +413,7 @@ impl Value {
     pub fn inline_payload(&self) -> Option<Self> {
         match self {
             Value::InlineSum(value) => value.payload(),
+            Value::OwnedResult(value) => value.payload(),
             Value::LocalRcOption(LocalRcOption::Local(owner)) => Some(Value::Rc(Rc::clone(owner))),
             Value::LocalRcOption(LocalRcOption::Shared(owner)) => Some(Value::RcFromArc(Arc::clone(owner))),
             _ => None,
@@ -459,6 +509,7 @@ impl Value {
             Value::Void => "void".to_string(),
             Value::Bool(_) => "bool".to_string(),
             Value::InlineSum(value) => value.layout().to_string(),
+            Value::OwnedResult(value) => value.layout().to_string(),
             Value::PayloadEnum(key, _) => format!("enum {}", key.rsplit("::").next().unwrap_or(key)),
             Value::LocalRcOption(_) => InlineSum::RcOptionI64.to_string(),
             Value::Int(_) => "int".to_string(),
@@ -497,6 +548,12 @@ impl Value {
             Value::Bool(v) => v.to_string(),
             Value::PayloadEnum(key, _) => format!("enum {}", key.rsplit("::").next().unwrap_or(key)),
             Value::InlineSum(value) => {
+                let family = match value.layout().family() { InlineFamily::Option => "Option", InlineFamily::Result => "Result" };
+                let variant = value.variant();
+                let payload = value.payload().map_or_else(String::new, |value| value.display());
+                format!("{family}.{variant:?}({payload})")
+            },
+            Value::OwnedResult(value) => {
                 let family = match value.layout().family() { InlineFamily::Option => "Option", InlineFamily::Result => "Result" };
                 let variant = value.variant();
                 let payload = value.payload().map_or_else(String::new, |value| value.display());

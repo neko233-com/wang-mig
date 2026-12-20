@@ -1806,7 +1806,7 @@ pub(crate) fn call_checked_channel_transfer<H: Host>(
             Ok(value)
         }
         TryReceiveOption => {
-            use crate::{types::InlineVariant, value::InlineSumValue};
+            use crate::types::InlineVariant;
 
             let word = word.ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption receiver"))?;
             let value = channel_try_recv_value(vm, id).map(SendValue::into_value);
@@ -1820,8 +1820,7 @@ pub(crate) fn call_checked_channel_transfer<H: Host>(
                 (ChannelTransferWord::Unsigned64, Some(_)) =>
                     return Err(err(module, span, "invalid checked Channel<uint64> payload")),
             };
-            InlineSumValue::new(word.option_layout(), variant, payload)
-                .map(Value::InlineSum)
+            Value::sum_value(word.option_layout(), variant, payload)
                 .ok_or_else(|| err(module, span, "invalid checked Channel.TryReceiveOption result"))
         }
         Close => {
@@ -3632,7 +3631,6 @@ pub fn call_builtin<H: Host>(
         }
         "Bytes.TryGetOption" => {
             use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
-            use crate::value::InlineSumValue;
 
             let Value::Bytes(data) = arg(&args, 0, module, span)? else {
                 return Err(err(module, span, "Bytes.TryGetOption expects a byte[] buffer"));
@@ -3644,10 +3642,8 @@ pub fn call_builtin<H: Host>(
             let payload = byte.map(|byte| Value::UInt(u64::from(byte)));
             let variant = if byte.is_some() { InlineVariant::Some } else { InlineVariant::None };
             let layout = InlineSum::Option(SumPayload::Unsigned(SumWidth::W8));
-            Ok(Value::InlineSum(
-                InlineSumValue::new(layout, variant, payload.as_ref())
-                    .expect("a checked optional byte has the uint8 layout"),
-            ))
+            Ok(Value::sum_value(layout, variant, payload.as_ref())
+                .expect("a checked optional byte has the uint8 layout"))
         }
         "Bytes.IsValidUtf8" => {
             let [Value::Bytes(owner)] = args.as_slice() else {
@@ -7336,7 +7332,6 @@ fn net_call<H: Host>(
         }
         "Net.TryTcpConnect" => {
             use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
-            use crate::value::InlineSumValue;
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
             // Recoverable: a refused/unreachable endpoint returns Err instead of
             // crossing the panic/trap boundary. The Ok variant carries a bool
@@ -7348,15 +7343,11 @@ fn net_call<H: Host>(
                     // The probe only reports reachability; drop the socket
                     // handle instead of leaking it in the handle registry.
                     let _ = vm.net.close(handle);
-                    Ok(Value::InlineSum(
-                        InlineSumValue::new(layout, InlineVariant::Ok, Some(&Value::Bool(true)))
-                            .expect("checked Result<bool,int32> Ok layout"),
-                    ))
+                    Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::Bool(true)))
+                        .expect("checked Result<bool,int32> Ok layout"))
                 }
-                Err(_) => Ok(Value::InlineSum(
-                    InlineSumValue::new(layout, InlineVariant::Err, Some(&Value::Int(1)))
-                        .expect("checked Result<bool,int32> Err layout"),
-                )),
+                Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(1)))
+                    .expect("checked Result<bool,int32> Err layout")),
             }
         }
         "Net.TcpSend" => {

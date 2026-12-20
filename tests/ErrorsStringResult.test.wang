@@ -1,0 +1,124 @@
+// P0 errors: owned string/bytes Result payloads, Result.Try early return,
+// match bindings, combinators and Fs recoverable text read, VM + native 双端.
+import fs;
+
+fn ok_text() -> Result<string, int32> {
+    return Result.Ok("hello");
+}
+
+fn fail_num() -> Result<string, int32> {
+    return Result.Error(7);
+}
+
+fn relay_ok() -> Result<string, int32> {
+    let value = Result.Try(ok_text());
+    return Result.Ok(value + "!");
+}
+
+fn relay_err() -> Result<string, int32> {
+    let value = Result.Try(fail_num());
+    return Result.Ok(value);
+}
+
+fn fail_text() -> Result<int32, string> {
+    return Result.Error("bad");
+}
+
+fn relay_err_text() -> Result<int32, string> {
+    let value = Result.Try(fail_text());
+    return Result.Ok(value + 1);
+}
+
+@Test
+fn owned_string_result_survives_match_combinators_and_try() {
+    let ok = ok_text();
+    Assert(Result.IsOk(ok));
+    AssertEq(Result.UnwrapOr(ok, "fallback"), "hello");
+
+    let failed = fail_num();
+    Assert(Result.IsErr(failed));
+    AssertEq(Result.ErrorOr(failed, -1), 7);
+    AssertEq(Result.UnwrapOr(failed, "fallback"), "fallback");
+
+    let relayed = relay_ok();
+    Assert(Result.IsOk(relayed));
+    AssertEq(Result.UnwrapOr(relayed, "fallback"), "hello!");
+
+    let stopped = relay_err();
+    Assert(Result.IsErr(stopped));
+    AssertEq(Result.ErrorOr(stopped, -1), 7);
+
+    let text = match (ok_text()) {
+        Result.Ok(value) => value + "?",
+        Result.Error(_) => "none",
+    };
+    AssertEq(text, "hello?");
+
+    let fallback = match (fail_num()) {
+        Result.Ok(value) => value,
+        Result.Error(_) => "error",
+    };
+    AssertEq(fallback, "error");
+}
+
+@Test
+fn owned_error_payload_propagates_and_matches() {
+    let failed = fail_text();
+    Assert(Result.IsErr(failed));
+    AssertEq(Result.ErrorOr(failed, "unused"), "bad");
+
+    let ok: Result<int32, string> = Result.Ok(42);
+    AssertEq(Result.UnwrapOr(ok, 0), 42);
+    AssertEq(Result.ErrorOr(ok, "fallback"), "fallback");
+
+    let relayed = relay_err_text();
+    Assert(Result.IsErr(relayed));
+    let message = match (relayed) {
+        Result.Ok(_) => "ok",
+        Result.Error(value) => value + "!",
+    };
+    AssertEq(message, "bad!");
+}
+
+@Test
+fn byte_buffer_result_payload_round_trips() {
+    let buffer = Bytes.New(3);
+    let ok: Result<byte[], int32> = Result.Ok(buffer);
+    Assert(Result.IsOk(ok));
+    let unwrapped = Result.UnwrapOr(ok, Bytes.New(0));
+    AssertEq(unwrapped.Len(), 3);
+    let failed: Result<byte[], int32> = Result.Error(2);
+    Assert(Result.IsErr(failed));
+    AssertEq(Result.ErrorOr(failed, -1), 2);
+    let fallback = Result.UnwrapOr(failed, Bytes.New(1));
+    AssertEq(fallback.Len(), 1);
+}
+
+@Test
+fn fs_read_text_try_returns_owned_result_without_trap() {
+    let root = fs.temp_dir("errors-string-result");
+    let file = root + "/note.txt";
+    let written = fs.try_write_text(file, "payload");
+    Assert(Result.IsOk(written));
+
+    let present = fs.read_text_try(file);
+    Assert(Result.IsOk(present));
+    AssertEq(Result.UnwrapOr(present, "missing"), "payload");
+
+    let missing = fs.try_read_text_result(root + "/absent.txt");
+    Assert(Result.IsErr(missing));
+    AssertEq(Result.ErrorOr(missing, 0), 1);
+
+    fs.grant("delete");
+    fs.remove(file);
+    fs.remove(root);
+    fs.revoke("delete");
+}
+
+fn main() {
+    owned_string_result_survives_match_combinators_and_try();
+    owned_error_payload_propagates_and_matches();
+    byte_buffer_result_payload_round_trips();
+    fs_read_text_try_returns_owned_result_without_trap();
+    Io.Println("ErrorsStringResult passed");
+}

@@ -1,7 +1,6 @@
 // Recoverable text read record: Fs.read_text_record returns a failed record
 // instead of a trap on a missing/inaccessible path. VM + native(AOT) 双端对拍.
-// 字符串载荷尚不能作为 Result<string, int32> 承载（见 Fs.wang TextReadResult 注释），
-// 本文件覆盖的是该记录形态的可恢复读取。
+// 需要失败元数据时使用该记录形态；纯 Result<string, int32> 入口见 ErrorsStringResult。
 
 import fs;
 

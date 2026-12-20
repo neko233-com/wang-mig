@@ -18,7 +18,7 @@
 - 关闭条件：上述三类正反例在 VM + native（Linux x64 可跑；Windows 用现有设备时补）通过；更新 `PLAN.md` P0 memory 状态，不把未实跑项写成已签收。
 
 ### B2 · P0 errors
-1. `Result<string/bytes>` 非 Copy 载荷：`checker/sum.rs` 目前只允许 bool/int/float32,Result<float32,int32>；需要引入 owned payload 的 Result 表示、清理（drop）语义与 `Result.Try` 传播，覆盖移动、早返回、错误分支清理。
+1. `Result<string/bytes>` 非 Copy 载荷：已闭合。新增 `InlineSum` 的 OwnedStr/OwnedBytes 与 `SumCarrier::OwnedResult`；VM 使用 `Value::OwnedResult`，AOT 使用 refcounted `WangResultBox`（`wang_result_*` runtime）并接入构造/match/`Result.Try`/组合子；`Fs.read_text_try`/`try_read_text_result` 返回 `Result<string,int32>`；`tests/ErrorsStringResult.test.wang` VM+native 4/4。
 2. 闭包组合子：检查一等函数/闭包捕获现状（当前函数引用为主），只补能落地的类型检查/执行覆盖；匿名闭包若涉及 runtime 大改，单列后续。
 3. 网络读写迁移：`Net`/`Fs` 的 Result 化 API 对齐（已有 `Net.TryTcpConnect`、`Fs.try_*` 基础），补读写返回 Result 的一致错误码与 VM/native 对拍。
 4. 早返回清理 + 结构化诊断：`Result.Try` 与早返回路径的 drop/释放、AOT file:line（本轮已落 `caa7afb` 的 native trap file:line 基础）统一到 VM/native。

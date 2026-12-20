@@ -2986,25 +2986,21 @@ impl<H: Host> Vm<H> {
             Statement::PropagateResult { success, operand, plan } => {
                 use crate::ir::ResultSuccess;
                 use crate::types::InlineVariant;
-                use crate::value::InlineSumValue;
 
                 let raw = self.eval(module, scopes, operand)?;
-                let Value::InlineSum(sum) = raw else {
-                    return Err(RuntimeError::new(module, operand.span, "missing checked Result payload"));
-                };
-                if sum.layout() != plan.input() {
-                    return Err(RuntimeError::new(module, operand.span, "mismatched checked Result layout"));
+                if raw.inline_layout() != Some(plan.input()) {
+                    return Err(RuntimeError::new(module, operand.span, "missing or mismatched checked Result payload"));
                 }
-                let payload = sum.payload().expect("checked Result arms carry a scalar");
-                let variant = sum.variant();
+                let payload = raw.inline_payload().expect("checked Result arms carry a payload");
+                let variant = raw.inline_variant().expect("checked Result has a variant");
                 if let (InlineVariant::Ok, ResultSuccess::Bind(name)) = (variant, success) {
                     scopes.last_mut().expect("scope stack is never empty")
                         .insert(name.clone(), payload);
                     return Ok(Flow::Normal);
                 }
-                let returned = InlineSumValue::new(plan.output(), variant, Some(&payload))
-                    .expect("checked Result return has compatible payload codecs");
-                Ok(Flow::Return(Value::InlineSum(returned)))
+                let returned = Value::sum_value(plan.output(), variant, Some(&payload))
+                    .ok_or_else(|| RuntimeError::new(module, operand.span, "incompatible checked Result return payload"))?;
+                Ok(Flow::Return(returned))
             }
             Statement::Assign(store) => {
                 let value = match store.value_plan() {
@@ -4342,8 +4338,7 @@ impl<H: Host> Vm<H> {
                     [arg] => Some(self.eval(module, scopes, arg)?),
                     _ => return Err(RuntimeError::new(module, span, "invalid checked inline-sum arity")),
                 };
-                crate::value::InlineSumValue::new(layout, variant, payload.as_ref())
-                    .map(Value::InlineSum)
+                Value::sum_value(layout, variant, payload.as_ref())
                     .ok_or_else(|| RuntimeError::new(module, span, "invalid checked inline-sum payload"))
             }
             CallTarget::Fma32 => {

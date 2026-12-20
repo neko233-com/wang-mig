@@ -295,10 +295,23 @@ pub fn read_bytes(path: string) -> string {
     return Json.AsString(expect_ok(Sys.FsReadBytes(path)));
 }
 
-// Recoverable text read record. The checked inline Result carrier admits
-// scalar payloads only, so a string payload cannot be carried as
-// `Result<string, int32>` yet; this class is the VM + native recoverable form
-// that never crosses the panic/trap boundary on a missing or inaccessible path.
+// Recoverable typed text read: the checked boxed Result carrier owns the
+// string payload on both VM and native. A missing/inaccessible path returns
+// Err(1) instead of crossing the panic/trap boundary.
+pub fn read_text_try(path: string) -> Result<string, int32> {
+    let envelope = Sys.FsReadText(path);
+    if (!envelope_ok(envelope)) {
+        return Result.Error(1);
+    }
+    return Result.Ok(Json.AsString(envelope_value(envelope)));
+}
+
+pub fn try_read_text_result(path: string) -> Result<string, int32> {
+    return read_text_try(path);
+}
+
+// Recoverable text read record kept for callers that need failure metadata;
+// this class never crosses the panic/trap boundary on a missing path.
 pub class TextReadResult {
     ok: bool;
     kind: string;
@@ -321,8 +334,7 @@ pub fn read_text_record(path: string) -> TextReadResult {
     };
 }
 
-// Recoverable text-read entry (VM + native). The typed `Result<string, int32>`
-// carrier is still scalar-only; this record is the dual-backend non-trap form.
+// Recoverable text-read record entry (VM + native) with failure metadata.
 pub fn try_read_text(path: string) -> TextReadResult {
     return read_text_record(path);
 }

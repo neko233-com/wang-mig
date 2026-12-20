@@ -48,7 +48,6 @@ fn wide_result_rejects_unsupported_payloads_and_escape_contexts() {
         ("fn f(x:Result<uint64,float32>) {}", "E_RESULT_PAYLOAD"),
         ("fn f(x:Result<memview,int32>) {}", "E_RESULT_PAYLOAD"),
         ("fn f(x:Result<float64,uint64>) {}", "E_RESULT_PAYLOAD"),
-        ("fn f(x:Result<uint64,string>) {}", "E_RESULT_PAYLOAD"),
         ("fn f(x:Result<uint64,int32>)->any { return x; }", "E_RESULT_CONTEXT"),
         ("let g:Result<uint64,int32> = Result.Ok(0);", "E_RESULT_CONTEXT"),
         ("class R { value: Result<uint64,int32>; }", "E_RESULT_CONTEXT"),

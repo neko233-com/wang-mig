@@ -37,7 +37,7 @@ fn leaf(value: &Value) -> bool {
         Value::Void | Value::Bool(_) | Value::Int(_) | Value::UInt(_) | Value::Float(_)
         | Value::Int32x4(_) | Value::Float32x4(_) | Value::Str(_) | Value::Json(_)
         | Value::Bytes(_) | Value::Fn(_) | Value::Record(_) | Value::OwnedRecord(_)
-        | Value::InlineSum(_) | Value::PayloadEnum(_, _) | Value::Arc(_)
+        | Value::InlineSum(_) | Value::OwnedResult(_) | Value::PayloadEnum(_, _) | Value::Arc(_)
         | Value::WeakArc(_) | Value::RcFromArc(_) | Value::CancellationToken(_)
         | Value::LocalRcOption(LocalRcOption::None | LocalRcOption::Shared(_))
     )

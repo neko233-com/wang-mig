@@ -134,6 +134,9 @@ pub enum SumPayload {
     Unsigned(SumWidth),
     /// An ordinary checked Option float; Result remains integer/bool only.
     Float(FloatTy),
+    /// Owned handle payloads admitted only by Result (string / byte[]).
+    OwnedStr,
+    OwnedBytes,
 }
 
 impl SumPayload {
@@ -161,6 +164,18 @@ impl SumPayload {
         }
     }
 
+    pub fn from_result_payload(ty: &Type) -> Option<Self> {
+        match ty {
+            Type::Str => Some(Self::OwnedStr),
+            Type::Bytes => Some(Self::OwnedBytes),
+            _ => Self::from_type(ty),
+        }
+    }
+
+    pub const fn is_owned(self) -> bool {
+        matches!(self, Self::OwnedStr | Self::OwnedBytes)
+    }
+
     pub const fn is_unsigned(self) -> bool {
         matches!(self, Self::Unsigned(_))
     }
@@ -178,6 +193,8 @@ impl SumPayload {
             Self::Unsigned(W32) => Type::UInt(UIntTy::U32),
             Self::Unsigned(W64) => Type::UInt(UIntTy::U64),
             Self::Float(width) => Type::Float(width),
+            Self::OwnedStr => Type::Str,
+            Self::OwnedBytes => Type::Bytes,
         }
     }
 
@@ -187,6 +204,7 @@ impl SumPayload {
             Self::Signed(width) | Self::Unsigned(width) => width as u8,
             Self::Float(FloatTy::F32) => 32,
             Self::Float(FloatTy::F64) => 64,
+            Self::OwnedStr | Self::OwnedBytes => 64,
         }
     }
 
@@ -201,6 +219,8 @@ pub enum SumCarrier {
     SplitU64,
     /// A retained local Rc handle, or zero for the empty variant (native only).
     RcNiche,
+    /// A refcounted boxed Result cell with explicit tag and one payload slot.
+    OwnedResult,
 }
 
 /// Checked, unboxed inline sum. Existing narrow layouts keep their one word.
@@ -287,7 +307,26 @@ impl InlineSum {
         if matches!((ok, err), (Type::Float(FloatTy::F32), Type::Int(IntTy::I32))) {
             return Some(Self::Result(SumPayload::Float(FloatTy::F32), SumPayload::Signed(SumWidth::W32)));
         }
-        Some(Self::Result(SumPayload::from_type(ok)?, SumPayload::from_type(err)?))
+        if let (Some(ok), Some(err)) = (
+            SumPayload::from_result_payload(ok),
+            SumPayload::from_result_payload(err),
+        ) {
+            // Owned handles are admitted only in the boxed Result carrier;
+            // exactly one owned arm keeps payload ownership unambiguous.
+            if ok.is_owned() && err.is_owned() {
+                return None;
+            }
+            return Some(Self::Result(ok, err));
+        }
+        None
+    }
+
+    pub const fn has_owned_payload(self) -> bool {
+        matches!(self, Self::Result(ok, err) if ok.is_owned() || err.is_owned())
+    }
+
+    pub const fn is_owned_result(self) -> bool {
+        self.has_owned_payload()
     }
 
     pub const fn is_float32_result(self) -> bool {
@@ -300,6 +339,25 @@ impl InlineSum {
             SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_),
             SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_),
         ))
+    }
+
+    /// Which Result tag owns a heap payload (0 = Ok, 1 = Err), if any.
+    pub const fn owned_payload_tag(self) -> Option<i64> {
+        match self {
+            Self::Result(ok, _) if ok.is_owned() => Some(0),
+            Self::Result(_, err) if err.is_owned() => Some(1),
+            _ => None,
+        }
+    }
+
+    pub const fn owned_result_kind(self) -> Option<u8> {
+        match self {
+            Self::Result(SumPayload::OwnedStr, _) => Some(1),
+            Self::Result(SumPayload::OwnedBytes, _) => Some(2),
+            Self::Result(_, SumPayload::OwnedStr) => Some(1),
+            Self::Result(_, SumPayload::OwnedBytes) => Some(2),
+            _ => None,
+        }
     }
 
     pub const fn ty(self) -> Type { Type::InlineSum(self) }
@@ -315,6 +373,7 @@ impl InlineSum {
         let width = match self {
             Self::Option(payload) => payload.bits(),
             Self::RcOptionI64 => return SumCarrier::RcNiche,
+            Self::Result(ok, err) if ok.is_owned() || err.is_owned() => return SumCarrier::OwnedResult,
             Self::Result(ok, err) => ok.bits().max(err.bits()),
         };
         if width == 64 {

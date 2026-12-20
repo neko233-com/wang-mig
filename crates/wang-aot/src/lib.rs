@@ -396,6 +396,7 @@ fn drop_op(ty: &Type) -> Option<i64> {
     match ty {
         Type::Rc(_) | Type::Arc(_) | Type::RcOption(_) => Some(222),
         Type::InlineSum(layout) if layout.owns_rc() => Some(222),
+        Type::InlineSum(layout) if layout.has_owned_payload() => layout.owned_payload_tag().map(|tag| if tag == 0 { 241 } else { 242 }),
         Type::Weak(_) => Some(224),
         Type::ArenaRef(_) => Some(233),
         Type::Arena => Some(local_arena::RELEASE),
@@ -409,7 +410,9 @@ fn cl_type(ty: &Type) -> Result<Option<ClTy>, String> {
         Type::Void => return Ok(None),
         Type::Bool => ClTy::I8,
         Type::InlineSum(layout) => inline_sum::register(*layout),
-        Type::RcOption(_) => ClTy::I64,
+        Type::RcOption(_) => {
+            return Err("AOT does not support the optional class reference carrier yet".into());
+        }
         Type::Int32x4 => ClTy::I32x4,
         Type::Float32x4 => ClTy::F32x4,
         Type::FixedFieldArray(_) => return Err("inline arrays have no standalone ABI slot".into()),
@@ -653,6 +656,12 @@ struct Runtime {
     uuid_new: RuntimeId,
     uuid_v7: RuntimeId,
     plugin: Option<RuntimeId>,
+    result_new: RuntimeId,
+    result_retain: RuntimeId,
+    result_release: RuntimeId,
+    result_tag: RuntimeId,
+    result_payload: RuntimeId,
+    result_clone_payload: RuntimeId,
     obj_new: RuntimeId,
     obj_get: RuntimeId,
     obj_set: RuntimeId,
@@ -958,6 +967,12 @@ impl Runtime {
             } else {
                 None
             },
+            result_new: declare("wang_result_new", &[types::I64, types::I64], &[types::I64])?,
+            result_retain: declare("wang_result_retain", &[types::I64], &[types::I64])?,
+            result_release: declare("wang_result_release", &[types::I64, types::I64], &[types::I64])?,
+            result_tag: declare("wang_result_tag", &[types::I64], &[types::I64])?,
+            result_payload: declare("wang_result_payload", &[types::I64], &[types::I64])?,
+            result_clone_payload: declare("wang_result_clone_payload", &[types::I64], &[types::I64])?,
             obj_new: declare("wang_obj_new", &[types::I64], &[ptr])?,
             obj_get: declare("wang_obj_get", &[ptr, types::I64], &[types::I64])?,
             obj_set: declare("wang_obj_set", &[ptr, types::I64, types::I64], &[])?,
@@ -2312,6 +2327,15 @@ impl<'a> AotCompiler<'a> {
 
     fn own(&mut self, builder: &mut FunctionBuilder, op: i64, handle: Value, arg: Option<Value>) -> Value {
         let zero = builder.ins().iconst(types::I64, 0);
+        if op == 240 {
+            return self.call_runtime(builder, self.runtime.result_retain, &[handle])
+                .expect("result_retain returns a handle");
+        }
+        if op == 241 || op == 242 {
+            let free_tag = builder.ins().iconst(types::I64, i64::from(op == 242));
+            self.call_runtime(builder, self.runtime.result_release, &[handle, free_tag]);
+            return zero;
+        }
         let op = builder.ins().iconst(types::I64, op);
         self.call_runtime(builder, self.runtime.own_call, &[op, handle, arg.unwrap_or(zero)])
             .expect("wang_ownership returns a slot")
@@ -2341,6 +2365,12 @@ impl<'a> AotCompiler<'a> {
                     OptionReferenceOrigin::Borrowed => self.own(builder, 221, value, None),
                 });
             }
+        }
+        if op == 241 || op == 242 {
+            return match &expr.kind {
+                ExprKind::Call { .. } | ExprKind::Match { .. } => Ok(value),
+                _ => Ok(self.own(builder, 240, value, None)),
+            };
         }
         match (&expr.kind, op) {
             (ExprKind::Call { .. } | ExprKind::Match { .. }, _) => Ok(value),
@@ -3218,17 +3248,34 @@ impl<'a> AotCompiler<'a> {
                 {
                     return Err("AOT Result.Try requires the checked inline Result ABI".into());
                 }
+                let owned = plan.input().has_owned_payload();
                 let ok = builder.create_block();
                 let err = builder.create_block();
-                let failed = inline_sum::is_variant(builder, plan.input(), raw, InlineVariant::Err);
+                let failed = if owned {
+                    self.result_matches(builder, raw, InlineVariant::Err)?
+                } else {
+                    inline_sum::is_variant(builder, plan.input(), raw, InlineVariant::Err)
+                };
                 builder.ins().brif(failed, err, &[], ok, &[]);
 
                 builder.switch_to_block(err);
-                let (error, _) = inline_sum::payload(builder, plan.input(), raw, InlineVariant::Err)?;
+                let (error, _) = if owned {
+                    self.result_payload_typed(builder, plan.input(), raw, InlineVariant::Err)?
+                } else {
+                    inline_sum::payload(builder, plan.input(), raw, InlineVariant::Err)?
+                };
                 self.emit_propagated_return(builder, state, plan.output(), InlineVariant::Err, error)?;
 
                 builder.switch_to_block(ok);
-                let (payload, codec) = inline_sum::payload(builder, plan.input(), raw, InlineVariant::Ok)?;
+                let (payload, codec) = if owned {
+                    self.result_payload_typed(builder, plan.input(), raw, InlineVariant::Ok)?
+                } else {
+                    inline_sum::payload(builder, plan.input(), raw, InlineVariant::Ok)?
+                };
+                let payload = if codec.is_owned() {
+                    self.call_runtime(builder, self.runtime.result_clone_payload, &[payload])
+                        .ok_or("AOT Result.Try payload clone failed")?
+                } else { payload };
                 let ty = codec.ty();
                 match success {
                     ResultSuccess::Bind(name) => {
@@ -3424,6 +3471,102 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    fn result_scalar_slot(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        codec: wang_core::types::SumPayload,
+        value: Value,
+    ) -> Result<Value, String> {
+        use wang_core::types::{FloatTy, SumPayload};
+        let ty = builder.func.dfg.value_type(value);
+        let wide = match (codec, ty) {
+            (SumPayload::Float(FloatTy::F32), types::F64) => {
+                let single = builder.ins().fdemote(types::F32, value);
+                let bits = builder.ins().bitcast(types::I32, MemFlagsData::new(), single);
+                builder.ins().uextend(types::I64, bits)
+            }
+            (SumPayload::Float(FloatTy::F64), types::F64) => {
+                builder.ins().bitcast(types::I64, MemFlagsData::new(), value)
+            }
+            (SumPayload::Bool, types::I8) => builder.ins().uextend(types::I64, value),
+            (SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_), types::I64) => value,
+            (SumPayload::Bool | SumPayload::Signed(_) | SumPayload::Unsigned(_), types::I32) => {
+                builder.ins().sextend(types::I64, value)
+            }
+            _ => return Err("AOT invalid owned-result payload register".into()),
+        };
+        Ok(wide)
+    }
+
+    fn result_pack(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: wang_core::types::InlineSum,
+        variant: wang_core::types::InlineVariant,
+        payload: Option<Value>,
+    ) -> Result<Value, String> {
+        use wang_core::types::InlineVariant;
+        let codec = layout.payload(variant);
+        let slot = match (codec, payload) {
+            (None, None) => builder.ins().iconst(types::I64, 0),
+            (Some(codec), Some(value)) => {
+                if codec.is_owned() {
+                    self.call_runtime(builder, self.runtime.result_clone_payload, &[value])
+                        .ok_or("AOT result clone returned no payload")?
+                } else {
+                    self.result_scalar_slot(builder, codec, value)?
+                }
+            }
+            _ => return Err("AOT invalid owned-result payload".into()),
+        };
+        let tag = builder.ins().iconst(types::I64, i64::from(variant == InlineVariant::Err));
+        self.call_runtime(builder, self.runtime.result_new, &[tag, slot])
+            .ok_or_else(|| "AOT result_new returned no handle".into())
+    }
+
+    fn result_matches(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        value: Value,
+        variant: wang_core::types::InlineVariant,
+    ) -> Result<Value, String> {
+        use wang_core::types::InlineVariant;
+        let tag = self.call_runtime(builder, self.runtime.result_tag, &[value])
+            .ok_or("AOT result_tag returned no tag")?;
+        let expected = i64::from(variant == InlineVariant::Err);
+        Ok(builder.ins().icmp_imm_s(IntCC::Equal, tag, expected))
+    }
+
+    fn result_payload_typed(
+        &mut self,
+        builder: &mut FunctionBuilder,
+        layout: wang_core::types::InlineSum,
+        value: Value,
+        variant: wang_core::types::InlineVariant,
+    ) -> Result<(Value, wang_core::types::SumPayload), String> {
+        use wang_core::types::{FloatTy, SumPayload};
+        let codec = layout.payload(variant).ok_or("AOT owned Result variant has no payload")?;
+        let raw = self.call_runtime(builder, self.runtime.result_payload, &[value])
+            .ok_or("AOT result_payload returned no payload")?;
+        if codec.is_owned() {
+            return Ok((raw, codec));
+        }
+        let typed = match codec {
+            SumPayload::Bool => {
+                let bit = builder.ins().band_imm_u(raw, 1);
+                builder.ins().ireduce(types::I8, bit)
+            }
+            SumPayload::Float(FloatTy::F32) => {
+                let bits = builder.ins().ireduce(types::I32, raw);
+                let single = builder.ins().bitcast(types::F32, MemFlagsData::new(), bits);
+                builder.ins().fpromote(types::F64, single)
+            }
+            SumPayload::Float(FloatTy::F64) => builder.ins().bitcast(types::F64, MemFlagsData::new(), raw),
+            _ => Self::normalize_number(builder, raw, &codec.ty()),
+        };
+        Ok((typed, codec))
+    }
+
     fn emit_propagated_return(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3432,7 +3575,11 @@ impl<'a> AotCompiler<'a> {
         variant: wang_core::types::InlineVariant,
         payload: Value,
     ) -> Result<(), String> {
-        let returned = inline_sum::pack(builder, layout, variant, Some(payload))?;
+        let returned = if layout.has_owned_payload() {
+            self.result_pack(builder, layout, variant, Some(payload))?
+        } else {
+            inline_sum::pack(builder, layout, variant, Some(payload))?
+        };
         self.cleanup(builder, state, 0);
         builder.ins().return_(&[returned]);
         Ok(())
@@ -4367,7 +4514,11 @@ impl<'a> AotCompiler<'a> {
                     [arg] => Some(self.expr(builder, state, arg)?),
                     _ => return Err("AOT invalid checked inline-sum constructor".into()),
                 };
-                inline_sum::pack(builder, layout, variant, payload)
+                if layout.has_owned_payload() {
+                    self.result_pack(builder, layout, variant, payload)
+                } else {
+                    inline_sum::pack(builder, layout, variant, payload)
+                }
             }
             CallTarget::Fma32 => self.emit_fma32(builder, state, args),
             CallTarget::IntegerShift(op) => {
@@ -5751,33 +5902,56 @@ fn map_method(
                 return Err(format!("AOT `{name}` expects a Result operand, found `{rty}`"));
             };
             let rv = self.expr(builder, state, r)?;
+            let owned = layout.has_owned_payload();
             let fallback = match name {
                 "Result.IsOk" | "Result.IsErr" => None,
                 _ => Some(rest.first().ok_or_else(|| {
                     format!("AOT `{name}` expects a fallback operand")
                 })?),
             };
-            match name {
-                "Result.IsOk" => {
-                    return Ok(inline_sum::is_variant(builder, layout, rv, InlineVariant::Ok));
+            let release_rv = state.temps.contains(&rv);
+            let out = match name {
+                "Result.IsOk" | "Result.IsErr" => {
+                    let want = if name == "Result.IsOk" { InlineVariant::Ok } else { InlineVariant::Err };
+                    if owned { self.result_matches(builder, rv, want)? }
+                    else { inline_sum::is_variant(builder, layout, rv, want) }
                 }
-                "Result.IsErr" => {
-                    return Ok(inline_sum::is_variant(builder, layout, rv, InlineVariant::Err));
-                }
-                "Result.UnwrapOr" => {
-                    let fv = self.expr(builder, state, fallback.unwrap())?;
-                    let (payload, _) = inline_sum::payload(builder, layout, rv, InlineVariant::Ok)?;
-                    let ok = inline_sum::is_variant(builder, layout, rv, InlineVariant::Ok);
-                    return Ok(builder.ins().select(ok, payload, fv));
-                }
-                "Result.ErrorOr" => {
-                    let fv = self.expr(builder, state, fallback.unwrap())?;
-                    let (payload, _) = inline_sum::payload(builder, layout, rv, InlineVariant::Err)?;
-                    let err = inline_sum::is_variant(builder, layout, rv, InlineVariant::Err);
-                    return Ok(builder.ins().select(err, payload, fv));
+                "Result.UnwrapOr" | "Result.ErrorOr" => {
+                    let want = if name == "Result.UnwrapOr" { InlineVariant::Ok } else { InlineVariant::Err };
+                    let fb_expr = fallback.unwrap();
+                    let fb_raw = self.expr(builder, state, fb_expr)?;
+                    let fb_temp = state.temps.contains(&fb_raw);
+                    let (payload, codec) = if owned {
+                        self.result_payload_typed(builder, layout, rv, want)?
+                    } else {
+                        inline_sum::payload(builder, layout, rv, want)?
+                    };
+                    let want_match = if owned {
+                        self.result_matches(builder, rv, want)?
+                    } else {
+                        inline_sum::is_variant(builder, layout, rv, want)
+                    };
+                    let payload = if codec.is_owned() {
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        let live = builder.ins().select(want_match, payload, zero);
+                        self.call_runtime(builder, self.runtime.result_clone_payload, &[live])
+                            .ok_or("AOT Result fallback payload clone failed")?
+                    } else { payload };
+                    let fv = if codec.is_owned() {
+                        self.call_runtime(builder, self.runtime.result_clone_payload, &[fb_raw])
+                            .ok_or("AOT Result fallback clone failed")?
+                    } else { fb_raw };
+                    if fb_temp && codec.is_owned() {
+                        self.free_rt(builder, fb_raw);
+                    }
+                    builder.ins().select(want_match, payload, fv)
                 }
                 _ => unreachable!(),
+            };
+            if release_rv {
+                self.own(builder, drop_op(&rty).unwrap_or(0), rv, None);
             }
+            return Ok(out);
         }
         let byte_op = match name {
             "Bytes.New" => Some(0), "Bytes.FromString" => Some(7),

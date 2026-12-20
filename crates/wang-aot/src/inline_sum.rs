@@ -5,7 +5,7 @@ use wang_core::types::{FloatTy, InlineSum, InlineVariant, SumCarrier, SumPayload
 
 pub(super) fn register(layout: InlineSum) -> ClTy {
     match layout.carrier() {
-        SumCarrier::Packed { .. } | SumCarrier::RcNiche => ClTy::I64,
+        SumCarrier::Packed { .. } | SumCarrier::RcNiche | SumCarrier::OwnedResult => ClTy::I64,
         SumCarrier::SplitU64 => ClTy::I32x4,
     }
 }
@@ -57,6 +57,7 @@ pub(super) fn pack(
         }
         SumCarrier::SplitU64 => pack_split(builder, bits, variant.is_high_tag()),
         SumCarrier::RcNiche => unreachable!("owned Some is produced only by weak upgrade"),
+        SumCarrier::OwnedResult => return Err("AOT owned Result must use the boxed result constructor".into()),
     })
 }
 
@@ -96,6 +97,7 @@ pub(super) fn is_variant(
             i64::from(variant.is_high_tag()),
         ),
         SumCarrier::RcNiche => unreachable!("the checked pointer niche is tested directly"),
+        SumCarrier::OwnedResult => return builder.ins().iconst(types::I8, 0),
     };
     builder.ins().icmp_imm_s(IntCC::Equal, tag, expected)
 }
@@ -114,6 +116,7 @@ pub(super) fn payload(
         SumCarrier::Packed { .. } => value,
         SumCarrier::SplitU64 => split_payload(builder, value),
         SumCarrier::RcNiche => return Err("a retained handle is not a scalar payload".into()),
+        SumCarrier::OwnedResult => return Err("owned Result payloads are decoded by the result runtime".into()),
     };
     let typed = match codec {
         SumPayload::Bool => {

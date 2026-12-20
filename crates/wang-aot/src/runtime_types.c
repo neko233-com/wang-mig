@@ -7819,3 +7819,59 @@ void *wang_ffi_resolve_typed_utf8(const char *dll, t_u64 dll_len, const char *sy
 #undef T_TYPED_DLL_FAIL
 #undef T_TYPED_DLL_TEXT
 #endif
+
+/* Boxed Result cell for owned (string / byte[]) payload lanes. The cell is
+ * refcounted; payload copies are owned by the cell and freed once on death.
+ * Pattern bindings / combinators clone the payload before handing it out. */
+typedef struct WangResultBox {
+    int64_t strong;
+    int64_t tag; /* 0 = Ok, 1 = Err */
+    slot_t payload;
+} WangResultBox;
+
+int64_t wang_result_new(int64_t tag, slot_t payload) {
+    WangResultBox *box = (WangResultBox *)t_alloc(sizeof(WangResultBox));
+    if (!box) wang_fail("result allocation failed", 24);
+    box->strong = 1;
+    box->tag = tag;
+    box->payload = payload;
+    return (int64_t)(intptr_t)box;
+}
+
+int64_t wang_result_retain(int64_t handle) {
+    if (handle != 0) {
+        WangResultBox *box = (WangResultBox *)(intptr_t)handle;
+        box->strong += 1;
+    }
+    return handle;
+}
+
+int64_t wang_result_release(int64_t handle, int64_t free_tag) {
+    if (handle == 0) return 0;
+    WangResultBox *box = (WangResultBox *)(intptr_t)handle;
+    box->strong -= 1;
+    if (box->strong > 0) return 0;
+    if (box->tag == free_tag && box->payload != 0) {
+        TWangStr *payload = (TWangStr *)(intptr_t)box->payload;
+        if (payload->data) t_free(payload->data);
+        t_free(payload);
+    }
+    t_free(box);
+    return 0;
+}
+
+int64_t wang_result_tag(int64_t handle) {
+    if (handle == 0) return 1;
+    return ((WangResultBox *)(intptr_t)handle)->tag;
+}
+
+int64_t wang_result_payload(int64_t handle) {
+    if (handle == 0) return 0;
+    return ((WangResultBox *)(intptr_t)handle)->payload;
+}
+
+int64_t wang_result_clone_payload(slot_t payload) {
+    if (payload == 0) return 0;
+    TWangStr *src = (TWangStr *)(intptr_t)payload;
+    return (int64_t)(intptr_t)t_wstr_new(src->data, (int64_t)src->len);
+}

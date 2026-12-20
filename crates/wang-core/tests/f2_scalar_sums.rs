@@ -105,7 +105,7 @@ fn unsupported_shapes_erasure_aliases_and_shadowed_payloads_are_rejected() {
     ] {
         rejects(source, "E_OPTION_PAYLOAD");
     }
-    rejects("fn f(x:Result<int32, string>) {}", "E_RESULT_PAYLOAD");
+    rejects("fn f(x:Result<Result<bool,int32>, int32>) {}", "E_RESULT_PAYLOAD");
     rejects(
         "fn f(x:Result<int32, Option<uint8>>) {}",
         "E_RESULT_PAYLOAD",
