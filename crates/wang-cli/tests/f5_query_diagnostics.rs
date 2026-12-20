@@ -175,7 +175,7 @@ fn legacy_jsonl_syntax_failure_and_text_mode_keep_their_own_format() {
     assert!(ok.stderr.is_empty());
     assert_eq!(
         ok.stdout,
-        b"ok: 1 module(s), 1 function(s), 0 structs\nownership: ok (single-owner model)\n"
+        b"ok: 1 module(s), 1 function(s), 0 struct(s)\nownership: ok (single-owner model)\n"
     );
 }
 
