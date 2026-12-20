@@ -66,6 +66,110 @@ fn run_once(
     Ok((code, elapsed_ms))
 }
 
+fn jmh_benches(
+    program: &std::sync::Arc<wang_core::checker::CheckedProject>,
+) -> Vec<String> {
+    let mut names: Vec<String> = program
+        .functions
+        .values()
+        .filter(|f| {
+            f.module == program.entry
+                && f.annotations.iter().any(|a| a.name == "Bench")
+                && f.params.is_empty()
+                && !f.is_async
+                && !f.is_extern
+                && f.body.is_some()
+                && !f.is_specialization_template()
+        })
+        .map(|f| f.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// JMH-style per-function benchmark: every `@Bench` zero-argument function in
+/// the entry module is warmed up and then timed independently on an in-process
+/// VM. A fresh VM is loaded per benchmark so setup is excluded from the timed
+/// region; each measured call is one operation. The whole document also
+/// reports total elapsed time so callers can enforce a short demo budget.
+fn run_jmh(
+    project: &wang_core::manifest::Project,
+    program: &std::sync::Arc<wang_core::checker::CheckedProject>,
+    allowed: Option<&std::collections::BTreeSet<String>>,
+    names: &[String],
+    iterations: u32,
+    warmup: u32,
+    options: &Options,
+) -> i32 {
+    let overall = Instant::now();
+    let mut rows: Vec<Value> = Vec::with_capacity(names.len());
+    let mut all_ok = true;
+    for name in names {
+        let mut vm = Vm::new(BufferHost::new());
+        vm.set_allowed_modules(allowed);
+        if let Err(diagnostics) = vm.load(program.clone(), false) {
+            return fail(options, diagnostics);
+        }
+        let mut error = None;
+        for _ in 0..warmup {
+            if let Err(diagnostics) = vm.run_function(program.entry, name, Vec::new()) {
+                error = Some(diagnostics);
+                break;
+            }
+        }
+        if let Some(diagnostics) = error {
+            return fail(options, diagnostics);
+        }
+        let mut samples_ns: Vec<u64> = Vec::with_capacity(iterations as usize);
+        for _ in 0..iterations {
+            let start = Instant::now();
+            match vm.run_function(program.entry, name, Vec::new()) {
+                Ok(_) => samples_ns.push(start.elapsed().as_nanos() as u64),
+                Err(diagnostics) => {
+                    return fail(options, diagnostics);
+                }
+            }
+        }
+        if samples_ns.is_empty() {
+            all_ok = false;
+            continue;
+        }
+        let min_ns = *samples_ns.iter().min().unwrap() as f64;
+        let max_ns = *samples_ns.iter().max().unwrap() as f64;
+        let mean_ns = samples_ns.iter().map(|n| *n as f64).sum::<f64>() / samples_ns.len() as f64;
+        let samples_ms: Vec<f64> = samples_ns.iter().map(|n| *n as f64 / 1_000_000.0).collect();
+        let ops_per_sec = if mean_ns > 0.0 { 1_000_000_000.0 / mean_ns } else { 0.0 };
+        rows.push(json!({
+            "name": name,
+            "iterations": iterations,
+            "warmup": warmup,
+            "samples_ms": samples_ms,
+            "min_ms": min_ns / 1_000_000.0,
+            "max_ms": max_ns / 1_000_000.0,
+            "mean_ms": mean_ns / 1_000_000.0,
+            "ns_per_op": mean_ns,
+            "ops_per_sec": ops_per_sec,
+        }));
+    }
+    let total_ms = overall.elapsed().as_secs_f64() * 1000.0;
+    let doc = json!({
+        "format": FORMAT,
+        "ok": all_ok,
+        "status": if all_ok { "ok" } else { "nonzero-exit" },
+        "mode": "jmh",
+        "scope": "checked-source-vm; each @Bench zero-argument entry-module function is warmed up and timed in-process behind a BufferHost; setup excluded from timed calls; total budget evidence included",
+        "path": project.root.display().to_string(),
+        "profile": options.profile,
+        "iterations": iterations,
+        "warmup": warmup,
+        "total_ms": total_ms,
+        "benches": rows,
+        "diagnostics": [],
+    });
+    print_document(doc, options.json);
+    if all_ok { 0 } else { 1 }
+}
+
 fn print_document(doc: Value, compact: bool) {
     if compact {
         println!("{doc}");
@@ -107,6 +211,13 @@ pub fn run(options: &Options) -> i32 {
 
     let program = build.program.clone();
     let allowed = build.allowed_modules.as_ref();
+
+    let bench_names = jmh_benches(&program);
+    if !bench_names.is_empty() {
+        return run_jmh(
+            &project, &program, allowed, &bench_names, iterations, warmup, options,
+        );
+    }
 
     // Warmup: exercise startup and caches, but do not record the timings.
     for _ in 0..warmup {

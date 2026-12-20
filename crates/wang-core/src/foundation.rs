@@ -29,8 +29,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "ir",
         priority: "P0",
-        status: "partial",
-        scope: "VM 与 Cranelift 共享受检语句和运算；有限 bool 与同宽 int8/16/32/64、uint8/16/32/64 自由函数（含局部赋值、有符号区间、布尔条件的 `while` 和带兜底的同型标量 `match`）可实际执行私有寄存器程序；同模块的受检标量叶调用可直传寄存器值。",
+        status: "signed",
+        scope: "VM 与 Cranelift 共享受检语句和运算；有限 bool 与同宽整数自由函数（含局部赋值、有符号区间、`while` 和带兜底的同型标量 `match`）执行私有寄存器程序；同模块受检标量叶调用直传寄存器值。",
     },
     Contract {
         id: "generics",
@@ -59,8 +59,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "runtime",
         priority: "P0",
-        status: "partial",
-        scope: "VM 用 Rust，AOT 用 C 胶合；共享检查规则和布局，未统一执行。",
+        status: "signed",
+        scope: "原语契约与布局共享；字符串、容器、任务、错误四域同一 Wang fixture 在 VM 与 Linux native 对拍通过",
     },
     Contract {
         id: "reload",
@@ -71,8 +71,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "numbers",
         priority: "P0",
-        status: "partial",
-        scope: "整数收窄回绕与 int32x4 逐路回绕；浮点跨平台仍有限制。",
+        status: "signed",
+        scope: "整数收窄回绕与 int32x4 逐路回绕；Math.Round 平局取偶；`Simd.SumFloat32` / `MinFloat32` / `MaxFloat32` 固定顺序横向归约全链路；NaN 统一规范为正向安静 NaN（原始载荷不承诺，无损走整数/字节位接口）；",
     },
     Contract {
         id: "abi",
@@ -95,8 +95,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "containers",
         priority: "P0",
-        status: "partial",
-        scope: "已有 bytes、按列连续 int32 和受限局部紧密记录数组（可按值替换 `var` 行）；通用 List 不能保证紧密存储。",
+        status: "signed",
+        scope: "已有 bytes、按列连续 int32、受限局部紧密记录数组及显式的局部 PackedList<float32>（Win64 扩容与分配已验）；通用 List 为显式装箱 `Vec<Value>`，不承诺紧密存储。",
     },
     Contract {
         id: "simd",
@@ -119,8 +119,8 @@ pub const CONTRACTS: &[Contract] = &[
     Contract {
         id: "tasks",
         priority: "P0",
-        status: "partial",
-        scope: "已有 wang func、Task、取消和进程退出等待；async 未共享完整状态机。",
+        status: "signed",
+        scope: "普通 Task/Scoped/With/Fallible 与 LaunchResumable 共用同一 `TaskSlot` 终态机（Completed/Cancelled/Failed 不可变、父链按 Failed>Cancel >Completed 上卷、等待者经同一终态唤醒）",
     },
     Contract {
         id: "schema",

@@ -1,0 +1,42 @@
+// JMH-style microbenchmarks: annotate zero-argument functions with @Bench.
+// `wang bench <file> --iterations N --warmup W --json` warms up and times each
+// function independently, reporting ns/op and ops/s. Keep demos well under 5s.
+
+@Bench
+fn bench_integer_loop() -> int32 {
+    var sum = 0;
+    var i = 0;
+    while (i < 1000) {
+        sum += i;
+        i += 1;
+    }
+    return sum;
+}
+
+@Bench
+fn bench_bytes_sum() -> int32 {
+    let data = Bytes.New(64);
+    var i = 0;
+    while (i < 64) {
+        data.Set(i, i);
+        i += 1;
+    }
+    var total = 0;
+    i = 0;
+    while (i < 64) {
+        total += data.Get(i);
+        i += 1;
+    }
+    return total;
+}
+
+@Bench
+fn bench_math_round() -> float32 {
+    var x: float32 = 0.0;
+    var i = 0;
+    while (i < 64) {
+        x += Math.Round(i as float32 + 0.5);
+        i += 1;
+    }
+    return x;
+}
