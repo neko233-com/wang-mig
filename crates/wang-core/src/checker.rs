@@ -6835,6 +6835,30 @@ fn packed_views_and_containers_reject_alias_write_escape_and_async_crossing() {
     }").unwrap();
 }
 
+#[cfg(test)]
+#[test]
+fn general_memview_async_crossing_is_rejected_and_sync_copy_returns() {
+    let check = |source: &str| {
+        crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
+    };
+    let reject = |source: &str, code: &str| {
+        let errors = check(source).unwrap_err();
+        assert!(errors.iter().any(|error| error.code.as_deref() == Some(code)),
+            "{source}: {errors:?}");
+    };
+    // An async function cannot borrow a memview parameter or return one.
+    reject("async fn take(v: memview) -> int32 { return v.Get(0); } fn main() {}",
+        "E_VIEW_ASYNC");
+    reject("async fn make() -> memview { return b\"ab\".View(); } fn main() {}",
+        "E_VIEW_ASYNC");
+    // Healthy controls: a sync helper may return a copied bytes snapshot or a
+    // memview over its own buffer; an async scalar function stays clean.
+    check("fn snapshot(b: bytes) -> bytes { return b.Slice(0, 1); }
+           async fn step(n: int32) -> int32 { return n + 1; } fn main() {}").unwrap();
+    check("fn read(v: memview) -> int32 { return v.Get(0); }
+           fn make() -> memview { return b\"ab\".View(); } fn main() {}").unwrap();
+}
+
 fn type_has_erased_param(ty: &Type) -> bool {
     use Type::*;
     match ty {

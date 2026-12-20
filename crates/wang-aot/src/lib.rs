@@ -240,6 +240,8 @@ impl ClTy {
 mod ordered_atomic_tests;
 #[cfg(all(test, not(windows)))]
 mod runtime_c_tests;
+#[cfg(all(test, not(windows)))]
+mod abi_no_unwind_tests;
 #[cfg(test)]
 mod windows_cross_tests;
 

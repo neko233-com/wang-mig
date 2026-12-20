@@ -1,0 +1,49 @@
+fn exercise_write_through() {
+    let owner = b"abcdef";
+    let view = owner.View();
+    let child = view.Sub(2, 5);
+    AssertEq(view.Len(), 6);
+    AssertEq(child.Len(), 3);
+    AssertEq(child.Get(0), 99);
+    child.Set(0, 120);
+    // The child window writes straight through to the shared buffer.
+    AssertEq(owner[2], 120);
+    AssertEq(view.Get(2), 120);
+    AssertEq(child.Get(0), 120);
+    child.Set(2, 200);
+    AssertEq(owner[4], 200);
+}
+
+fn exercise_slice_is_independent() {
+    let owner = b"abcdef";
+    let snapshot = owner.Slice(1, 4);
+    AssertEq(snapshot.Len(), 3);
+    snapshot.Set(0, 7);
+    // A Slice copies bytes; mutating it cannot touch the owner buffer.
+    AssertEq(owner[1], 98);
+    AssertEq(snapshot.Get(0), 7);
+    let empty = owner.Slice(owner.Len(), owner.Len());
+    AssertEq(empty.Len(), 0);
+}
+
+fn exercise_read_only_window_helper() {
+    let owner = b"abcd";
+    let view = owner.View().Sub(1, 4);
+    AssertEq(view.Get(0), 98);
+    AssertEq(view.Get(1), 99);
+    AssertEq(view.Get(2), 100);
+}
+
+@Test
+fn memview_write_through_sub_window_and_slice_copy_stay_distinct() {
+    exercise_write_through();
+    exercise_slice_is_independent();
+    exercise_read_only_window_helper();
+}
+
+fn main() {
+    exercise_write_through();
+    exercise_slice_is_independent();
+    exercise_read_only_window_helper();
+    Io.Println("views memview passed");
+}

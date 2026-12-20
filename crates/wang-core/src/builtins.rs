@@ -7391,3 +7391,96 @@ fn server_registry() -> &'static Mutex<crate::server::ServerRegistry> {
     static REG: OnceLock<Mutex<crate::server::ServerRegistry>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(crate::server::ServerRegistry::new()))
 }
+
+
+#[cfg(test)]
+mod memview_bytes_bounds_tests {
+    use super::*;
+
+    fn owner(vec: Vec<u8>) -> Rc<RefCell<Vec<u8>>> {
+        Rc::new(RefCell::new(vec))
+    }
+
+    fn view(data: Rc<RefCell<Vec<u8>>>, offset: usize, len: usize) -> Rc<MemView> {
+        Rc::new(MemView { data, offset, len })
+    }
+
+    fn as_int(value: Value) -> i64 {
+        value.as_i64().expect("expected an integer result")
+    }
+
+    #[test]
+    fn memview_get_reads_window_and_set_writes_through() {
+        let owner = owner(vec![b'a', b'b', b'c', b'd', b'e']);
+        let span = Span::default();
+        let win = view(Rc::clone(&owner), 1, 3);
+        assert_eq!(as_int(call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(0)], 0, span).unwrap()), b'b' as i64);
+        assert_eq!(as_int(call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(2)], 0, span).unwrap()), b'd' as i64);
+        call_memview_method("Set", Rc::clone(&win),
+            vec![Value::Int(1), Value::Int(120)], 0, span).unwrap();
+        assert_eq!(owner.borrow()[2], 120);
+        assert_eq!(as_int(call_memview_method("Get", Rc::clone(&win),
+            vec![Value::Int(1)], 0, span).unwrap()), 120);
+    }
+
+    #[test]
+    fn memview_index_and_sub_bounds_trap_without_zero_fallback_or_mutation() {
+        let owner = owner(vec![b'a', b'b', b'c']);
+        let span = Span::default();
+        let win = view(Rc::clone(&owner), 0, 3);
+        for bad in [-1i64, 3] {
+            let error = call_memview_method("Get", Rc::clone(&win),
+                vec![Value::Int(bad)], 0, span).unwrap_err();
+            assert!(error.message.contains("memview index"), "{error:?}");
+            let error = call_memview_method("Set", Rc::clone(&win),
+                vec![Value::Int(bad), Value::Int(9)], 0, span).unwrap_err();
+            assert!(error.message.contains("memview index"), "{error:?}");
+        }
+        assert_eq!(owner.borrow().as_slice(), [b'a', b'b', b'c']);
+        let child = call_memview_method("Sub", Rc::clone(&win),
+            vec![Value::Int(1), Value::Int(3)], 0, span).unwrap();
+        let Value::MemView(child) = child else { panic!("expected a memview") };
+        assert_eq!((child.offset, child.len), (1, 2));
+        for (start, end) in [(-1, 2), (1, 4), (3, 1)] {
+            let error = call_memview_method("Sub", Rc::clone(&win),
+                vec![Value::Int(start), Value::Int(end)], 0, span).unwrap_err();
+            assert!(error.message.contains("memview sub"), "{error:?}");
+        }
+        assert_eq!(owner.borrow().as_slice(), [b'a', b'b', b'c']);
+    }
+
+    #[test]
+    fn bytes_slice_is_an_independent_copy_and_bounds_trap() {
+        let owner = owner(vec![b'a', b'b', b'c']);
+        let span = Span::default();
+        let snapshot = call_bytes_method("Slice", Rc::clone(&owner),
+            vec![Value::Int(1), Value::Int(3)], 0, span).unwrap();
+        let Value::Bytes(snapshot) = snapshot else { panic!("expected bytes") };
+        assert_eq!(snapshot.borrow().as_slice(), [b'b', b'c']);
+        call_bytes_method("Set", Rc::clone(&snapshot),
+            vec![Value::Int(0), Value::Int(7)], 0, span).unwrap();
+        assert_eq!(owner.borrow().as_slice(), [b'a', b'b', b'c']);
+        let error = call_bytes_method("Slice", Rc::clone(&owner),
+            vec![Value::Int(1), Value::Int(4)], 0, span).unwrap_err();
+        assert!(error.message.contains("byte[] slice"), "{error:?}");
+    }
+
+    #[test]
+    fn bytes_index_bounds_trap_without_zero_fallback() {
+        let owner = owner(vec![b'a', b'b']);
+        let span = Span::default();
+        assert_eq!(as_int(call_bytes_method("Get", Rc::clone(&owner),
+            vec![Value::Int(1)], 0, span).unwrap()), b'b' as i64);
+        for bad in [-1i64, 2] {
+            let error = call_bytes_method("Get", Rc::clone(&owner),
+                vec![Value::Int(bad)], 0, span).unwrap_err();
+            assert!(error.message.contains("byte[] index"), "{error:?}");
+            let error = call_bytes_method("Set", Rc::clone(&owner),
+                vec![Value::Int(bad), Value::Int(9)], 0, span).unwrap_err();
+            assert!(error.message.contains("byte[] index"), "{error:?}");
+        }
+        assert_eq!(owner.borrow().as_slice(), [b'a', b'b']);
+    }
+}

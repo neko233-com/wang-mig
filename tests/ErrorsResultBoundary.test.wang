@@ -1,0 +1,135 @@
+// Errors Result 边界金向量：跨多层 Try 传播且错误载荷原样保留、Ok 路径取值、
+// Err 早返回后的跨调用清理（Arc 引用计数平衡）、Result 相等规则补充。
+// VM 与 `--native` 双端对拍。Result 存储/擦除/FFI/异步/通道拒绝边界见
+// crates/wang-aot contract_reject_tests 编译期断言。
+
+fn inner(value: int32) -> Result<int32, int16> {
+    if (value < 0) {
+        return Result.Error(-7);
+    }
+    return Result.Ok(value * 2);
+}
+
+fn layer_one(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(input);
+    return Result.Ok(passed + 1);
+}
+
+fn layer_two(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(layer_one(input));
+    return Result.Ok(passed + 1);
+}
+
+fn layer_three(input: Result<int32, int16>) -> Result<int32, int16> {
+    let passed = Result.Try(layer_two(input));
+    return Result.Ok(passed + 1);
+}
+
+fn read_int(result: Result<int32, int16>) -> int32 {
+    return match (result) {
+        Result.Ok(number) => number,
+        Result.Error(code) => code as int32,
+    };
+}
+
+@Test
+fn error_payload_survives_three_propagation_layers() {
+    // Ok 路径逐层 +1：5 -> 10 -> 11 -> 12 -> 13。
+    AssertEq(read_int(layer_three(inner(5))), 13);
+    // Err 路径：-7 载荷穿过三层 Try 原样返回，不被改写。
+    AssertEq(read_int(layer_three(inner(-3))), -7);
+}
+
+var trace: int32 = 0;
+
+fn mark(digit: int32) -> int32 {
+    trace = trace * 10 + digit;
+    return digit;
+}
+
+fn traced_ok(value: int32) -> Result<int32, int16> {
+    mark(1);
+    return Result.Ok(value);
+}
+
+fn traced_err() -> Result<int32, int16> {
+    mark(2);
+    return Result.Error(-7);
+}
+
+fn traced_chain(ok: bool) -> Result<int32, int16> {
+    var input: Result<int32, int16> = Result.Ok(0);
+    if (ok) {
+        input = traced_ok(9);
+    } else {
+        input = traced_err();
+    }
+    let first = Result.Try(input);
+    mark(3);
+    return Result.Ok(first);
+}
+
+@Test
+fn early_return_skips_trailing_trace_steps() {
+    trace = 0;
+    AssertEq(read_int(traced_chain(true)), 9);
+    AssertEq(trace, 13);
+    trace = 0;
+    AssertEq(read_int(traced_chain(false)), -7);
+    // Err 在第一层 Try 提前返回：标记 2 之后的标记 3 不再执行。
+    AssertEq(trace, 2);
+}
+
+fn cleanup_middle(shared: Arc<int32>, value: int32) -> Result<int32, int16> {
+    let clone = shared.Clone();
+    let passed = Result.Try(inner(value));
+    return Result.Ok(passed + clone.Get());
+}
+
+fn cleanup_outer(shared: Arc<int32>, value: int32) -> Result<int32, int16> {
+    let passed = Result.Try(cleanup_middle(shared, value));
+    return Result.Ok(passed);
+}
+
+@Test
+fn err_propagation_releases_cross_call_clones() {
+    let shared: Arc<int32> = Arc.New(40);
+    let before = shared.StrongCount();
+    let good = cleanup_outer(shared, 5);
+    AssertEq(read_int(good), 50);
+    AssertEq(shared.StrongCount(), before);
+    let bad = cleanup_outer(shared, -3);
+    AssertEq(read_int(bad), -7);
+    AssertEq(shared.StrongCount(), before);
+    AssertEq(shared.Get(), 40);
+}
+
+fn ok_nan() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x7fc00000));
+}
+
+fn ok_zero() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x00000000));
+}
+
+fn ok_neg_zero() -> Result<float32, int32> {
+    return Result.Ok(Math.Float32FromBits(0x80000000));
+}
+
+@Test
+fn result_equality_follows_variant_then_ieee_payload() {
+    Assert(ok_zero() == ok_neg_zero());
+    Assert(ok_nan() != ok_nan());
+    Assert(Result.Ok(0) != Result.Error(0));
+    Assert(Result.Ok(3) == Result.Ok(3));
+    Assert(Result.Ok(3) != Result.Ok(4));
+    Assert(Result.Error(3) != Result.Error(4));
+}
+
+fn main() {
+    error_payload_survives_three_propagation_layers();
+    early_return_skips_trailing_trace_steps();
+    err_propagation_releases_cross_call_clones();
+    result_equality_follows_variant_then_ieee_payload();
+    Io.Println("Result boundary gold vectors passed");
+}

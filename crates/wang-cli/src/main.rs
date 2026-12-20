@@ -23,6 +23,7 @@ use wang_core::Vm;
 mod library_profile_tests;
 mod analysis_transport;
 mod ast_query;
+mod references;
 mod refactor;
 mod bundle;
 mod build_plan;
@@ -165,6 +166,18 @@ enum Command {
         /// Single .wang source file to parse.
         #[arg(default_value = ".")]
         path: PathBuf,
+        /// Compact machine-readable output. The default is pretty JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List in-file declarations and spelling matches of one symbol; no check, no execution.
+    References {
+        /// Single .wang source file to parse.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Exact symbol spelling to look up.
+        #[arg(long)]
+        symbol: String,
         /// Compact machine-readable output. The default is pretty JSON.
         #[arg(long)]
         json: bool,
@@ -634,6 +647,9 @@ fn main() {
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::Ast { path, json } => {
             return ast_query::run(ast_query::Options { path, json })
+        }
+        Command::References { path, symbol, json } => {
+            return references::run(references::Options { path, symbol, json })
         }
         Command::PackageGraph(input) => return package_graph::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

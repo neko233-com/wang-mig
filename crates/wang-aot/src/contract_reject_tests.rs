@@ -26,6 +26,29 @@ fn rejects_message(source: &str, excerpt: &str) {
     );
 }
 
+fn assert_located(d: &Diagnostic, source: &str) {
+    let span = d.span.expect("rejected diagnostic keeps a source span");
+    assert!(span.start < span.end, "span must be non-empty: {span:?}");
+    assert!(
+        span.end as usize <= source.len(),
+        "span ends outside the source text"
+    );
+    let file = d.file.as_ref().expect("rejected diagnostic keeps a source file");
+    let (line, column) = file.line_col(span.start);
+    assert!(line >= 1 && column >= 1, "line/column must resolve");
+    assert!(!d.message.is_empty(), "diagnostic message must not be empty");
+}
+
+fn reject_located(source: &str, code: &str) -> Diagnostic {
+    let issues = checked(source).expect_err(source);
+    let matched = issues
+        .iter()
+        .find(|d| d.code.as_deref() == Some(code))
+        .unwrap_or_else(|| panic!("{source}: missing {code}: {issues:?}"));
+    assert_located(matched, source);
+    matched.clone()
+}
+
 #[test]
 fn implicit_lossy_narrowing_is_rejected_at_check_time() {
     // 宽操作数收窄到更窄返回类型。
@@ -89,6 +112,45 @@ fn result_is_unsupported_in_storage_erasure_extern_async_and_channel() {
     ] {
         rejects_code(source, "E_RESULT_CONTEXT");
     }
+}
+
+#[test]
+fn rejected_shift_and_result_context_diagnostics_keep_code_span_and_file() {
+    let shift = reject_located("fn bad(n: int64) { Math.ShiftRight(n, 64); }", "E_SHIFT_COUNT");
+    assert_eq!(shift.severity, wang_core::source::Severity::Error);
+    reject_located("fn bad(n: int8) { Math.ShiftLeft(n, 8); }", "E_SHIFT_COUNT");
+    reject_located("fn f() { let packed = [Result.Ok(0)]; }", "E_RESULT_CONTEXT");
+    reject_located("class T { v: Result<int32, int32>; }", "E_RESULT_CONTEXT");
+    let result = reject_located("class T { v: Result<int32, int32>; }", "E_RESULT_CONTEXT");
+    assert_eq!(result.severity, wang_core::source::Severity::Error);
+}
+
+#[test]
+fn simd_ordered_compare_in_fallible_worker_is_rejected() {
+    rejects_code(
+        "fn worker(out: Channel<int32>) { let a = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); let b = Simd.Float32x4(5.0, 6.0, 7.0, 8.0); Simd.LessFloat32(a, b); } fn launch() { let out: Channel<int32> = Channel.Create(4); Task.LaunchFallible(worker, out); }",
+        "E_TASK_FAILURE_UNPROVEN",
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn win64_only_simd_reduction_is_structurally_rejected_on_hosted_backend() {
+    let build = crate::tests::in_memory_build(
+        r#"
+fn reduce(v: int32x4) -> int64 { return Simd.SumWideInt32(v); }
+fn main() { let v = Simd.Int32x4(1, 2, 3, 4); reduce(v); }
+"#,
+    );
+    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
+        .expect("checked source must construct a compiler");
+    let err = compiler
+        .compile()
+        .expect_err("Win64-only reduction must not lower on the hosted backend");
+    assert!(
+        err.contains("requires the ordinary default Win64 backend"),
+        "unexpected rejection: {err}"
+    );
 }
 
 #[test]

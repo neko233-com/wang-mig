@@ -1,0 +1,94 @@
+// Numbers 浮点边界金向量：NaN 规范化、符号零、次正规数下溢/翻倍、无穷直通，
+// 以及更多 FMA 单步融合与两步舍入分歧向量。VM 与 `--native` 双端对拍。
+// 注：Math.Round 两端均为半值远离零（非平局取偶）；平局取偶舍入尚未实现。
+
+fn fma_fused(a: uint32, b: uint32, c: uint32) -> uint32 {
+    let fa = Math.Float32FromBits(a);
+    let fb = Math.Float32FromBits(b);
+    let fc = Math.Float32FromBits(c);
+    return Math.Float32ToBits(Math.Fma32(fa, fb, fc));
+}
+
+fn fma_split(a: uint32, b: uint32, c: uint32) -> uint32 {
+    let fa = Math.Float32FromBits(a);
+    let fb = Math.Float32FromBits(b);
+    let fc = Math.Float32FromBits(c);
+    return Math.Float32ToBits(fa * fb + fc);
+}
+
+@Test
+fn float32_canonicalizes_nan_and_preserves_zero_subnormal_inf_bits() {
+    // 安静化：信号 NaN 载荷被规范为安静 NaN 载荷。
+    let snan = Math.Float32FromBits(0x7f800001);
+    Assert(snan != snan);
+    Assert(!(snan == snan));
+    AssertEq(Math.Float32ToBits(snan), 2143289344); // 0x7fc00000
+
+    let plus_zero = Math.Float32FromBits(0x00000000);
+    let minus_zero = Math.Float32FromBits(0x80000000);
+    Assert(plus_zero == minus_zero);
+    AssertEq(Math.Float32ToBits(plus_zero), 0);
+    AssertEq(Math.Float32ToBits(minus_zero), 2147483648 as uint32);
+
+    // 次正规数：翻倍仍是次正规；减半下溢为正零。
+    let min_sub = Math.Float32FromBits(0x00000001);
+    AssertEq(Math.Float32ToBits(min_sub + min_sub), 0x00000002);
+    AssertEq(Math.Float32ToBits(min_sub / 2.0), 0);
+
+    // 无穷位型直通；负零由乘法与相加产生并保留符号位。
+    AssertEq(Math.Float32ToBits(Math.Float32FromBits(0x7f800000)), 2139095040);
+    AssertEq(Math.Float32ToBits(Math.Float32FromBits(0xff800000)), 4286578688);
+    AssertEq(Math.Float32ToBits(-1.0 * 0.0), 2147483648 as uint32);
+    AssertEq(Math.Float32ToBits(minus_zero + minus_zero), 2147483648 as uint32);
+}
+
+@Test
+fn float64_canonicalizes_nan_and_keeps_subnormal_and_signed_zero_bits() {
+    let snan = Math.Float64FromBits(0x7ff8000000000001);
+    Assert(snan != snan);
+    AssertEq(Math.Float64ToBits(snan), 9221120237041090560); // 0x7ff8000000000000
+
+    let min_sub = Math.Float64FromBits(1);
+    AssertEq(Math.Float64ToBits(min_sub + min_sub), 2);
+    AssertEq(Math.Float64ToBits(min_sub / 2.0), 0);
+
+    let minus_zero = Math.Float64FromBits(0x8000000000000000);
+    AssertEq(Math.Float64ToBits(minus_zero), 9223372036854775808);
+}
+
+@Test
+fn fma_diverges_from_two_step_rounding_on_extra_vectors() {
+    // (1+ε)(1-ε)-1：两步舍入把乘积舍成 1，再减 1 得 +0；融合保留 -ε²。
+    AssertEq(fma_fused(0x3f800001, 0x3f7fffff, 0xbf800000), 0x337ffffe);
+    AssertEq(fma_split(0x3f800001, 0x3f7fffff, 0xbf800000), 0);
+
+    // 分歧仅 1 ulp 的向量：融合结果末位为 1，两步舍入末位为 0。
+    AssertEq(fma_fused(0x3f800001, 0x3f800002, 0xbf800000), 0x34c00001);
+    AssertEq(fma_split(0x3f800001, 0x3f800002, 0xbf800000), 0x34c00000);
+    AssertEq(fma_fused(0x3f800002, 0x3f800002, 0xbf800000), 0x35000001);
+    AssertEq(fma_split(0x3f800002, 0x3f800002, 0xbf800000), 0x35000000);
+
+    // 乘积两侧因子一上一下，两步舍入丢掉更多低位。
+    AssertEq(fma_fused(0x3f800002, 0x3f7fffff, 0xbf800000), 0x343fffff);
+    AssertEq(fma_split(0x3f800002, 0x3f7fffff, 0xbf800000), 0x34000000);
+}
+
+@Test
+fn fma_single_rounding_matches_exact_products() {
+    // 2*3+4 = 10.0（0x41200000）
+    AssertEq(fma_fused(0x40000000, 0x40400000, 0x40800000), 0x41200000);
+    // 1.5*2-1 = 2.0
+    AssertEq(fma_fused(0x3fc00000, 0x40000000, 0xbf800000), 0x40000000);
+    // 0.5*0.5+0.25 = 0.5
+    AssertEq(fma_fused(0x3f000000, 0x3f000000, 0x3e800000), 0x3f000000);
+    // 1*(-1)+1 = +0
+    AssertEq(fma_fused(0x3f800000, 0xbf800000, 0x3f800000), 0x00000000);
+}
+
+fn main() {
+    float32_canonicalizes_nan_and_preserves_zero_subnormal_inf_bits();
+    float64_canonicalizes_nan_and_keeps_subnormal_and_signed_zero_bits();
+    fma_diverges_from_two_step_rounding_on_extra_vectors();
+    fma_single_rounding_matches_exact_products();
+    Io.Println("float edge / FMA divergence gold vectors passed");
+}

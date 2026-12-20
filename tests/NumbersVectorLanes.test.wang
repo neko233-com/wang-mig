@@ -1,0 +1,82 @@
+// Numbers float32x4 逐路算术与有序归约金向量：逐路加/乘、通道提取、
+// 固定顺序标量归约、有序比较掩码与整路选择。VM 与 `--native` 双端对拍。
+// 门控说明：
+//  - canonical 算术、原始位型搬运、通道置换、尾部加载/存储与 int32x4 宽归约
+//    仅在普通默认 Win64 后端启用；本文件只用 hosted Linux x64 已支持的构造、
+//    逐路加/乘、有序比较、选择与通道提取，Win64 专用语料见 CheckedFloat32x4 /
+//    Simd* 既有测试。
+//  - SIMD 有序比较不允许出现在受检（fallible）任务帧内；检查器以
+//    E_TASK_FAILURE_UNPROVEN 拒绝，AOT 同样在 fallible 帧拒绝。标量遇 NaN
+//    有序比较陷阱见 NumbersIntegerWrap 既有金向量。
+
+fn reduce_add(v: float32x4) -> float32 {
+    return Simd.LaneFloat32(v, 0) + Simd.LaneFloat32(v, 1) + Simd.LaneFloat32(v, 2) + Simd.LaneFloat32(v, 3);
+}
+
+fn reduce_mul(a: float32x4, b: float32x4) -> float32 {
+    let product = Simd.MulFloat32(a, b);
+    return Simd.LaneFloat32(product, 0) + Simd.LaneFloat32(product, 1) + Simd.LaneFloat32(product, 2) + Simd.LaneFloat32(product, 3);
+}
+
+@Test
+fn lanewise_add_and_mul_match_scalar_per_lane() {
+    let a = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+    let b = Simd.Float32x4(5.0, 6.0, 7.0, 8.0);
+    let sum = Simd.AddFloat32(a, b);
+    AssertEq(Simd.LaneFloat32(sum, 0), 6.0);
+    AssertEq(Simd.LaneFloat32(sum, 1), 8.0);
+    AssertEq(Simd.LaneFloat32(sum, 2), 10.0);
+    AssertEq(Simd.LaneFloat32(sum, 3), 12.0);
+
+    let product = Simd.MulFloat32(a, b);
+    AssertEq(Simd.LaneFloat32(product, 0), 5.0);
+    AssertEq(Simd.LaneFloat32(product, 1), 12.0);
+    AssertEq(Simd.LaneFloat32(product, 2), 21.0);
+    AssertEq(Simd.LaneFloat32(product, 3), 32.0);
+}
+
+@Test
+fn ordered_reduction_follows_fixed_lane_order() {
+    let a = Simd.Float32x4(1.0, 2.0, 3.0, 4.0);
+    let b = Simd.Float32x4(5.0, 6.0, 7.0, 8.0);
+    // 1+2+3+4 = 10；逐路乘积 5+12+21+32 = 70；和向量归约 6+8+10+12 = 36。
+    AssertEq(reduce_add(a), 10.0);
+    AssertEq(reduce_mul(a, b), 70.0);
+    AssertEq(reduce_add(Simd.AddFloat32(a, b)), 36.0);
+}
+
+@Test
+fn ordered_compare_mask_selects_whole_lanes() {
+    let a = Simd.Float32x4(1.0, 5.0, 3.0, 7.0);
+    let b = Simd.Float32x4(4.0, 2.0, 6.0, 3.0);
+    // 掩码 [真, 假, 真, 假]。
+    let mask = Simd.LessFloat32(a, b);
+    let yes = Simd.Float32x4(11.0, 12.0, 13.0, 14.0);
+    let no = Simd.Float32x4(21.0, 22.0, 23.0, 24.0);
+    let selected = Simd.SelectFloat32(mask, yes, no);
+    AssertEq(Simd.LaneFloat32(selected, 0), 11.0);
+    AssertEq(Simd.LaneFloat32(selected, 1), 22.0);
+    AssertEq(Simd.LaneFloat32(selected, 2), 13.0);
+    AssertEq(Simd.LaneFloat32(selected, 3), 24.0);
+}
+
+@Test
+fn select_keeps_the_selected_signed_zero_lane() {
+    let minus_zero = Math.Float32FromBits(0x80000000);
+    let one = Math.Float32FromBits(0x3f800000);
+    let yes = Simd.Float32x4(one, minus_zero, one, minus_zero);
+    let no = Simd.Float32x4(minus_zero, one, minus_zero, one);
+    let selected = Simd.SelectFloat32(Simd.Int32x4(-1, 0, 0, 1), yes, no);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 0)), 0x3f800000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 1)), 0x3f800000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 2)), 0x80000000);
+    AssertEq(Math.Float32ToBits(Simd.LaneFloat32(selected, 3)), 0x80000000);
+}
+
+fn main() {
+    lanewise_add_and_mul_match_scalar_per_lane();
+    ordered_reduction_follows_fixed_lane_order();
+    ordered_compare_mask_selects_whole_lanes();
+    select_keeps_the_selected_signed_zero_lane();
+    Io.Println("float32x4 lane arithmetic / reduction gold vectors passed");
+}

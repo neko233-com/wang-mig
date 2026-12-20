@@ -1,0 +1,37 @@
+// Numbers 移位边界金向量：窄宽度左移回绕、有符号算术右移符号扩展、
+// 无符号逻辑右移补 0、移位 0 保持原值。VM 与 `--native` 双端对拍。
+// 移位计数必须是 0..宽度-1 的整数字面量；越界计数由检查器 E_SHIFT_COUNT 拒绝。
+
+@Test
+fn narrow_left_shift_wraps_in_width() {
+    AssertEq(Math.ShiftLeft(1 as uint8, 7), 128);
+    // 128 << 1 回绕为 0（uint8 宽度）。
+    AssertEq(Math.ShiftLeft(128 as uint8, 1), 0);
+    AssertEq(Math.ShiftLeft(1 as uint16, 15), 32768);
+}
+
+@Test
+fn arithmetic_right_shift_extends_sign_and_logical_shifts_in_zero() {
+    // 最小 int8 / int16 算术右移到全 -1。
+    AssertEq(Math.ShiftRight(-128 as int8, 7), -1);
+    AssertEq(Math.ShiftRight(-1 as int8, 1), -1);
+    AssertEq(Math.ShiftRight(-32768 as int16, 15), -1);
+    // 无符号逻辑右移补 0：最高位落到第 0 位为 1。
+    let hi: uint16 = 32768;
+    AssertEq(Math.ShiftRight(hi, 15), 1);
+    let byte_hi: uint8 = 128;
+    AssertEq(Math.ShiftRight(byte_hi, 7), 1);
+}
+
+@Test
+fn shift_by_zero_keeps_input() {
+    AssertEq(Math.ShiftLeft(123 as int32, 0), 123);
+    AssertEq(Math.ShiftRight(-123 as int32, 0), -123);
+}
+
+fn main() {
+    narrow_left_shift_wraps_in_width();
+    arithmetic_right_shift_extends_sign_and_logical_shifts_in_zero();
+    shift_by_zero_keeps_input();
+    Io.Println("shift edge gold vectors passed");
+}

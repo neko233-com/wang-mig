@@ -509,4 +509,51 @@ mod tests {
         drop(owner);
         assert!(weak.upgrade().is_none());
     }
+
+    #[test]
+    fn storage_separates_four_byte_header_from_four_byte_stride_payload() {
+        assert_eq!(PackedF32::HEADER, 4);
+        assert_eq!(PackedF32::WIDTH, 4);
+        for cap in [0, 1, 3, 8] {
+            assert_eq!(PackedF32::bytes(cap), Some(PackedF32::HEADER + cap * PackedF32::WIDTH));
+        }
+        let owner = Owner::allocate(PackedPlace::new(41, 0).unwrap(), 3).unwrap();
+        let mut data = owner.storage.borrow_mut();
+        assert_eq!(data.len(), (PackedF32::HEADER + 3 * PackedF32::WIDTH) as usize);
+        // The count lives in the four-byte header; lane i starts at 4 + 4*i.
+        data[..4].copy_from_slice(&2u32.to_le_bytes());
+        let lane0 = (PackedF32::HEADER + 0 * PackedF32::WIDTH) as usize;
+        let lane1 = (PackedF32::HEADER + 1 * PackedF32::WIDTH) as usize;
+        data[lane0..lane0 + 4].copy_from_slice(&0x3f80_0000u32.to_le_bytes());
+        data[lane1..lane1 + 4].copy_from_slice(&0x4000_0000u32.to_le_bytes());
+        assert_eq!(count_and_capacity(&data), Some((2, 3)));
+        // Zeroing the payload must not touch the header count.
+        for slot in data[PackedF32::HEADER as usize..].iter_mut() {
+            *slot = 0;
+        }
+        assert_eq!(u32::from_le_bytes(data[..4].try_into().unwrap()), 2);
+    }
+
+    #[test]
+    fn growth_keeps_the_same_owner_storage_alive_and_preserves_prefix() {
+        let owner = Owner::allocate(PackedPlace::new(41, 0).unwrap(), 1).unwrap();
+        let weak = Rc::downgrade(&owner.storage);
+        let storage = Rc::clone(&owner.storage);
+        {
+            let mut data = storage.borrow_mut();
+            assert!(append(&mut data, 0, 1, 0x3f80_0000, try_grow_bytes));
+            assert!(append(&mut data, 1, 1, 0x4000_0000, try_grow_bytes));
+            assert_eq!(count_and_capacity(&data), Some((2, 2)));
+            assert_eq!(&data[4..8], &0x3f80_0000u32.to_le_bytes());
+            assert_eq!(&data[8..12], &0x4000_0000u32.to_le_bytes());
+        }
+        // The original owner still owns the grown buffer; growth does not
+        // hand the storage to a fresh allocation or release the owner.
+        assert!(weak.upgrade().is_some());
+        assert_eq!(Rc::strong_count(&storage), 2);
+        drop(storage);
+        assert!(Rc::ptr_eq(&owner.storage, &weak.upgrade().unwrap()));
+        drop(owner);
+        assert!(weak.upgrade().is_none());
+    }
 }
