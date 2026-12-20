@@ -175,6 +175,28 @@ fn main() { let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }
 
 #[cfg(not(windows))]
 #[test]
+fn win64_only_float32_extreme_is_structurally_rejected_on_hosted_backend() {
+    for op in ["Simd.MinFloat32", "Simd.MaxFloat32"] {
+        let build = crate::tests::in_memory_build(
+            &format!(r#"
+fn reduce(v: float32x4) -> float32 {{ return {op}(v); }}
+fn main() {{ let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }}
+"#),
+        );
+        let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
+            .expect("checked source must construct a compiler");
+        let err = compiler
+            .compile()
+            .expect_err("Win64-only float32 extreme must not lower on the hosted backend");
+        assert!(
+            err.contains("requires the ordinary default Win64 backend"),
+            "unexpected rejection: {err}"
+        );
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
 fn win64_only_canonical_float_arithmetic_is_rejected_on_hosted_backend() {
     let build = crate::tests::in_memory_build(
         r#"

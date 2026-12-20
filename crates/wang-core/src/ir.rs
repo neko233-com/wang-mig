@@ -176,6 +176,8 @@ pub enum SimdOp {
     ClampInt32,
     SumWideInt32,
     SumFloat32,
+    MinFloat32,
+    MaxFloat32,
     LaneFloat32(u8),
     Add,
     Sub,
@@ -319,6 +321,8 @@ impl SimdOp {
             Self::ClampInt32 => "Simd.ClampInt32",
             Self::SumWideInt32 => "Simd.SumWideInt32",
             Self::SumFloat32 => "Simd.SumFloat32",
+            Self::MinFloat32 => "Simd.MinFloat32",
+            Self::MaxFloat32 => "Simd.MaxFloat32",
             Self::LaneFloat32(_) => "Simd.LaneFloat32",
             Self::Add => "Simd.Add",
             Self::Sub => "Simd.Sub",
@@ -371,6 +375,8 @@ impl SimdOp {
             Self::ClampInt32 => "simd.clamp_i32",
             Self::SumWideInt32 => "simd.sum_wide_i32",
             Self::SumFloat32 => "simd.sum_f32",
+            Self::MinFloat32 => "simd.min_f32",
+            Self::MaxFloat32 => "simd.max_f32",
             Self::LaneFloat32(_) => "simd.lane_f32",
             Self::Add => "simd.add",
             Self::Sub => "simd.sub",
@@ -462,7 +468,8 @@ impl SimdOp {
 
     /// These slices do not extend annotation or scoped task proofs.
     pub(crate) const fn ordinary_value_only(self) -> bool {
-        matches!(self, Self::LessFloat32 | Self::SelectFloat32 | Self::SumWideInt32 | Self::SumFloat32)
+        matches!(self, Self::LessFloat32 | Self::SelectFloat32 | Self::SumWideInt32 | Self::SumFloat32
+            | Self::MinFloat32 | Self::MaxFloat32)
             || self.integer_mask_pipeline() || self.is_tail()
             || self.canonical_float32_arithmetic() || self.float32x4_raw_transport()
             || self.lane_permutation().is_some() || self.int32_word_op()
@@ -515,7 +522,7 @@ impl SimdOp {
             Self::SelectInt32 | Self::ClampInt32 => (SELECT, V),
             Self::MaskBits => (QUERY, Type::UInt(UIntTy::U32)),
             Self::SumWideInt32 => (INT_VECTOR, Type::Int(IntTy::I64)),
-            Self::SumFloat32 => (FLOAT_VECTOR, F),
+            Self::SumFloat32 | Self::MinFloat32 | Self::MaxFloat32 => (FLOAT_VECTOR, F),
             Self::Lane(_) => (LANE, I),
             Self::SizeOf | Self::AlignOf => (QUERY, I),
             Self::Load => (LOAD, V),
@@ -565,6 +572,8 @@ impl SimdOp {
             Self::ClampInt32,
             Self::SumWideInt32,
             Self::SumFloat32,
+            Self::MinFloat32,
+            Self::MaxFloat32,
             Self::LaneFloat32(0),
             Self::Add,
             Self::Sub,

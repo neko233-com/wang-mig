@@ -1,0 +1,57 @@
+// Numbers float32x4 固定顺序横向极值金向量：`Simd.MinFloat32(v)` / `Simd.MaxFloat32(v)`
+// 按 lane 0→1→2→3 左链 min(min(min(v0, v1), v2), v3) / max(max(max(v0, v1), v2), v3)。
+// NaN 任一路传播为 NaN，NaN 载荷不保留；混合 ±0：min 取 -0，max 取 +0。
+// VM 与 `--native` 双端对拍。注：AOT 极值归约当前仅在 Win64 自链接后端启用；
+// Linux native 记录为 unsupported。
+
+fn min4(a: float32, b: float32, c: float32, d: float32) -> float32 {
+    return Simd.MinFloat32(Simd.Float32x4(a, b, c, d));
+}
+
+fn max4(a: float32, b: float32, c: float32, d: float32) -> float32 {
+    return Simd.MaxFloat32(Simd.Float32x4(a, b, c, d));
+}
+
+fn from_bits(a: uint32, b: uint32, c: uint32, d: uint32) -> float32x4 {
+    return Simd.Float32x4(
+        Math.Float32FromBits(a), Math.Float32FromBits(b),
+        Math.Float32FromBits(c), Math.Float32FromBits(d),
+    );
+}
+
+@Test
+fn extreme_picks_minimum_and_maximum() {
+    AssertEq(min4(3.0, -1.5, 2.25, -4.0), -4.0);
+    AssertEq(Math.Float32ToBits(min4(3.0, -1.5, 2.25, -4.0)), 0xC0800000);
+    AssertEq(max4(3.0, -1.5, 2.25, -4.0), 3.0);
+    AssertEq(Math.Float32ToBits(max4(3.0, -1.5, 2.25, -4.0)), 0x40400000);
+}
+
+@Test
+fn signed_zero_extreme_keeps_minus_zero_and_plus_zero() {
+    let v = from_bits(0x00000000, 0x80000000, 0x00000000, 0x80000000);
+    AssertEq(Math.Float32ToBits(Simd.MinFloat32(v)), 0x80000000);
+    AssertEq(Math.Float32ToBits(Simd.MaxFloat32(v)), 0x00000000);
+}
+
+@Test
+fn nan_lane_propagates_for_min_and_max() {
+    let v = from_bits(0x3f800000, 0x7fc00000, 0x40000000, 0x40400000);
+    AssertEq(Math.Float32ToBits(Simd.MinFloat32(v)), 0x7fc00000);
+    AssertEq(Math.Float32ToBits(Simd.MaxFloat32(v)), 0x7fc00000);
+}
+
+@Test
+fn subnormal_extreme_preserves_smallest_lane() {
+    let v = from_bits(0x00000001, 0x00000001, 0x00000000, 0x00000000);
+    AssertEq(Math.Float32ToBits(Simd.MinFloat32(v)), 0x00000000);
+    AssertEq(Math.Float32ToBits(Simd.MaxFloat32(v)), 0x00000001);
+}
+
+fn main() {
+    extreme_picks_minimum_and_maximum();
+    signed_zero_extreme_keeps_minus_zero_and_plus_zero();
+    nan_lane_propagates_for_min_and_max();
+    subnormal_extreme_preserves_smallest_lane();
+    Io.Println("float32x4 SIMD min/max gold vector passed");
+}

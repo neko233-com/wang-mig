@@ -2413,6 +2413,38 @@ fn simd_memory(op: SimdOp, memory: SimdMemory, args: &[Value], module: usize, sp
     }
 }
 
+/// CLIF scalar `fmin` semantics over binary32: NaN propagates; equal zeros
+/// OR their sign bits (min keeps `-0` unless both are `+0`); equal non-zero
+/// lanes return the lane itself.
+fn f32_min(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() || b.is_sign_negative() { -0.0 } else { 0.0 };
+        }
+        return a;
+    }
+    if a < b { a } else { b }
+}
+
+/// CLIF scalar `fmax` semantics over binary32: NaN propagates; equal zeros
+/// AND their sign bits (max keeps `+0` unless both are `-0`); equal non-zero
+/// lanes return the lane itself.
+fn f32_max(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    if a == b {
+        if a == 0.0 {
+            return if a.is_sign_negative() && b.is_sign_negative() { -0.0 } else { 0.0 };
+        }
+        return a;
+    }
+    if a > b { a } else { b }
+}
+
 pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -> R<Value> {
     use crate::ir::{SimdWordBits, SimdWordShiftKind};
     if let Some(memory) = op.memory() {
@@ -2536,6 +2568,26 @@ pub(crate) fn call_simd(op: SimdOp, args: &[Value], module: usize, span: Span) -
             // payload canonicalization. NaN lanes propagate by IEEE rules.
             let total = (v.0[0] + v.0[1]) + v.0[2] + v.0[3];
             Ok(Value::Float(f64::from(total)))
+        }
+        (SimdOp::MinFloat32, [Value::Float32x4(v)]) => {
+            // Fixed left-to-right order v0, v1, v2, v3: min(min(min(v0, v1), v2), v3).
+            // CLIF scalar `fmin` rule: a NaN lane makes the whole reduction
+            // NaN; the NaN payload is not preserved. Mixed signed zeros: min
+            // keeps -0, matching the x64 scalar min sequence.
+            let mut acc = v.0[0];
+            for &lane in &v.0[1..] {
+                acc = f32_min(acc, lane);
+            }
+            Ok(Value::Float(f64::from(acc)))
+        }
+        (SimdOp::MaxFloat32, [Value::Float32x4(v)]) => {
+            // Fixed left-to-right order v0, v1, v2, v3: max(max(max(v0, v1), v2), v3).
+            // NaN propagates like `MinFloat32`; mixed signed zeros: max keeps +0.
+            let mut acc = v.0[0];
+            for &lane in &v.0[1..] {
+                acc = f32_max(acc, lane);
+            }
+            Ok(Value::Float(f64::from(acc)))
         }
         (SimdOp::MaskBits, [Value::Int32x4(mask)]) => {
             // Lane zero contributes the low bit, regardless of memory or sign.

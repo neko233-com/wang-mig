@@ -205,7 +205,9 @@ impl AotCompiler<'_> {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
             }
         }
-        if op == SimdOp::SumFloat32 {
+        if op == SimdOp::SumFloat32
+            || op == SimdOp::MinFloat32 || op == SimdOp::MaxFloat32
+        {
             if !self.self_link_win64 || state.fallible_task_frame {
                 return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
             }
@@ -359,6 +361,14 @@ impl AotCompiler<'_> {
                     return Err(format!("AOT {} requires a float32x4 register", op.name()));
                 }
                 reduction::sum_float32(builder, vector)
+            }
+            SimdOp::MinFloat32 | SimdOp::MaxFloat32 => {
+                let vector = values[0];
+                if builder.func.dfg.value_type(vector) != types::F32X4 {
+                    return Err(format!("AOT {} requires a float32x4 register", op.name()));
+                }
+                let is_min = op == SimdOp::MinFloat32;
+                reduction::extreme_float32(builder, vector, is_min)
             }
             SimdOp::MaskBits => {
                 let mask = nonzero_int32_lanes(builder, values[0]);
