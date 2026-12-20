@@ -25,7 +25,13 @@ fn symbol_data<'a>(file: &'a object::File<'a>, sym: &object::Symbol<'a, 'a>) -> 
         .expect("hybrid meta section exists");
     let data = section.data().expect("hybrid meta section data readable");
     let start = (sym.address().saturating_sub(section.address())) as usize;
-    let end = start + sym.size() as usize;
+    // Mach-O local data symbols may carry nlist size 0; in that case the
+    // symbol's data runs to the end of its section.
+    let end = if sym.size() == 0 {
+        data.len()
+    } else {
+        start + sym.size() as usize
+    };
     data[start..end].to_vec()
 }
 
