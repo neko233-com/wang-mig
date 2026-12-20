@@ -29,6 +29,7 @@ use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
 use targets::{is_win64_msvc, parse_target, target_cc, target_label};
 pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
+use wang_core::source::Span;
 use wang_core::checker::{CheckedProject, CheckedTaskLeafLink, FnDef, Res};
 use wang_core::driver::Build;
 use wang_core::ir::{CheckedMember, DynamicFixedFieldIndex, FieldPlan, FixedFieldIndex, ValueFieldKind};
@@ -1150,6 +1151,10 @@ struct FnState {
     /// block parameter. This never replaces the checker's per-read proof.
     class_equality_bindings: HashMap<u32, u32>,
     source_module: Option<usize>,
+    /// Span of the expression currently being lowered, captured at compile
+    /// time so native trap diagnostics can carry `file:line` without a native
+    /// debug table.
+    current_span: Option<Span>,
     order_calls: ordered::Calls,
     #[cfg(test)]
     scalar_register_op_count: usize,
@@ -1182,6 +1187,7 @@ impl FnState {
             class_equality_origins: HashMap::new(),
             class_equality_bindings: HashMap::new(),
             source_module: None,
+            current_span: None,
             order_calls: ordered::Calls::default(),
             #[cfg(test)]
             scalar_register_op_count: 0,
@@ -3463,7 +3469,9 @@ impl<'a> AotCompiler<'a> {
             && matches!(&expr.kind,
                 ExprKind::Unary { op: UnOp::Neg, .. } |
                 ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, .. });
+        let previous_span = state.current_span.replace(expr.span);
         let value = self.lower_expr(builder, state, expr, ty)?;
+        state.current_span = previous_span;
         // This frame is the exact worker already admitted by the shared
         // expression proof. Mirror VM Int32 arithmetic before forwarding the
         // value to a parent operation or returning through the I64 carrier.
@@ -3990,10 +3998,11 @@ impl<'a> AotCompiler<'a> {
             builder.ins().brif(outside, failure, &[], load, &[]);
             builder.switch_to_block(failure);
             let bounds_message = plan.storage.kind().task_bounds_message();
+            let bounds_diagnostic = self.trap_message(state, wang_core::trap::BOUNDS, bounds_message);
             self.emit_checked_task_failure(
                 builder,
                 state,
-                &format!("[{}] {}", wang_core::trap::BOUNDS, bounds_message),
+                &bounds_diagnostic,
             )?;
             // A given helper may also execute outside an opt-in worker;
             // keep its usual error/placeholder in the original getter.
@@ -6986,6 +6995,26 @@ fn map_method(
         })
     }
 
+    /// Compile-time source location for the currently lowering expression.
+    /// Returns the module path and 1-based line resolved from the retained
+    /// `SourceFile`; no native debug table is required.
+    fn trap_source_location(&self, state: &FnState) -> Option<(String, usize)> {
+        let module = state.source_module?;
+        let span = state.current_span?;
+        let module = self.program.modules.get(module)?;
+        let (line, _col) = module.source.line_col(span.start);
+        Some((module.path.clone(), line))
+    }
+
+    /// Render a native trap diagnostic with the stable code and, when the
+    /// compile-time module/span are available, a `file:line` prefix.
+    fn trap_message(&self, state: &FnState, code: &str, message: &str) -> String {
+        match self.trap_source_location(state) {
+            Some((path, line)) => format!("[{code}] {path}:{line}: {message}"),
+            None => format!("[{code}] {message}"),
+        }
+    }
+
     fn numeric_guard(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -7002,9 +7031,10 @@ fn map_method(
         builder.ins().brif(invalid, error, &[], valid, &[]);
 
         builder.switch_to_block(error);
-        // Mirror the VM CLI diagnostic: `[E_TRAP_*] <message>`. The stable code
-        // is shared with wang-core so native and VM traps agree on the label.
-        let message = format!("[{}] {}", trap.diagnostic_code(), trap.message());
+        // Mirror the VM CLI diagnostic: `[E_TRAP_*] file:line: <message>`.
+        // The stable code is shared with wang-core so native and VM traps
+        // agree on the label; the location is resolved at compile time.
+        let message = self.trap_message(state, trap.diagnostic_code(), trap.message());
         self.emit_checked_task_failure(builder, state, &message)?;
         self.emit_fail(builder, &message)?;
         if state.terminal_scalar_numeric {
