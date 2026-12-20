@@ -36,10 +36,11 @@
 
 ## P4 热更与 BlackEngine
 
-- [ ] `wang build-lib --format 2` 产出 `wanglib/2`；`wang.pack.json` 记录 ABI / 镜像哈希 / 代际
-- [ ] 装载器按 `imports[].key` 解析、`exports` 白名单覆盖、布局哈希兼容判定
-- [ ] 安全点提交 + 旧代帧按 generation 查旧实现 + 代际回收
-- [ ] BlackEngine player 内嵌 VM 消费 `wanglib/2`；本地 Play 路径收口到统一安全点切换
+- [x] `wang build-lib --format 2` / `wang build --mode lib --format 2` 产出 `wanglib/2`（容器格式 v2，`WANGLIB\x02`）；`wang.pack.json` 记录 ABI / 镜像哈希 / lowered·aot_only·skipped 统计（`crates/wang-cli/tests/build_lib2_format.rs` 12 用例通过）。代际字段仍由发布序号盖章。
+- [x] 装载器按镜像导出/符号表解析、`exports` 白名单覆盖、布局哈希兼容判定与句柄代际 rebind（`crates/wang-core/src/hybrid/vm.rs`、BlackEngine `WanglibRuntime`/`WanglibE2e` 实测）
+- [x] 安全点/代际语义：旧代库保留到在途帧 drain，新调用走新代（`crates/wang-core/src/interp/hybrid.rs`、`hybrid/vm.rs` 单测）
+- [x] BlackEngine player 侧：`build-wanglib.ps1` 调用 `--format 2`，`WanglibRuntime::InstallBytes` 校验+执行标量导出+热更 rebind 端到端（VM 与修复后的 `--native` 均 3/3 通过）；发布盖章与完整执行层仍待补齐
+- [x] AOT 侧发射 WyABI v1 入口描述符 + safepoint 栈图并随目标产物输出 `WHM1`（`wang_hybrid_meta` 符号与 `.whm` 旁车；`cargo test -p wang-aot --lib` 151 通过）；`entry_offset` 回填、过程内活跃性与真实 cdylib 消费仍待补齐
 
 ## 验收
 

@@ -13,7 +13,7 @@
 
 ## 0.1 混合 AOT 与 WangLib 规范（2026-12-19，最终版热更方案，不可逆地基）
 
-- **最终版热更方案**：AOT 原生 + 内嵌 WangVM 解释执行 `wanglib/2` 就是最终版热更，不存在「第二代/二代热更」之类分期或替代方案；Hybrid AOT/WangLib 是唯一正式热更路径，原生优先、按最高性能设计（寄存器字节码、WyABI 零封送、精确 safepoint 栈图、热点可选 native 化）。文档、CLI、运行时命名统一使用「Hybrid AOT / WangLib」，禁止再用「第二代」「二代」描述该方案。
+- **最终版热更方案**：AOT 原生 + 内嵌 WangVM 解释执行 `wanglib/2` 就是最终版热更，不存在「第二代/二代热更」之类分期或替代方案；Hybrid AOT/WangLib 是唯一正式热更路径，原生优先、按最高性能设计（寄存器字节码、WyABI 零封送、精确 safepoint 栈图、热点可选 native 化）。`wanglib/2` 的 `/2` 仅是**二进制容器线格式版本号**（magic `WANGLIB\x02`，用于与旧 `WANGLIB\x01` 源码归档区分），不是“第二代方案”；对外表述统一为「Hybrid AOT/WangLib（最终版热更，容器格式 v2）」，禁止用「第二代」「二代」描述该方案。
 - **Wang 语言必须在兄弟目录**：引擎/消费方仓库的 `../wang` 是唯一约定位置；不存在就浅克隆 `git clone --depth 1 https://github.com/neko233-com/wang.git ../wang`，禁止把语言仓库嵌进引擎仓库。
 - **唯一真源**：`CheckedProject` / checked typed HIR 是两个后端的唯一来源；`wanglib/2`（`WANGLIB\x02`）是发行形态的完整镜像 + WBC v1 字节码 + safepoint 栈图 + 可选源码，`wanglib/1` 源码归档不兼容，按魔数分流。
 - **P0 地基代码在 `crates/wang-core/src/hybrid/`**：`abi.rs`（WyABI v1、`classify`、`MethodTable`、代际 `HandleTable`）、`image.rs`（`wangmeta`、`compute_struct_layout`、`layout_hash`、`InstantiationTable`）、`stackmap.rs`（safepoint + 根扫描）、`bytecode.rs`（WBC v1、双遍验证器、参考解释器）、`container.rs`（`wanglib/2`）。规范全文：`openspec/changes/wanglib-hybrid-aot/design.md`。

@@ -303,7 +303,9 @@ enum Command {
         #[arg(long, requires = "derive_selector")]
         derive_selector_sha256: Option<String>,
     },
-    /// Build a hot-reloadable `.wanglib` (source archive, interpreted).
+    /// Build a hot-reloadable `.wanglib`. Format 1 = legacy source archive;
+    /// format 2 = Hybrid AOT/WangLib final hot-update container (container format v2, `WANGLIB\x02`),
+    /// not a "second generation" scheme. No wire magic is changed.
     BuildLib {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -317,7 +319,8 @@ enum Command {
         #[arg(long)]
         provenance: bool,
         /// Archive format: 1 = source archive (default, existing behavior),
-        /// 2 = wanglib/2 hybrid bytecode image.
+        /// 2 = Hybrid AOT/WangLib container format v2 (`WANGLIB\x02`; final hot-update format,
+        /// not a "second generation" scheme).
         #[arg(long, default_value = "1")]
         format: String,
     },
@@ -354,7 +357,8 @@ enum Command {
         #[arg(long, default_value = "text")]
         error_format: String,
         /// Archive format for `--mode lib`: 1 = source archive (default),
-        /// 2 = wanglib/2 hybrid bytecode image. Ignored by bin/server/app builds.
+        /// 2 = Hybrid AOT/WangLib container format v2 (`WANGLIB\x02`; final hot-update format,
+        /// not a "second generation" scheme). Ignored by bin/server/app builds.
         #[arg(long, default_value = "1")]
         format: String,
     },
@@ -1352,7 +1356,7 @@ fn cmd_build_lib_lib2(
     write_sidecar_atomic(&sidecar, &manifest)?;
 
     println!(
-        "wanglib/2: wrote {} ({} module(s), {} KB)",
+        "wanglib (Hybrid AOT/WangLib, container format v2 / WANGLIB\\x02; not a second-generation scheme): wrote {} ({} module(s), {} KB)",
         out_path.display(),
         build.program.modules.len(),
         bytes.len() / 1024
