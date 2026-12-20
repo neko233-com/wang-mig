@@ -43,9 +43,13 @@ fn whm1_meta_is_embedded_in_object_and_roundtrips() {
 
     // 对象文件内嵌同名数据符号，字节与返回段一致。
     let file = object::File::parse(object.as_slice()).expect("emitted object parses");
+    let expected_symbol = format!("_{}", hybrid_emit::HYBRID_META_SYMBOL);
     let sym = file
         .symbols()
-        .find(|s| s.name().unwrap_or("") == hybrid_emit::HYBRID_META_SYMBOL)
+        .find(|s| {
+            let name = s.name().unwrap_or("");
+            name == hybrid_emit::HYBRID_META_SYMBOL || name == expected_symbol
+        })
         .expect("hybrid meta data symbol embedded in object");
     assert!(sym.is_definition(), "hybrid meta symbol is a defined data symbol");
     let embedded = symbol_data(&file, &sym);
