@@ -236,6 +236,12 @@ pub(crate) fn layout_document(
     inspect(input, View::Layout(selector.map(str::to_string)))
 }
 
+/// Read-only checked-symbol document for one project, without running an entry
+/// point. Shared by `wang symbols` and the schema diff agent tool.
+pub(crate) fn symbols_document(input: &Input) -> Result<Value, Vec<Diagnostic>> {
+    inspect(input, View::Symbols)
+}
+
 pub fn query(input: Input, view: View) {
     let format = match view {
         View::Check(_) => CHECK_FORMAT,

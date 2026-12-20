@@ -1,22 +1,30 @@
-//! Read-only symbol reference query for one explicit source document.
+//! Read-only symbol reference query.
 //!
-//! `wang references <path> --symbol <name> [--json]` parses one `.wang`
-//! document and reports the in-file declaration(s) and every spelling match
-//! of the requested name. The checker, project loader, entry point, lifecycle
-//! hooks and plugins are never executed: no project load, no VM, no native
-//! build, no filesystem side effect beyond reading the requested file.
+//! Two lanes:
 //!
-//! Scope is `single-source-file-ast`. Resolution is spelling-only: without the
-//! checker this query cannot resolve imports, aliases, generics, shadowing or
-//! overloading, and it does not follow cross-file references. Cross-file checked
-//! direct-call usages are the separate `refactor find-usages` lane.
+//! * Single-file mode (default, `wang references <file> --symbol <name>`):
+//!   parses one `.wang` document and reports in-file declaration(s) and every
+//!   spelling match. The checker, project loader, entry point, lifecycle
+//!   hooks and plugins are never executed: no project load, no VM, no native
+//!   build, no filesystem side effect beyond reading the requested file.
+//!
+//! * Project mode (`wang references <path> --project --symbol <name>`): builds
+//!   the ordinary checked project graph through the driver, then lists checked
+//!   declarations and references across the imported file graph. Qualified
+//!   `alias.Name` calls, constructors and types bind through the checked
+//!   import alias map; unqualified spellings are name-based and marked
+//!   unresolved when they cannot be proven in the declaring module. The
+//!   entry point, hooks and plugins are still not executed.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use wang_core::ast::*;
 use wang_core::lexer::TokenKind;
+use wang_core::parser;
+use wang_core::source::Severity;
 use wang_core::{Diagnostic, SourceFile, Span};
 
 const FORMAT: &str = "wang-references/1";
@@ -28,6 +36,10 @@ pub struct Options {
     pub symbol: String,
     /// Compact machine-readable output. The default is pretty JSON.
     pub json: bool,
+    /// Checked-project cross-file lane instead of the single-file AST lane.
+    pub project: bool,
+    /// Optional module profile passed through to the checked project build.
+    pub profile: Option<String>,
 }
 
 struct SourceMeta {
@@ -44,7 +56,11 @@ struct Site {
 }
 
 pub fn run(options: Options) {
-    let outcome = query(&options);
+    let outcome = if options.project {
+        project_query(&options)
+    } else {
+        single_query(&options)
+    };
     let exit = match outcome {
         Ok((doc, code)) => {
             print(doc, options.json);
@@ -58,13 +74,15 @@ pub fn run(options: Options) {
     std::process::exit(exit);
 }
 
-fn query(options: &Options) -> Result<(Value, i32), Vec<Diagnostic>> {
+// ---------------------------------------------------------------------------
+// Single-file AST lane (unchanged contract: spelling-only, one source file).
+// ---------------------------------------------------------------------------
+
+fn single_query(options: &Options) -> Result<(Value, i32), Vec<Diagnostic>> {
     let meta = read_source(&options.path)?;
     let file = SourceFile::new(meta.display_path.clone(), meta.text);
-    let (ast, diagnostics) = wang_core::parser::parse_file(Arc::clone(&file));
-    let has_error = diagnostics
-        .iter()
-        .any(|d| matches!(d.severity, wang_core::source::Severity::Error));
+    let (ast, diagnostics) = parser::parse_file(Arc::clone(&file));
+    let has_error = diagnostics.iter().any(|d| matches!(d.severity, Severity::Error));
     if has_error {
         return Err(diagnostics);
     }
@@ -79,9 +97,7 @@ fn query(options: &Options) -> Result<(Value, i32), Vec<Diagnostic>> {
         .iter()
         .map(|site| (site.span.start, site.span.end))
         .collect();
-    references.retain(|site| {
-        !decl_spans.contains(&(site.span.start, site.span.end))
-    });
+    references.retain(|site| !decl_spans.contains(&(site.span.start, site.span.end)));
 
     declarations.sort_by_key(|site| (site.span.start, site.span.end));
     references.sort_by_key(|site| (site.span.start, site.span.end, site.role.clone()));
@@ -600,15 +616,574 @@ fn walk_type(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Checked-project cross-file lane.
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct ProjectDecl {
+    role: String,
+    name: String,
+    key: String,
+    module: usize,
+    file: String,
+    is_pub: bool,
+    span: Span,
+}
+
+#[derive(Clone, Debug)]
+struct ProjectRef {
+    role: String,
+    name: String,
+    file: String,
+    span: Span,
+    via: Option<String>,
+    target_key: Option<String>,
+    cross_module: bool,
+    resolved: bool,
+    ambiguous: bool,
+}
+
+#[derive(Clone, Debug)]
+struct DefTarget {
+    module: usize,
+    key: String,
+}
+
+fn project_query(options: &Options) -> Result<(Value, i32), Vec<Diagnostic>> {
+    let plain = |e: String| vec![Diagnostic::error_plain(e)];
+    let project = wang_core::manifest::Project::discover(&options.path).map_err(plain)?;
+    project
+        .validate_profile(options.profile.as_deref())
+        .map_err(plain)?;
+    let build = wang_core::driver::build_project(&project, options.profile.as_deref())?;
+    let p = &build.program;
+
+    let mut by_name: BTreeMap<String, Vec<DefTarget>> = BTreeMap::new();
+    let mut def_keys: BTreeSet<String> = BTreeSet::new();
+    let mut declarations: Vec<ProjectDecl> = Vec::new();
+
+    let mut add_decl = |role: &str, name: &str, key: &str, module: usize, file: &str, is_pub: bool, span: Span| {
+        by_name
+            .entry(name.to_string())
+            .or_default()
+            .push(DefTarget { module, key: key.to_string() });
+        def_keys.insert(key.to_string());
+        if name == options.symbol {
+            declarations.push(ProjectDecl {
+                role: role.to_string(),
+                name: name.to_string(),
+                key: key.to_string(),
+                module,
+                file: file.to_string(),
+                is_pub,
+                span,
+            });
+        }
+    };
+
+    for f in p.functions.values().filter(|f| f.generic_instance.is_none()) {
+        add_decl("fn", &f.name, &f.key, f.module, &p.modules[f.module].source.display_path(), f.is_pub, f.span);
+    }
+    for s in p.structs.values().filter(|s| s.generic_instance.is_none()) {
+        let role = if s.is_value { "struct" } else { "class" };
+        add_decl(role, &s.name, &s.key, s.module, &p.modules[s.module].source.display_path(), s.is_pub, s.span);
+    }
+    for i in p.interfaces.values() {
+        add_decl("interface", &i.name, &i.key, i.module, &p.modules[i.module].source.display_path(), i.is_pub, i.span);
+    }
+    for e in p.enums.values() {
+        add_decl("enum", &e.name, &e.key, e.module, &p.modules[e.module].source.display_path(), e.is_pub, e.span);
+    }
+    for g in p.globals.values() {
+        add_decl("global", &g.name, &g.key, g.module, &p.modules[g.module].source.display_path(), g.is_pub, g.span);
+    }
+
+    let mut references: Vec<ProjectRef> = Vec::new();
+    for (mid, module) in p.modules.iter().enumerate() {
+        let (ast, diagnostics) = parser::parse_file(module.source.clone());
+        if diagnostics.iter().any(|d| matches!(d.severity, Severity::Error)) {
+            continue;
+        }
+        walk_project_ast(
+            &ast,
+            module.source.display_path(),
+            mid,
+            &module.aliases,
+            &def_keys,
+            &by_name,
+            &options.symbol,
+            &mut references,
+        );
+    }
+
+    declarations.sort_by_key(|d| (d.module, d.key.clone(), d.span.start, d.span.end));
+    references.sort_by_key(|r| (r.file.clone(), r.span.start, r.span.end, r.role.clone()));
+    references.dedup_by(|a, b| {
+        a.file == b.file && a.span == b.span && a.role == b.role && a.name == b.name
+    });
+
+    let ambiguous_decl = declarations.len() > 1;
+    let ambiguous_ref = references.iter().any(|r| r.ambiguous);
+    let ambiguous = ambiguous_decl || ambiguous_ref;
+    let status = if declarations.is_empty() && references.is_empty() {
+        "unknown-symbol"
+    } else if ambiguous {
+        "ambiguous"
+    } else {
+        "ok"
+    };
+
+    let doc = json!({
+        "format": FORMAT,
+        "ok": status != "unknown-symbol",
+        "status": status,
+        "scope": "checked-project-file-import-graph",
+        "resolution": "checked declarations and checked import aliases; qualified alias.Name binds through the alias map, unqualified spellings are name-based and unresolved outside their declaring module",
+        "execution": "none; entry point, lifecycle hooks and plugins are not run",
+        "symbol": options.symbol,
+        "project": {
+            "path": project.root.display().to_string(),
+            "modules": p.modules.len(),
+        },
+        "ambiguous": ambiguous,
+        "declarations": declarations.iter().map(serialize_project_decl).collect::<Vec<_>>(),
+        "references": references.iter().map(serialize_project_ref).collect::<Vec<_>>(),
+        "diagnostics": [],
+    });
+
+    let code = match status {
+        "unknown-symbol" => 2,
+        "ambiguous" => 3,
+        _ => 0,
+    };
+    Ok((doc, code))
+}
+
+fn walk_project_ast(
+    ast: &ModuleAst,
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    for item in &ast.items {
+        match item {
+            Item::Fn(f) => {
+                walk_project_params(&f.params, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                if let Some(body) = &f.body {
+                    walk_project_block(body, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+            }
+            Item::Struct(s) => {
+                for field in &s.fields {
+                    walk_project_type(&field.ty, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+                for method in s.methods.iter().chain(s.associated.iter()) {
+                    walk_project_params(&method.params, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                    if let Some(body) = &method.body {
+                        walk_project_block(body, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                    }
+                }
+            }
+            Item::Interface(i) => {
+                for method in &i.methods {
+                    walk_project_params(&method.params, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                    if let Some(body) = &method.body {
+                        walk_project_block(body, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                    }
+                }
+            }
+            Item::Global(g) => {
+                if let Some(ty) = &g.ty {
+                    walk_project_type(ty, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+                if let Some(init) = &g.init {
+                    walk_project_expr(init, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+            }
+            Item::Enum(_) | Item::Import(_) => {}
+        }
+    }
+}
+
+fn walk_project_params(
+    params: &[Param],
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    for param in params {
+        walk_project_type(&param.ty, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+    }
+}
+
+fn walk_project_block(
+    block: &Block,
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    for stmt in &block.stmts {
+        walk_project_stmt(stmt, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+    }
+}
+
+fn walk_project_stmt(
+    stmt: &Stmt,
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    match stmt {
+        Stmt::Let { ty, init, .. } => {
+            if let Some(ty) = ty {
+                walk_project_type(ty, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+            walk_project_expr(init, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        Stmt::Assign { target, value, .. } => {
+            walk_project_expr(target, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_expr(value, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        Stmt::Expr(expr) => walk_project_expr(expr, file, module, aliases, def_keys, by_name, symbol, references),
+        Stmt::If { cond, then_block, else_block, .. } => {
+            walk_project_expr(cond, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_block(then_block, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            if let Some(other) = else_block {
+                walk_project_block(other, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            walk_project_expr(cond, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_block(body, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        Stmt::For { start, end, body, .. } => {
+            walk_project_expr(start, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_expr(end, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_block(body, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        Stmt::Return { value, .. } => {
+            if let Some(value) = value {
+                walk_project_expr(value, file, module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        Stmt::Spawn { call, .. } => walk_project_expr(call, file, module, aliases, def_keys, by_name, symbol, references),
+        Stmt::Block(block) => walk_project_block(block, file, module, aliases, def_keys, by_name, symbol, references),
+        Stmt::Break(_) | Stmt::Continue(_) => {}
+    }
+}
+
+fn plain_binding(
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    module: usize,
+) -> (bool, bool, bool, Option<String>) {
+    let Some(targets) = by_name.get(symbol) else {
+        return (false, false, false, None);
+    };
+    let local = targets.iter().any(|t| t.module == module);
+    let cross = !local && targets.iter().any(|t| t.module != module);
+    let ambiguous = targets.len() > 1;
+    let key = targets.iter().find(|t| t.module == module).or_else(|| targets.first())
+        .map(|t| t.key.clone());
+    (local, cross, ambiguous, key)
+}
+
+fn walk_project_expr(
+    expr: &Expr,
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            match &callee.kind {
+                ExprKind::Field { base, name } if name == symbol => {
+                    let alias = match &base.kind {
+                        ExprKind::Ident(alias) => Some(alias.clone()),
+                        _ => None,
+                    };
+                    push_qualified(
+                        references, "qualified-call", symbol, file.clone(), expr.span,
+                        alias, module, aliases, def_keys,
+                    );
+                }
+                ExprKind::Ident(name) if name == symbol => {
+                    let (local, cross, ambiguous, key) = plain_binding(by_name, symbol, module);
+                    references.push(ProjectRef {
+                        role: "call".into(),
+                        name: symbol.into(),
+                        file: file.clone(),
+                        span: expr.span,
+                        via: None,
+                        target_key: key,
+                        cross_module: cross,
+                        resolved: local,
+                        ambiguous,
+                    });
+                }
+                _ => {}
+            }
+            for arg in args {
+                walk_project_expr(arg, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        ExprKind::StructLit { module: alias, name, fields, type_args } => {
+            if name == symbol {
+                match alias {
+                    Some(alias) => push_qualified(
+                        references, "qualified-constructor", symbol, file.clone(), expr.span,
+                        Some(alias.clone()), module, aliases, def_keys,
+                    ),
+                    None => {
+                        let (local, cross, ambiguous, key) = plain_binding(by_name, symbol, module);
+                        references.push(ProjectRef {
+                            role: "constructor".into(),
+                            name: symbol.into(),
+                            file: file.clone(),
+                            span: expr.span,
+                            via: None,
+                            target_key: key,
+                            cross_module: cross,
+                            resolved: local,
+                            ambiguous,
+                        });
+                    }
+                }
+            }
+            for (_, value) in fields {
+                walk_project_expr(value, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+            for ty in type_args {
+                walk_project_type(ty, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        ExprKind::EnumVariant { variant, .. } => {
+            if variant == symbol {
+                references.push(ProjectRef {
+                    role: "variant".into(),
+                    name: symbol.into(),
+                    file: file.clone(),
+                    span: expr.span,
+                    via: None,
+                    target_key: None,
+                    cross_module: false,
+                    resolved: false,
+                    ambiguous: false,
+                });
+            }
+        }
+        ExprKind::Field { base, name } => {
+            let qualified_alias = matches!(&base.kind, ExprKind::Ident(alias) if aliases.contains_key(alias));
+            if name == symbol && !qualified_alias {
+                references.push(ProjectRef {
+                    role: "field".into(),
+                    name: symbol.into(),
+                    file: file.clone(),
+                    span: expr.span,
+                    via: None,
+                    target_key: None,
+                    cross_module: false,
+                    resolved: false,
+                    ambiguous: false,
+                });
+            }
+            walk_project_expr(base, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        ExprKind::Ident(name) => {
+            if name == symbol {
+                let (local, cross, ambiguous, key) = plain_binding(by_name, symbol, module);
+                references.push(ProjectRef {
+                    role: "ident".into(),
+                    name: symbol.into(),
+                    file: file.clone(),
+                    span: expr.span,
+                    via: None,
+                    target_key: key,
+                    cross_module: cross,
+                    resolved: local,
+                    ambiguous,
+                });
+            }
+        }
+        ExprKind::Unary { expr, .. } => walk_project_expr(expr, file, module, aliases, def_keys, by_name, symbol, references),
+        ExprKind::Await(expr) => walk_project_expr(expr, file, module, aliases, def_keys, by_name, symbol, references),
+        ExprKind::Match { subject, arms } => {
+            walk_project_expr(subject, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            for arm in arms {
+                if let Some(guard) = &arm.guard {
+                    walk_project_expr(guard, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+                walk_project_expr(&arm.result, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        ExprKind::Binary { left, right, .. } => {
+            walk_project_expr(left, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_expr(right, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        ExprKind::Range { start, end } => {
+            walk_project_expr(start, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_expr(end, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        ExprKind::Index { base, index } => {
+            walk_project_expr(base, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_expr(index, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+        }
+        ExprKind::Array(items) => {
+            for item in items {
+                walk_project_expr(item, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        ExprKind::Cast { expr, ty } => {
+            walk_project_expr(expr, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            walk_project_type(ty, file, module, aliases, def_keys, by_name, symbol, references);
+        }
+        ExprKind::Str(segments) => {
+            for segment in segments {
+                if let StrSeg::Expr(inner) = segment {
+                    walk_project_expr(inner, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+                }
+            }
+        }
+        ExprKind::Int(_) | ExprKind::WideInt(_) | ExprKind::Float(_) | ExprKind::Bool(_)
+        | ExprKind::BytesLit(_) => {}
+    }
+}
+
+fn push_qualified(
+    references: &mut Vec<ProjectRef>,
+    role: &str,
+    symbol: &str,
+    file: String,
+    span: Span,
+    alias: Option<String>,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+) {
+    let mut target_key: Option<String> = None;
+    let mut cross_module = false;
+    let mut resolved = false;
+    if let Some(alias) = &alias {
+        if let Some(target) = aliases.get(alias).copied() {
+            let key = format!("m{target}::{symbol}");
+            resolved = def_keys.contains(&key);
+            cross_module = target != module;
+            target_key = Some(key);
+        }
+    }
+    references.push(ProjectRef {
+        role: role.into(),
+        name: symbol.into(),
+        file,
+        span,
+        via: alias,
+        target_key,
+        cross_module,
+        resolved,
+        ambiguous: false,
+    });
+}
+
+fn walk_project_type(
+    ty: &TypeRef,
+    file: String,
+    module: usize,
+    aliases: &HashMap<String, usize>,
+    def_keys: &BTreeSet<String>,
+    by_name: &BTreeMap<String, Vec<DefTarget>>,
+    symbol: &str,
+    references: &mut Vec<ProjectRef>,
+) {
+    match &ty.kind {
+        TypeRefKind::Named { module: alias, name, args } => {
+            if name == symbol {
+                match alias {
+                    Some(alias) => push_qualified(
+                        references, "qualified-type", symbol, file.clone(), ty.span,
+                        Some(alias.clone()), module, aliases, def_keys,
+                    ),
+                    None => {
+                        let (local, cross, ambiguous, key) = plain_binding(by_name, symbol, module);
+                        references.push(ProjectRef {
+                            role: "type".into(),
+                            name: symbol.into(),
+                            file: file.clone(),
+                            span: ty.span,
+                            via: None,
+                            target_key: key,
+                            cross_module: cross,
+                            resolved: local,
+                            ambiguous,
+                        });
+                    }
+                }
+            }
+            for arg in args {
+                walk_project_type(arg, file.clone(), module, aliases, def_keys, by_name, symbol, references);
+            }
+        }
+        TypeRefKind::Array(inner) | TypeRefKind::FixedArray { element: inner, .. } => {
+            walk_project_type(inner, file, module, aliases, def_keys, by_name, symbol, references);
+        }
+    }
+}
+
+fn serialize_project_decl(decl: &ProjectDecl) -> Value {
+    json!({
+        "role": decl.role,
+        "name": decl.name,
+        "key": decl.key,
+        "module": decl.module,
+        "file": decl.file,
+        "is_pub": decl.is_pub,
+        "span": { "start": decl.span.start, "end": decl.span.end },
+    })
+}
+
+fn serialize_project_ref(reference: &ProjectRef) -> Value {
+    json!({
+        "role": reference.role,
+        "name": reference.name,
+        "file": reference.file,
+        "span": { "start": reference.span.start, "end": reference.span.end },
+        "via": reference.via,
+        "target_key": reference.target_key,
+        "cross_module": reference.cross_module,
+        "resolved": reference.resolved,
+        "ambiguous": reference.ambiguous,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn parse(source: &str) -> (Arc<SourceFile>, ModuleAst) {
         let file = SourceFile::new("main.wang", source);
-        let (ast, diagnostics) = wang_core::parser::parse_file(Arc::clone(&file));
+        let (ast, diagnostics) = parser::parse_file(Arc::clone(&file));
         assert!(
-            diagnostics.iter().all(|d| matches!(d.severity, wang_core::source::Severity::Warning)),
+            diagnostics.iter().all(|d| matches!(d.severity, Severity::Warning)),
             "unexpected parse diagnostics: {diagnostics:?}"
         );
         (file, ast)

@@ -24,6 +24,7 @@ mod library_profile_tests;
 mod analysis_transport;
 mod ast_query;
 mod references;
+mod bench;
 mod refactor;
 mod bundle;
 mod build_plan;
@@ -61,6 +62,7 @@ mod test_list;
 mod test_result;
 mod diagnostic_explain;
 mod layout_diff;
+mod schema_diff;
 mod verify_lib;
 mod retention;
 mod script;
@@ -167,6 +169,19 @@ enum Command {
         #[arg(long = "type")]
         ty: Option<String>,
     },
+    /// Compare checked symbol signatures of two checked projects; no entry is run.
+    SchemaDiff {
+        /// First checked project or source path.
+        a: PathBuf,
+        /// Second checked project or source path.
+        b: PathBuf,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Compact machine-readable output. The default is pretty JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare logical value layouts of two checked projects; no entry is run.
     LayoutDiff {
         /// First checked project or source path.
@@ -196,12 +211,36 @@ enum Command {
     },
     /// List in-file declarations and spelling matches of one symbol; no check, no execution.
     References {
-        /// Single .wang source file to parse.
+        /// Source file, or project directory in --project mode.
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Exact symbol spelling to look up.
         #[arg(long)]
         symbol: String,
+        /// Compact machine-readable output. The default is pretty JSON.
+        #[arg(long)]
+        json: bool,
+        /// Checked-project cross-file lane over the imported file graph.
+        #[arg(long)]
+        project: bool,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
+    },
+    /// Read-only machine-readable VM benchmark for one checked source.
+    Bench {
+        /// File or package directory to check and run.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Measured sample count (default 10, cap 1000).
+        #[arg(long)]
+        iterations: Option<u32>,
+        /// Unmeasured warmup samples (default 2, cap 100).
+        #[arg(long)]
+        warmup: Option<u32>,
+        /// Select a named `[modules.profiles]` entry for module gating.
+        #[arg(long)]
+        profile: Option<String>,
         /// Compact machine-readable output. The default is pretty JSON.
         #[arg(long)]
         json: bool,
@@ -675,12 +714,18 @@ fn main() {
         Command::LayoutDiff { a, b, ty, profile, json } => {
             exit(layout_diff::run(&layout_diff::Options { a, b, ty, profile, json }))
         }
+        Command::SchemaDiff { a, b, profile, json } => {
+            exit(schema_diff::run(&schema_diff::Options { a, b, profile, json }))
+        }
         Command::Symbols(input) => return inspect::query(input, inspect::View::Symbols),
         Command::Ast { path, json } => {
             return ast_query::run(ast_query::Options { path, json })
         }
-        Command::References { path, symbol, json } => {
-            return references::run(references::Options { path, symbol, json })
+        Command::References { path, symbol, json, project, profile } => {
+            return references::run(references::Options { path, symbol, json, project, profile })
+        }
+        Command::Bench { path, iterations, warmup, profile, json } => {
+            exit(bench::run(&bench::Options { path, iterations, warmup, profile, json }))
         }
         Command::Explain { code } => {
             diagnostic_explain::run(&code, false);

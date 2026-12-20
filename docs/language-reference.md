@@ -1420,6 +1420,8 @@ fn main() {
 
 `Simd.SumFloat32(v)` 返回 `float32`，按固定顺序 `((v0 + v1) + v2) + v3` 逐路左链相加，每步单独舍入到 binary32；不做 FMA，不规范化 NaN 载荷（按 IEEE 传播，结果不承诺载荷保持）；样本 `(+0.0, -0.0, -0.0, -0.0)` 按 round-to-nearest 得到 `+0.0`。仅接受 `float32x4` 实参，限普通同步受检函数；受检任务、`@NoAlloc` 或泛型上下文在检查期拒绝（`E_SIMD_F32_SUM_SCOPE`），错类型/错 arity 报 `E_SIMD_F32_SUM_TYPE`。AOT 侧逐路提取 + 3 次标量 fadd，Linux 托管后端按 Win64 专属 SIMD 门禁结构性拒绝（`AOT Simd.SumFloat32 requires the ordinary default Win64 backend`），不静默回退解释器。见 `tests/NumbersSimdSum.test.wang` 与 `crates/wang-core/tests/simd_float32_sum.rs`。
 
+`Simd.MinFloat32(v)` / `Simd.MaxFloat32(v)` 返回 `float32`，按 lane 0→1→2→3 固定左链 `min(min(min(v0,v1),v2),v3)` / `max(...)` 求极值；任意一路为 NaN 时结果为 NaN（NaN 载荷不保留，与 CLIF 标量 `fmin/fmax` 规则一致；注意与 `Math.Min/Max` 的 minNum 语义不同）；混合符号零时 min 取 `-0`、max 取 `+0`。仅接受 `float32x4` 实参，限普通同步受检函数；async/任务/全局初始化拒绝 `E_SIMD_F32_MINMAX_SCOPE`，错类型/错 arity 拒绝 `E_SIMD_F32_MINMAX_TYPE`，`@NoAlloc` 走 `E_EFFECT_UNPROVEN`。AOT 侧逐路提取 + 3 次标量 fmin/fmax + fpromote，Linux 托管后端报 `AOT Simd.MinFloat32/MaxFloat32 requires the ordinary default Win64 backend`。见 `tests/NumbersSimdMinMax.test.wang` 与 `crates/wang-core/tests/simd_float32_minmax.rs`。
+
 `Simd.LoadFloat32(bytes, int32)` 和 `Simd.StoreFloat32(bytes, int32, float32x4)` 读写连续的 16 个小端字节，无对齐要求。读取复制向量，直接再写回保留四路原始位模式，包括 NaN 载荷。负偏移或范围不足会报错，不部分写入；缓冲区必须是具体 `bytes`，不支持裸指针、`memview` 或 `any`。
 
 检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。通道读取的下标是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权，`.wanglib` 重载也会复查。
