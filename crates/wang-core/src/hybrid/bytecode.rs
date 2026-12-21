@@ -441,6 +441,12 @@ pub trait VmHost {
             "string constants are not supported by this WBC host".into(),
         ))
     }
+
+    /// 判断抛出值是否可被静态异常类型捕获（含子类/接口实现）。
+    /// catch-all（`u32::MAX`）不经过此方法；默认拒绝 typed catch。
+    fn exception_is_type(&mut self, _thrown: &Value, _catch_type: TypeHandle) -> bool {
+        false
+    }
 }
 
 /// 验证上下文：本单元被调方法、外部方法签名、字段静态类型。
@@ -1217,6 +1223,25 @@ pub fn run(
     run_method(unit, entry, args, host, &mut depth)
 }
 
+fn find_exception_handler(
+    mc: &MethodCode,
+    pc: usize,
+    thrown: &Value,
+    host: &mut dyn VmHost,
+) -> Option<ExceptionHandler> {
+    for handler in &mc.handlers {
+        if !(handler.try_start as usize..handler.try_end as usize).contains(&pc) {
+            continue;
+        }
+        let matches = handler.catch_type == u32::MAX
+            || host.exception_is_type(thrown, TypeHandle(handler.catch_type));
+        if matches {
+            return Some(*handler);
+        }
+    }
+    None
+}
+
 fn run_method(
     unit: &CodeUnit,
     method_index: usize,
@@ -1452,9 +1477,21 @@ fn run_body(
             Op::CallLocal => {
                 let callee = ins.imm as usize;
                 let call_args = regs[b..b + c].to_vec();
-                let value = run_method(unit, callee, &call_args, host, depth)?;
-                if unit.methods[callee].sig.ret != RegType::Void {
-                    regs[a] = value;
+                match run_method(unit, callee, &call_args, host, depth) {
+                    Ok(value) => {
+                        if unit.methods[callee].sig.ret != RegType::Void {
+                            regs[a] = value;
+                        }
+                    }
+                    Err(VmError::Thrown(thrown)) => {
+                        if let Some(handler) = find_exception_handler(mc, pc, &thrown, host) {
+                            regs[handler.exception_reg as usize] = thrown;
+                            pc = handler.handler_pc as usize;
+                            continue;
+                        }
+                        return Err(VmError::Thrown(thrown));
+                    }
+                    Err(error) => return Err(error),
                 }
             }
             Op::CallNative => {
@@ -1489,18 +1526,13 @@ fn run_body(
                 regs[a] = Value::I64(i64::from(r == 0));
             }
             Op::Throw => {
-                let v = regs[a];
-                match mc.handlers.iter().find(|h| {
-                    (h.try_start as usize..h.try_end as usize).contains(&pc)
-                        && (h.catch_type == u32::MAX || matches!(v, Value::Ref(_)))
-                }) {
-                    Some(h) => {
-                        regs[h.exception_reg as usize] = v;
-                        pc = h.handler_pc as usize;
-                        continue;
-                    }
-                    None => return Err(VmError::Thrown(v)),
+                let thrown = regs[a];
+                if let Some(handler) = find_exception_handler(mc, pc, &thrown, host) {
+                    regs[handler.exception_reg as usize] = thrown;
+                    pc = handler.handler_pc as usize;
+                    continue;
                 }
+                return Err(VmError::Thrown(thrown));
             }
             Op::Halt => return Ok(Value::I64(0)),
         }
@@ -1670,6 +1702,28 @@ mod tests {
         fn intern_string(&mut self, value: &str) -> Result<u64, VmError> {
             self.seen = Some(value.to_owned());
             Ok(42)
+        }
+    }
+
+    struct TypedExceptionHost {
+        accept: bool,
+    }
+
+    impl VmHost for TypedExceptionHost {
+        fn call_native(&mut self, _m: MethodHandle, _args: &[Value]) -> Result<Value, VmError> {
+            Err(VmError::Native("unexpected native call".into()))
+        }
+        fn new_object(&mut self, _ty: TypeHandle) -> Result<u64, VmError> {
+            Ok(1)
+        }
+        fn get_field(&mut self, _o: u64, _f: FieldHandle) -> Result<Value, VmError> {
+            Err(VmError::Native("no heap".into()))
+        }
+        fn set_field(&mut self, _o: u64, _f: FieldHandle, _v: Value) -> Result<(), VmError> {
+            Err(VmError::Native("no heap".into()))
+        }
+        fn exception_is_type(&mut self, thrown: &Value, catch_type: TypeHandle) -> bool {
+            self.accept && matches!(thrown, Value::Ref(1)) && catch_type == TypeHandle(7)
         }
     }
 
@@ -1956,6 +2010,88 @@ mod tests {
         let mut host = DummyHost;
         assert_eq!(run(&unit, 0, &[], &mut host, &ctx).unwrap(), Value::I32(7));
         assert!(matches!(run(&unit, 1, &[], &mut host, &ctx), Err(VmError::Thrown(Value::I32(7)))));
+    }
+
+    #[test]
+    fn typed_handlers_match_in_order_and_catch_across_call_frames() {
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+
+        let same_frame = CodeUnit {
+            methods: vec![MethodCode {
+                sig: MethodSig::new(vec![], RegType::I32),
+                num_regs: 2,
+                pool: vec![],
+                handlers: vec![
+                    ExceptionHandler {
+                        catch_type: 7,
+                        try_start: 1,
+                        try_end: 2,
+                        handler_pc: 3,
+                        cleanup_pc: u32::MAX,
+                        exception_reg: 0,
+                    },
+                    ExceptionHandler {
+                        catch_type: u32::MAX,
+                        try_start: 1,
+                        try_end: 2,
+                        handler_pc: 5,
+                        cleanup_pc: u32::MAX,
+                        exception_reg: 0,
+                    },
+                ],
+                code: vec![
+                    Instruction::new(Op::NewObj, 0, 0, 0, 7),
+                    Instruction::new(Op::Throw, 0, 0, 0, 0),
+                    Instruction::new(Op::Halt, 0, 0, 0, 0),
+                    Instruction::new(Op::Const32, 1, 0, 0, 11),
+                    Instruction::new(Op::Ret, 1, 1, 0, 0),
+                    Instruction::new(Op::Const32, 1, 0, 0, 42),
+                    Instruction::new(Op::Ret, 1, 1, 0, 0),
+                ],
+            }],
+        };
+
+        let mut mismatch = TypedExceptionHost { accept: false };
+        assert_eq!(run(&same_frame, 0, &[], &mut mismatch, &ctx).unwrap(), Value::I32(42));
+        let mut matched = TypedExceptionHost { accept: true };
+        assert_eq!(run(&same_frame, 0, &[], &mut matched, &ctx).unwrap(), Value::I32(11));
+
+        let cross_frame = CodeUnit {
+            methods: vec![
+                MethodCode {
+                    sig: MethodSig::new(vec![], RegType::I32),
+                    num_regs: 2,
+                    pool: vec![],
+                    handlers: vec![ExceptionHandler {
+                        catch_type: u32::MAX,
+                        try_start: 0,
+                        try_end: 1,
+                        handler_pc: 2,
+                        cleanup_pc: u32::MAX,
+                        exception_reg: 1,
+                    }],
+                    code: vec![
+                        Instruction::new(Op::CallLocal, 0, 0, 0, 1),
+                        Instruction::new(Op::Halt, 0, 0, 0, 0),
+                        Instruction::new(Op::Const32, 1, 0, 0, 42),
+                        Instruction::new(Op::Ret, 1, 1, 0, 0),
+                    ],
+                },
+                MethodCode {
+                    sig: MethodSig::new(vec![], RegType::I32),
+                    num_regs: 1,
+                    pool: vec![],
+                    handlers: Vec::new(),
+                    code: vec![
+                        Instruction::new(Op::NewObj, 0, 0, 0, 7),
+                        Instruction::new(Op::Throw, 0, 0, 0, 0),
+                    ],
+                },
+            ],
+        };
+        let mut host = TypedExceptionHost { accept: true };
+        assert_eq!(run(&cross_frame, 0, &[], &mut host, &ctx).unwrap(), Value::I32(42));
     }
 
     #[test]

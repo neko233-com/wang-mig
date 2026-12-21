@@ -283,12 +283,21 @@ impl HostHandleTable {
     }
 
     pub fn resolve(&self, handle: u64) -> Option<&HostValue> {
+        self.slot(handle).map(|slot| &slot.value)
+    }
+
+    /// 返回有效句柄登记时的静态类型。
+    pub fn type_of(&self, handle: u64) -> Option<TypeHandle> {
+        self.slot(handle).map(|slot| slot.ty)
+    }
+
+    fn slot(&self, handle: u64) -> Option<&HostSlot> {
         let (index, generation) = unpack_handle(handle);
         let slot = self.slots.get(index as usize)?;
         if !slot.occupied || slot.generation != generation {
             return None;
         }
-        Some(&slot.value)
+        Some(slot)
     }
 
     pub fn resolve_mut(&mut self, handle: u64) -> Option<&mut HostValue> {
@@ -698,6 +707,22 @@ impl VmHost for HybridHost<'_> {
 
     fn intern_string(&mut self, value: &str) -> Result<u64, VmError> {
         Ok(self.handles.intern_string(value))
+    }
+
+    fn exception_is_type(&mut self, thrown: &BcValue, catch_type: TypeHandle) -> bool {
+        let BcValue::Ref(handle) = thrown else {
+            return false;
+        };
+        let Some(actual) = self.handles.type_of(*handle) else {
+            return false;
+        };
+        if actual == catch_type {
+            return true;
+        }
+        // 当前 WangMeta 类型段只直接记录接口实现；类继承字段接入后在此继续沿父类链判定。
+        self.symbols
+            .and_then(|symbols| symbols.type_def(actual))
+            .is_some_and(|def| def.interfaces.contains(&catch_type))
     }
 }
 
