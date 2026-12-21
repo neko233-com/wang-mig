@@ -1,7 +1,8 @@
 /*
  * wang_embed.h — stable C ABI for embedding the Wang interpreter.
  *
- * ABI version: WANG_EMBED_ABI_VERSION. Bump on incompatible layout changes.
+ * Protocol identifier: WANG_EMBED_ABI_VERSION. The pre-1.0 runtime exposes
+ * one final C layout and does not negotiate legacy revisions.
  * WangValue.s_len counts UTF-8 bytes, including embedded zeros. Copy returned
  * text before another call on the same engine or shutdown. Diagnostic fields
  * and callback arguments are borrowed only during the callback.
@@ -43,8 +44,7 @@ typedef enum {
     WANG_ERR_UNSUPPORTED_VALUE = 6,
     WANG_ERR_BLOCKING = 7,
     WANG_ERR_UNKNOWN = 8,
-    WANG_ERR_STALE_HANDLE = 9,
-    WANG_ERR_ABI_MISMATCH = 10
+    WANG_ERR_STALE_HANDLE = 9
 } wang_status_t;
 
 typedef enum {
@@ -109,12 +109,15 @@ typedef void (*WangErrorCb)(void* user, const WangError* err);
  *   module ceiling; zero count keeps the ordinary loader.
  * - allowed_paths / allowed_path_count: NUL-terminated virtual paths admitted
  *   under the sandbox root. A nonempty list restricts Fs.* builtins to those
- *   relative paths; zero count attaches no path restriction. Absolute paths
- *   and `..` escapes are refused.
+ *   relative paths; zero count attaches no path restriction. Absolute paths,
+ *   `..` escapes, and root-internal symlink/junction redirects outside the
+ *   root are refused.
  * - allow_ffi: 1 permits extern host callbacks and bound dynamic-library
- *   imports (Ffi token); 0 refuses registration and dispatch.
+ *   imports (Ffi token); 0 refuses registration, dispatch, and rejects a
+ *   candidate declaring Ffi at archive open / source load admission.
  * - allow_native_pointer: 1 permits Ptr.* / Lib.* raw native pointer surface
- *   (NativePointer token); 0 refuses it at dispatch with E_MODULE_DENIED.
+ *   (NativePointer token); 0 rejects such a candidate at archive open / source
+ *   load admission and refuses dispatch with E_MODULE_DENIED.
  */
 typedef struct {
     const char* sandbox_root;
@@ -134,24 +137,20 @@ typedef struct {
 uint32_t wang_embed_abi_version(void);
 
 /*
- * Checked construction. Pass WANG_EMBED_ABI_VERSION from your header, plus
- * sizeof(WangConfig), sizeof(WangValue), sizeof(WangError), in this order.
- * A version or size mismatch returns WANG_ERR_ABI_MISMATCH before config
- * access, callbacks or construction. With a matching ABI, NULL cfg/out
- * returns WANG_ERR_NULL. Failure does not write *out.
+ * Construct the single final embed runtime from an initialized WangConfig.
+ * NULL cfg/out returns WANG_ERR_NULL; an invalid policy returns
+ * WANG_ERR_INVALID before config-owned callbacks or construction. Failure
+ * does not write *out.
  *
  * Use natural C layout and valid, initialized storage for the config and
  * its inputs. Supply a separate aligned writable slot for one engine pointer.
- * On success shut down that engine exactly once. Sizes do not authenticate
- * pointers, field offsets, ABI packing, or other optional exports.
+ * On success shut down that engine exactly once.
  *
  * Invalid policy entries (null entry, non-UTF-8 name, unknown ceiling
  * package, oversized list) return WANG_ERR_INVALID before engine
  * construction.
  */
-int32_t wang_embed_init_checked(uint32_t expected_abi, size_t config_size,
-                                size_t value_size, size_t error_size,
-                                const WangConfig* cfg, WangEngine** out);
+int32_t wang_embed_init(const WangConfig* cfg, WangEngine** out);
 
 /* Destroy the engine and release every interpreter-owned resource. */
 void wang_embed_shutdown(WangEngine* engine);

@@ -22,8 +22,8 @@ use crate::values::{
 use crate::values_abi::{ValueOrigin, ValueRegistry};
 
 /// Parsed v2 host policy, mirrored onto [`EmbedHost`] and enforced at the
-/// embed host boundary (FFI registration / dispatch); archive module
-/// admission stays open.
+/// embed host boundary (FFI registration / dispatch) and again at archive
+/// open / source load admission, before any initializer or callback runs.
 #[derive(Clone, Default)]
 pub(crate) struct EmbedPolicy {
     pub single_thread: bool,
@@ -31,6 +31,7 @@ pub(crate) struct EmbedPolicy {
     pub allow_native_pointer: bool,
     pub sandbox_root: Option<String>,
     pub allowed_paths: Vec<String>,
+    pub allowed_modules: Vec<String>,
 }
 
 #[derive(Default)]
@@ -147,8 +148,73 @@ impl WangEngine {
         })
     }
 
+    /// Whether the checked source already uses the raw native-pointer surface
+    /// (`Ptr.*` / `Lib.*`) or an `extern fn` FFI declaration.
+    fn source_capabilities(project: &CheckedProject) -> (bool, bool) {
+        let has_native_pointer = project.resolutions.iter().any(|res| {
+            matches!(res, wang_core::checker::Res::Builtin { name }
+                if name.starts_with("Ptr.") || name.starts_with("Lib."))
+        });
+        let has_ffi = project.functions.values().any(|function| function.is_extern)
+            || project.resolutions.iter().any(|res| {
+                matches!(res, wang_core::checker::Res::Fn { is_extern: true, .. })
+            });
+        (has_native_pointer, has_ffi)
+    }
+
+    /// Read the capability tokens baked into the `.wanglib` header before the
+    /// core decoder admits the archive. The wire image is MAGIC + the JSON
+    /// header; `required` carries the `Ffi` / `NativePointer` tokens the
+    /// checked project declared. A non-archive or unreadable header yields
+    /// `None` and leaves format validation to the core open path.
+    fn archive_declared_capabilities(bytes: &[u8]) -> Option<(bool, bool)> {
+        const MAGIC: &[u8] = b"WANGLIB\x01";
+        if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
+            return None;
+        }
+        let header: serde_json::Value = serde_json::from_slice(&bytes[MAGIC.len()..]).ok()?;
+        let required = header.get("required")?.as_array()?;
+        let tokens: Vec<&str> = required.iter().filter_map(|item| item.as_str()).collect();
+        Some((
+            tokens.contains(&"NativePointer"),
+            tokens.contains(&"Ffi"),
+        ))
+    }
+
+    /// Pre-install host capability admission. A disabled switch denies the
+    /// candidate before its archive initializer, global expression or host
+    /// callback can run; the old installed program keeps serving.
+    fn admit_host_capabilities(
+        &mut self,
+        has_native_pointer: bool,
+        has_ffi: bool,
+    ) -> Result<(), WangStatus> {
+        let host = self.vm.host();
+        if !host.allow_native_pointer && has_native_pointer {
+            self.report(
+                WangStatus::Compile,
+                "",
+                "",
+                "native pointer / dynamic-library capability `NativePointer` is disabled by the embed host policy (E_MODULE_DENIED)",
+            );
+            return Err(WangStatus::Compile);
+        }
+        if !host.allow_ffi && has_ffi {
+            self.report(
+                WangStatus::Compile,
+                "",
+                "",
+                "extern FFI capability `Ffi` is disabled by the embed host policy (E_MODULE_DENIED)",
+            );
+            return Err(WangStatus::Compile);
+        }
+        Ok(())
+    }
+
     fn load_initial(&mut self, project: Arc<CheckedProject>) -> Result<(), WangStatus> {
         self.check_host_packages(&project)?;
+        let (has_native_pointer, has_ffi) = Self::source_capabilities(&project);
+        self.admit_host_capabilities(has_native_pointer, has_ffi)?;
         self.vm.load_for_embedding(project).map_err(|failure| {
             let (status, diags) = match failure {
                 LoadFailure::Preflight(diags) => (WangStatus::Compile, diags),
@@ -207,6 +273,12 @@ impl WangEngine {
     }
 
     fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::CheckedEmbedArchive, WangStatus> {
+        // Host capability switches are admitted against the baked archive
+        // tokens before the core decoder, ceiling check or any initializer
+        // runs. The core decoder still owns ABI / target / baked-policy checks.
+        if let Some((has_native_pointer, has_ffi)) = Self::archive_declared_capabilities(bytes) {
+            self.admit_host_capabilities(has_native_pointer, has_ffi)?;
+        }
         // The embed ABI v2 carries a package ceiling, not a module policy;
         // host module admission stays open until the embedder supplies one.
         wanglib::open_embed_archive_for_install(

@@ -2,7 +2,7 @@ use std::{ffi::c_char, ptr::null};
 
 use wang_core::{driver::{build_sources, Build}, wanglib};
 use wang_embed::{
-    wang_embed_call, wang_embed_init, wang_embed_load_bytecode, wang_embed_shutdown,
+    wang_embed_call, wang_embed_engine, wang_embed_load_bytecode, wang_embed_shutdown,
     WangConfig, WangEngine, WangStatus, WangValue, WangValueKind,
 };
 
@@ -44,7 +44,7 @@ fn main() {}
     ]).unwrap();
     let build = Build::from_checked(program, ".".into(), "source-payload-host", "0.1.0");
     let bytes = wanglib::encode_for(&build, "server").unwrap();
-    let engine = Engine(wang_embed_init(&WangConfig::default()));
+    let engine = Engine(wang_embed_engine(&WangConfig::default()));
     assert!(!engine.0.is_null());
     assert_eq!(wang_embed_load_bytecode(engine.0, bytes.as_ptr(), bytes.len()), WangStatus::Ok.as_i32());
 

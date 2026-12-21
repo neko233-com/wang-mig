@@ -7,7 +7,7 @@ use wang_core::{
 };
 use wang_embed::{
     WangConfig, WangEngine, WangError, WangStatus, WangValue, WangValueKind, wang_embed_call,
-    wang_embed_init, wang_embed_load_bytecode, wang_embed_shutdown,
+    wang_embed_engine, wang_embed_load_bytecode, wang_embed_shutdown,
 };
 
 type Diagnostics = RefCell<Vec<(i32, String)>>;
@@ -83,7 +83,7 @@ pub fn visits() -> int64 {{ return calls; }}
             error_user: (&raw const *diagnostics).cast_mut().cast(),
             ..WangConfig::default()
         };
-        let host = Self(wang_embed_init(&config), diagnostics);
+        let host = Self(wang_embed_engine(&config), diagnostics);
         assert!(!host.0.is_null());
         assert_eq!(
             wang_embed_load_bytecode(host.0, bytes.as_ptr(), bytes.len()),

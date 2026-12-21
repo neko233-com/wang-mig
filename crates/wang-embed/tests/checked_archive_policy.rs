@@ -1,6 +1,6 @@
 //! Public C Embed archive policy. All rejected candidates are inert scalars or
 //! the same ordinary assertion control used to test transaction rollback.
-use std::{cell::RefCell, ffi::c_void, mem::size_of, path::PathBuf, ptr, slice};
+use std::{cell::RefCell, ffi::c_void, path::PathBuf, ptr, slice};
 use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::*;
 
@@ -42,14 +42,11 @@ impl Engine {
         if checked {
             // ABI sizes, config, and output all come from this fixture.
             let status = unsafe {
-                wang_embed_init_checked(
-                    WANG_EMBED_ABI_VERSION, size_of::<WangConfig>(), size_of::<WangValue>(),
-                    size_of::<WangError>(), &config, &mut raw,
-                )
+                wang_embed_init(&config, &mut raw)
             };
             assert_eq!(status, WangStatus::Ok.as_i32());
         } else {
-            raw = wang_embed_init(&config);
+            raw = wang_embed_engine(&config);
         }
         assert!(!raw.is_null());
         Self { raw, diagnostics }

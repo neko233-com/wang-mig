@@ -118,8 +118,7 @@ static int install(Host *h, int which) {
     WangValue v = {0};
     h->field = fields[which];
     h->initial = initial[which];
-    CHECK(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(config), sizeof(WangValue),
-                                  sizeof(WangError), &config, &h->vm) == WANG_OK && h->vm);
+    CHECK(wang_embed_init(&config, &h->vm) == WANG_OK && h->vm);
     CHECK(wang_embed_eval(h->vm, sources[which], strlen(sources[which]), NULL) == WANG_OK);
     CHECK(snapshot(h, &h->cold));
     CHECK(wang_embed_call(h->vm, NULL, 0, "expose", 6, NULL, 0, &v) == WANG_OK && v.kind == WANG_KIND_OBJ);

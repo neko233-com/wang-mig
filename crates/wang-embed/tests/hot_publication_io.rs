@@ -61,7 +61,7 @@ fn archive(source: &str) -> Vec<u8> {
 
 #[test]
 fn embedded_candidate_cannot_touch_shared_file_state_until_commit() {
-    let engine = Engine(wang_embed_init(&WangConfig::default()));
+    let engine = Engine(wang_embed_engine(&WangConfig::default()));
     assert!(!engine.0.is_null());
     let source = r#"
 hot var counter: int = 10;

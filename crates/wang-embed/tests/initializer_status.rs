@@ -1,5 +1,5 @@
 //! Checked C entry points, one live engine per case. No DLL, worker or panic.
-use std::{cell::Cell, ffi::c_void, mem::size_of, ptr, slice};
+use std::{cell::Cell, ffi::c_void, ptr, slice};
 use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::*;
 
@@ -109,14 +109,7 @@ fn exercise(image: Option<&[u8]>) {
     // SAFETY: native v1 layouts, separate live output slot. The state outlives
     // the Engine guard and is accessed only by this owner thread.
     let status = unsafe {
-        wang_embed_init_checked(
-            WANG_EMBED_ABI_VERSION,
-            size_of::<WangConfig>(),
-            size_of::<WangValue>(),
-            size_of::<WangError>(),
-            &config,
-            &mut raw,
-        )
+        wang_embed_init(&config, &mut raw)
     };
     assert_eq!(status, 0);
     assert!(!raw.is_null());
@@ -181,7 +174,7 @@ fn archive_initializer_reports_runtime_and_preserves_prior_state() {
 
 #[test]
 fn empty_archive_buffers_report_compile_and_keep_the_live_generation() {
-    let raw = wang_embed_init(&WangConfig::default());
+    let raw = wang_embed_engine(&WangConfig::default());
     assert!(!raw.is_null());
     let engine = Engine(raw);
     let project = build_sources("main.wang", &[("main.wang".into(), OLD.into())]).unwrap();

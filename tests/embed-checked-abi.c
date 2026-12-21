@@ -13,7 +13,7 @@
 #define OFFSET(t, field, n) _Static_assert(offsetof(t, field) == (n), #t "." #field)
 
 /* Host-side MSVC x64 checks, not a cross-target wire format. */
-_Static_assert(WANG_EMBED_ABI_VERSION == 2 && WANG_ERR_ABI_MISMATCH == 10, "abi v2");
+_Static_assert(WANG_EMBED_ABI_VERSION == 2, "final embed protocol identifier");
 LAYOUT(WangConfig, 80);
 OFFSET(WangConfig, sandbox_root, 0);
 OFFSET(WangConfig, sandbox_root_len, 8);
@@ -95,32 +95,7 @@ static int32_t echo(void* ctx, const WangValue* args, size_t argc, WangValue* ou
 }
 
 static int open_engine(const WangConfig* cfg, WangEngine** out) {
-    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-        sizeof(WangValue), sizeof(WangError), cfg, out) == WANG_OK && *out;
-}
-
-static int refuse_mismatches(const WangConfig* cfg, WangEngine* live, const Probe* p) {
-    static const struct {
-        uint32_t version;
-        size_t config, value, error;
-    } requests[] = {
-        {0, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
-        {1, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
-        {3, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
-        {2, sizeof(WangConfig) - 1u, sizeof(WangValue), sizeof(WangError)},
-        {2, sizeof(WangConfig), sizeof(WangValue) + 1u, sizeof(WangError)},
-        {2, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError) - 1u}
-    };
-    for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); ++i) {
-        WangEngine* slot = live;
-        int32_t status = wang_embed_init_checked(requests[i].version,
-            requests[i].config, requests[i].value, requests[i].error, cfg, &slot);
-        CHECK(status == WANG_ERR_ABI_MISMATCH && slot == live && p->errors == 0);
-        WangValue value = {0};
-        CHECK(wang_embed_call(live, NULL, 0, BYTES("count"), NULL, 0, &value) == WANG_OK);
-        CHECK(value.kind == WANG_KIND_INT && value.i == 0);
-    }
-    return 1;
+    return wang_embed_init(cfg, out) == WANG_OK && *out;
 }
 
 static const char writer[] =
@@ -278,7 +253,6 @@ static int exercise(WangEngine** a, WangEngine** b, Probe* p) {
     CHECK(open_engine(&cfg, a));
     CHECK(wang_embed_register_host_fn(*a, BYTES("host_echo"), echo, p) == WANG_OK);
     CHECK(wang_embed_eval(*a, BYTES(writer), NULL) == WANG_OK);
-    CHECK(refuse_mismatches(&cfg, *a, p));
     CHECK(open_engine(&cfg, b) && *a != *b);
     CHECK(wang_embed_eval(*b, BYTES(reader), NULL) == WANG_OK);
     CHECK(observe(*a, *b, p));
@@ -297,6 +271,6 @@ int main(void) {
                 (int)p.code, p.message);
         return 1;
     }
-    puts("embed-abi: 6 mismatches refused; callbacks, opaque children and WNGR1 passed");
+    puts("embed-abi: final C entry, callbacks, opaque children and WNGR1 passed");
     return 0;
 }

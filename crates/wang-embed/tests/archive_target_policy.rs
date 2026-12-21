@@ -47,7 +47,7 @@ fn next(engine: &Engine) -> i64 {
 
 #[test]
 fn archive_target_desktop_embed_cold_and_hot_keep_the_general_vm_policy() {
-    let engine = Engine(wang_embed_init(&WangConfig::default()));
+    let engine = Engine(wang_embed_engine(&WangConfig::default()));
     assert!(!engine.0.is_null());
     let v1 = "hot var counter: int64 = 10; fn next() -> int64 { counter += 1; return counter; }";
     let v2 = "hot var counter: int64 = 900; fn next() -> int64 { counter += 2; return counter; }";

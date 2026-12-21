@@ -8,7 +8,7 @@ struct Engine(*mut WangEngine);
 
 impl Engine {
     fn new() -> Self {
-        let raw = wang_embed_init(&WangConfig::default());
+        let raw = wang_embed_engine(&WangConfig::default());
         assert!(!raw.is_null());
         Self(raw)
     }

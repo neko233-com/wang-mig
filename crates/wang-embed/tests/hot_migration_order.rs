@@ -189,7 +189,7 @@ fn linked_exports_locate_each_rejection_and_commit_a_compatible_retry() {
         error_user: ptr::addr_of_mut!(report).cast(),
         ..WangConfig::default()
     };
-    let engine = Engine(wang_embed_init(&config));
+    let engine = Engine(wang_embed_engine(&config));
     assert!(!engine.0.is_null());
     let original = archive(serving(false));
     let ok = WangStatus::Ok.as_i32();

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::path::Path;
 
 use wang_core::host::Host;
 use wang_core::types::Type;
@@ -86,7 +87,7 @@ impl EmbedHost {
             env_vars: Vec::new(),
             single_thread: policy.single_thread,
             sandbox_root: policy.sandbox_root.clone(),
-            allowed_modules: Vec::new(),
+            allowed_modules: policy.allowed_modules.clone(),
             allowed_paths: policy.allowed_paths.clone(),
             allow_ffi: policy.allow_ffi,
             allow_native_pointer: policy.allow_native_pointer,
@@ -123,6 +124,37 @@ impl EmbedHost {
             }
         }
         Ok(parts)
+    }
+
+    /// Canonicalize the joined path component by component and reject any
+    /// symlink or junction that resolves outside the sandbox root. The check
+    /// runs before the open/write/list builtin touches the target; a missing
+    /// trailing component is appended to its contained parent.
+    fn contained_real_path(root: &str, rel: &[String], raw: &str) -> Result<String, String> {
+        let real_root = std::fs::canonicalize(Path::new(root))
+            .map_err(|e| format!("sandbox root `{root}` is not accessible: {e}"))?;
+        let mut current = real_root.clone();
+        for component in rel {
+            let probe = current.join(component);
+            if probe.exists() {
+                let real = std::fs::canonicalize(&probe)
+                    .map_err(|e| format!("path `{raw}` cannot be resolved: {e}"))?;
+                if !real.starts_with(&real_root) {
+                    return Err(format!(
+                        "path `{raw}` escapes the sandbox root through a symlink or junction (SandboxViolation)"
+                    ));
+                }
+                current = real;
+            } else {
+                current = probe;
+            }
+        }
+        if !current.starts_with(&real_root) {
+            return Err(format!(
+                "path `{raw}` escapes the sandbox root through a symlink or junction (SandboxViolation)"
+            ));
+        }
+        Ok(current.display().to_string())
     }
 }
 
@@ -240,7 +272,7 @@ impl Host for EmbedHost {
             }
         }
         let resolved = match &self.sandbox_root {
-            Some(root) => std::path::Path::new(root).join(&rel_str).display().to_string(),
+            Some(root) => Self::contained_real_path(root, &rel, path)?,
             None => rel_str,
         };
         Ok(resolved)

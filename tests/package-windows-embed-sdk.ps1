@@ -32,7 +32,7 @@ $fixtureSource = '0123456789abcdef0123456789abcdef01234567'
 # Independent fixture contract for the checked-in header; do not generate
 # these short-import names with the packager's declaration reader.
 $required = @(
-    'wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_shutdown',
+    'wang_embed_abi_version', 'wang_embed_init', 'wang_embed_shutdown',
     'wang_embed_eval', 'wang_embed_load_bytecode', 'wang_embed_call', 'wang_embed_register_host_fn',
     'wang_embed_hot_reload', 'wang_embed_set_error_cb',
     'wang_embed_record_preflight', 'wang_embed_record_export', 'wang_embed_record_migrate', 'wang_embed_record_import',

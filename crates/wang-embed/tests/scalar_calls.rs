@@ -9,7 +9,7 @@ struct Engine(*mut WangEngine);
 
 impl Engine {
     fn load(source: &str) -> Self {
-        let engine = Self(wang_embed_init(&WangConfig::default()));
+        let engine = Self(wang_embed_engine(&WangConfig::default()));
         assert!(!engine.0.is_null());
         assert_eq!(
             wang_embed_eval(

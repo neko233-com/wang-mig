@@ -71,8 +71,7 @@ static int exercise(const uint8_t *a, size_t an, const uint8_t *b, size_t bn,
     config.error_cb = report_error;
     config.error_user = &diagnostics;
     if (wang_embed_abi_version() != WANG_EMBED_ABI_VERSION ||
-        wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof config, sizeof(WangValue),
-                                sizeof(WangError), &config, &engine) != WANG_OK || engine == NULL)
+        wang_embed_init(&config, &engine) != WANG_OK || engine == NULL)
         goto done;
     if (wang_embed_load_bytecode(engine, malformed, sizeof malformed) != WANG_ERR_COMPILE ||
         diagnostics.reports != 1u || diagnostics.last_code != WANG_ERR_COMPILE ||

@@ -107,22 +107,21 @@
 **R7-embed-abi 约束与验证依据**
 
 - 依据：`crates/wang-embed/`；ABI 表与错误码见 [`../../../docs/embedding.md`](../../../docs/embedding.md) 第 6 节
-- 约束 1：ABI 布局不兼容变更 MUST 提升 `wang_embed_abi_version`；v1 为唯一口径，不做历史兼容层。
+- 约束 1：1.0 前只保留一份最终 C ABI 与 `wang_embed_init` 初始化入口；`wang_embed_abi_version` 仅为当前协议标识，不做旧版本协商、尺寸握手或历史兼容层。
 - 约束 2：字符串 MUST 按各入口的 UTF-8 字节长度规则解释。`WangValue.s_len` 为零即空串，允许内含 NUL；记录 API 的名称使用显式长度。旧源码、名称、键和 `sandbox_root` 入参在非空指针配零长度时按 NUL 结尾读取；`allowed_modules` 每项也须以 NUL 结尾。宿主须在下次调用同一引擎或销毁前复制返回字符串；诊断和回调实参只在回调期间借用。
 - 约束 3：v1 的数组、List、Map、Set、Queue 和 class 实例结果只能通过不透明值句柄共享，MUST NOT 导出布局或隐式扁平化。顶层 JSON 结果按 `OBJ` 分类并登记令牌，不等于 class；不支持嵌套 JSON 的显式持有。直接函数引用和其他 v1 不支持的结果 MUST 返回不支持状态。
 - 约束 4：单线程模式 MUST 不阻塞宿主线程；OS 线程协程池 gating 与 wasm32 协作调度队列属于 core 侧后续项。
-- 约束 5：诊断回调经 `WangError` 提供 `code / module / path / message`。不得靠 panic 冒泡跨边界；拒绝握手不调用回调，非所有错误状态都附带诊断。
-- 已落地：多实例隔离、domain reload、结构化错误回调、宿主函数绑定、热更成功 / 失败回滚、单线程 host 阻塞降级。Windows x64 实际动态库与独立 C 宿主的握手、字节长度和显式持有见[验证记录](../../changes/check-embed-abi-before-init/verification.md)。
-- 未落地：任意容器跨引擎传输与热迁移、通用 FFI 类型闭包、FS 沙箱路径 capability 拦截、WebGL wasm 宿主桥接与浏览器内逐值一致验证。
+- 约束 5：诊断回调经 `WangError` 提供 `code / module / path / message`。不得靠 panic 冒泡跨边界；无效策略在构造引擎前返回错误，非所有错误状态都附带诊断。
+- 已落地：多实例隔离、domain reload、结构化错误回调、宿主函数绑定、热更成功 / 失败回滚、单线程 host 阻塞降级、FS 沙箱路径与符号链接逃逸拦截、归档/源码装载前 FFI 与原生指针能力准入。Linux C fixture 由 `tests/embed-c-fixture-linux.sh` 验证，Windows x64 动态库与独立 C 宿主由 `tests/*.ps1` 验证。
+- 未落地：任意容器跨引擎传输与热迁移、通用 FFI 类型闭包、WebGL wasm 宿主桥接与浏览器内逐值一致验证。
 
-#### Scenario: R7-embed-abi 使用新入口核对版本和尺寸
-- **WHEN** 宿主调用 `wang_embed_init_checked`，其编译期嵌入 ABI 版本或 `WangConfig`、`WangValue`、`WangError` 的任一字节数与库不符
-- **THEN** 库 MUST 先返回 `WANG_ERR_ABI_MISMATCH` (10)，不得读取配置、调用回调、构造引擎、改写输出槽或影响活实例
-- **AND** 比对不涉及 .wanglib 或 WNGR1 的版本，不验证同尺寸字段重排。旧 `wang_embed_init` 不握手；依赖新入口的宿主 MUST NOT 在缺符号时静默降级。
+#### Scenario: R7-embed-abi 拒绝空参数和无效策略
+- **WHEN** 宿主以空配置或空输出槽调用 `wang_embed_init`，或配置包含无效模块/路径策略
+- **THEN** 库 MUST 返回 `WANG_ERR_NULL` (1) 或 `WANG_ERR_INVALID` (2)，不得调用配置回调、构造引擎或改写输出槽
 
 #### Scenario: R7-embed-abi 交付一个引擎
-- **WHEN** 版本和三个尺寸均相符
-- **THEN** 配置或输出指针为空时 MUST 返回 1 且不发布实例；否则宿主须提供有效配置和独立可写的对齐输出槽，成功时取得一个须调用一次 `wang_embed_shutdown` 的引擎
+- **WHEN** 宿主提供有效配置和独立可写的对齐输出槽
+- **THEN** `wang_embed_init` 成功时取得一个须调用一次 `wang_embed_shutdown` 的引擎
 
 #### Scenario: R7-embed-abi 显式持有子项
 - **WHEN** 宿主用借用的 getter 读取容器或对象子项

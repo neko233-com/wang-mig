@@ -70,8 +70,7 @@ static WangEngine *start(void)
     WangConfig config = {0};
     config.single_thread = 1;
     if (wang_embed_abi_version() != WANG_EMBED_ABI_VERSION ||
-        wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof config, sizeof(WangValue),
-                                sizeof(WangError), &config, &vm) != WANG_OK)
+        wang_embed_init(&config, &vm) != WANG_OK)
         return NULL;
     return vm;
 }

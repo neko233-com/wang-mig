@@ -16,3 +16,4 @@ protected-app-v1 = ["wang-core/publisher-archives"]
 [dependencies]
 wang-core = { path = "../wang-core" }
 sha2 = "0.10"
+serde_json = "1"

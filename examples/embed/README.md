@@ -30,11 +30,9 @@ C# 侧无需第三方依赖；`.NET 6+` / Unity 2021+ 均可编译。
 
 ## 托管初始化约定
 
-`WangEngineInstance.Create()` 先检查 ABI 版本，再调用本机库的
-`wang_embed_init_checked`，传入托管 `WangConfig`、`WangValue` 和 `WangError`
-的实际封送大小。只有原生检查成功且返回非空引擎，托管对象才公开句柄。
-请选择同版发布的本机库；不提供 checked 导出的旧库不能用于这个包装器，
-也不会回退到 `wang_embed_init`。
+`WangEngineInstance.Create()` 直接调用最终 C 入口 `wang_embed_init`，
+传入托管 `WangConfig`。只有原生返回成功且交付非空引擎，托管对象才公开句柄。
+请选择同版发布的本机库；1.0 前不保留旧初始化入口或多版本协商。
 
 `tests/embed-dotnet-checked-init/` 只验证 Windows x64 上用绝对路径加载匹配
 DLL 后的创建、UTF-8 返回值和释放，不代表 Unity/IL2CPP 或其他平台已验收。
@@ -76,7 +74,7 @@ pwsh -NoProfile -File ./tests/embed-dotnet-hot-reload.ps1
 
 - **真 Unity WebGL 构建** `[blocked]`：需要 wasm32 目标产物与 JS 宿主桥接；本仓库当前只在宿主模拟层验证了单线程降级语义（见 `crates/wang-embed/tests/embed_test.rs` 的 `single_thread_runs_channel_program_and_degrades_sleep`）。WebGL 下 `go`/`task.launch` 的协作调度队列要等 core 的 wasm32 路径补齐。
 - **容器值跨边界** `[partial]`：当前 ABI 只映射标量与字符串；array/list/map/object/json/fn 引用返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
-- **FS 沙箱** `[partial]`：`allowed_paths` 非空时 `Fs.*` 内建只放行相对根、命中名单的路径；未命中、绝对路径与 `..` 逃逸在打开文件前拒绝。`allow_ffi` / `allow_native_pointer` 在宿主边界与派发处生效；根目录内符号链接逃逸检测与归档准入期路径校验仍由后续车道落地。
+- **FS 沙箱** `[implemented]`：`allowed_paths` 非空时 `Fs.*` 内建只放行相对根、命中名单的路径；未命中、绝对路径与 `..` 逃逸在打开文件前拒绝。根内 symlink/junction 经逐级 canonicalize 解析后指向根外的，按 `SandboxViolation` 拒绝。`allow_ffi` / `allow_native_pointer` 在宿主边界、派发处之外，归档 open 与源码 load 准入阶段即拒绝对应能力候选。归档头不记录静态路径清单，装载前无法穷举候选将访问的文件。
 - **进程级共享注册表**：channel / task / logger 表是 core 层 OnceLock 进程级表；引擎实例自身的全局、函数表、宿主注册表、输出缓冲互不共享。
 
 完整 ABI 表、错误码与语义说明见 [`../../docs/embedding.md`](../../docs/embedding.md)。

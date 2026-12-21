@@ -10,9 +10,7 @@ struct Generation {
         config.allow_ffi = 1;
         config.allow_native_pointer = 1;
         WangEngine* raw = nullptr;
-        check(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-                                      sizeof(WangValue), sizeof(WangError),
-                                      &config, &raw),
+        check(wang_embed_init(&config, &raw),
               WANG_OK, "create generation");
         vm.reset(raw);
         require(vm != nullptr, "create generation");

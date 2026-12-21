@@ -224,9 +224,7 @@ int wmain(int argc, wchar_t** argv) {
         options.allow_ffi = 1;
         options.allow_native_pointer = 1;
         WangEngine* raw = nullptr;
-        check(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-                                       sizeof(WangValue), sizeof(WangError),
-                                       &options, &raw),
+        check(wang_embed_init(&options, &raw),
               WANG_OK, "initialize Embed engine");
         const std::unique_ptr<WangEngine, decltype(&wang_embed_shutdown)> vm(
             raw, &wang_embed_shutdown);

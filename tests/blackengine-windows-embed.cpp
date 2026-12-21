@@ -191,9 +191,7 @@ static int run_probe(int argc, wchar_t** argv) {
         settings.allow_ffi = 1;
         settings.allow_native_pointer = 1;
         WangEngine* raw = nullptr;
-        status(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-                                       sizeof(WangValue), sizeof(WangError),
-                                       &settings, &raw),
+        status(wang_embed_init(&settings, &raw),
                WANG_OK, "initialize Embed engine");
         const std::unique_ptr<WangEngine, decltype(&wang_embed_shutdown)> engine(
             raw, &wang_embed_shutdown);

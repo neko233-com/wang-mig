@@ -111,8 +111,8 @@ public static class ManagedCallbackProbe
 
     private static void CheckRejectedRegistrationState()
     {
-        // A live v1 engine has no ordinary native rejection for a prevalidated
-        // name. Exercise the same internal state transition, not an invalid ABI call.
+        // A live engine has no ordinary native rejection for a prevalidated
+        // name. Exercise the same internal state transition.
         var roots = new CallbackRoots();
         var first = roots.Prepare("name");
         WangHostFnDelegate a = new Receiver(1).Apply;
@@ -243,13 +243,13 @@ fn other() -> int { return Host_Mark(7); }
         Check(!c.IsAlive, "dispose B");
         GC.KeepAlive(a);
         GC.KeepAlive(b);
-        Console.WriteLine("managed v1: two engines, 64 replacements, names, diagnostics, failure state and disposal passed");
+        Console.WriteLine("managed embed: two engines, 64 replacements, names, diagnostics, failure state and disposal passed");
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate uint InitCount();
 
-    private static void CheckMismatch(IntPtr library)
+    private static void CheckLegacyControl(IntPtr library)
     {
         var count = Marshal.GetDelegateForFunctionPointer<InitCount>(
             NativeLibrary.GetExport(library, "wang_test_init_count"));
@@ -257,12 +257,12 @@ fn other() -> int { return Host_Mark(7); }
         try
         {
             using var unexpected = WangEngineInstance.Create();
-            throw new InvalidOperationException("incompatible library accepted");
+            throw new InvalidOperationException("legacy library accepted");
         }
-        catch (InvalidOperationException e) when (e.Message == "wang-embed ABI mismatch: expected 1, got 2")
+        catch (InvalidOperationException e) when (e.Message.Contains("lacks the final initialization export", StringComparison.Ordinal))
         {
-            Check(count() == 0, "initialized incompatible library");
-            Console.WriteLine("managed v2 control: mismatch refused, init count 0");
+            Check(count() == 0, "initialized legacy library");
+            Console.WriteLine("managed legacy control: final init export absent, init count 0");
         }
     }
 
@@ -273,7 +273,7 @@ fn other() -> int { return Host_Mark(7); }
         IntPtr library = NativeLibrary.Load(path);
         NativeLibrary.SetDllImportResolver(typeof(WangEngineInstance).Assembly,
             (name, _, _) => name == "wang_embed" ? library : IntPtr.Zero);
-        if (mismatch) CheckMismatch(library);
+        if (mismatch) CheckLegacyControl(library);
         else CheckReal();
     }
 }

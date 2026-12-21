@@ -83,7 +83,7 @@ fn reader_retains_all_history_checks_before_reporting_additions() {
 struct Engine(*mut WangEngine);
 impl Engine {
     fn new(src: Option<&str>) -> Self {
-        let engine = Self(wang_embed_init(&WangConfig::default()));
+        let engine = Self(wang_embed_engine(&WangConfig::default()));
         assert!(!engine.0.is_null());
         if let Some(src) = src {
             assert_eq!(

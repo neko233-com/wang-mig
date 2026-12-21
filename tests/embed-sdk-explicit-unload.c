@@ -19,7 +19,7 @@
 #define SPAN(s) (s), (sizeof(s) - 1u)
 
 typedef struct {
-    int32_t (*init_checked)(uint32_t, size_t, size_t, size_t, const WangConfig*, WangEngine**);
+    int32_t (*init)(const WangConfig*, WangEngine**);
     void (*shutdown)(WangEngine*);
     int32_t (*eval)(WangEngine*, const char*, size_t, WangValue*);
     int32_t (*call)(WangEngine*, const char*, size_t, const char*, size_t,
@@ -74,7 +74,7 @@ static int resolve(HMODULE dll, Api* api) {
     if (!address) return 0; \
     memcpy(&api->field, &address, sizeof(address)); \
 } while (0)
-    LOOKUP(init_checked);
+    LOOKUP(init);
     LOOKUP(shutdown);
     LOOKUP(eval);
     LOOKUP(call);
@@ -136,12 +136,9 @@ static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     cfg.allow_native_pointer = 1;
     cfg.error_cb = diagnostic;
     cfg.error_user = probe;
-    CHECK(api.init_checked(WANG_EMBED_ABI_VERSION, sizeof(cfg), sizeof(WangValue),
-                           sizeof(WangError), &cfg, &engine) == WANG_OK && engine);
+    CHECK(api.init(&cfg, &engine) == WANG_OK && engine);
     sentinel = engine;
-    CHECK(api.init_checked(WANG_EMBED_ABI_VERSION + 1u, sizeof(cfg), sizeof(WangValue),
-                           sizeof(WangError), &cfg, &sentinel) == WANG_ERR_ABI_MISMATCH);
-    CHECK(sentinel == engine && !probe->diagnostics && !probe->calls);
+    CHECK(!probe->diagnostics && !probe->calls);
 
     value.kind = WANG_KIND_INT;
     value.i = 99;

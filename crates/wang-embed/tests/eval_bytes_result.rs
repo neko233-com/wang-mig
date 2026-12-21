@@ -2,7 +2,6 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
-    mem::size_of,
     ptr,
 };
 
@@ -116,14 +115,7 @@ fn eval_refuses_an_explicit_bytes_result_before_installing_but_allows_discard() 
     // Exact v1 layout and a separate live output slot.
     assert_eq!(
         unsafe {
-            wang_embed_init_checked(
-                WANG_EMBED_ABI_VERSION,
-                size_of::<WangConfig>(),
-                size_of::<WangValue>(),
-                size_of::<WangError>(),
-                &config,
-                &mut engine,
-            )
+            wang_embed_init(&config, &mut engine)
         },
         WangStatus::Ok.as_i32()
     );
@@ -200,14 +192,7 @@ fn embed_refuses_declared_memview_results_before_effects_but_eval_allows_discard
     let mut raw = ptr::null_mut();
     assert_eq!(
         unsafe {
-            wang_embed_init_checked(
-                WANG_EMBED_ABI_VERSION,
-                size_of::<WangConfig>(),
-                size_of::<WangValue>(),
-                size_of::<WangError>(),
-                &config,
-                &mut raw,
-            )
+            wang_embed_init(&config, &mut raw)
         },
         WangStatus::Ok.as_i32()
     );

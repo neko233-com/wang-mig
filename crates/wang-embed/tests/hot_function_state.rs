@@ -93,7 +93,7 @@ fn abi2_hot_reload_preserves_selected_local_predicate_across_module_reorder() {
     let (second, new_ids) = archive(true);
     assert_ne!(old_ids[0], old_ids[1]);
     assert_eq!(new_ids, [old_ids[1], old_ids[0]]);
-    let engine = Engine(wang_embed_init(&WangConfig::default()));
+    let engine = Engine(wang_embed_engine(&WangConfig::default()));
     assert!(!engine.0.is_null());
     assert_eq!(
         wang_embed_load_bytecode(engine.0, first.as_ptr(), first.len()),

@@ -6,7 +6,8 @@ use std::mem::{align_of, offset_of, size_of};
 use wang_embed::{WangConfig, WangError, WangStatus, WangValue, WANG_EMBED_ABI_VERSION};
 
 #[test]
-fn checked_host_layout_and_statuses() {
+fn host_layout_and_statuses() {
+    // Protocol metadata snapshot only; the runtime does not negotiate revisions.
     assert_eq!(WANG_EMBED_ABI_VERSION, 2);
     assert_eq!(
         [
@@ -20,10 +21,9 @@ fn checked_host_layout_and_statuses() {
             WangStatus::Blocking,
             WangStatus::Unknown,
             WangStatus::StaleHandle,
-            WangStatus::AbiMismatch,
         ]
         .map(WangStatus::as_i32),
-        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     );
 
     macro_rules! layout {

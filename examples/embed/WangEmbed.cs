@@ -31,7 +31,6 @@ namespace WangEmbed
         Blocking = 7,
         Unknown = 8,
         StaleHandle = 9,
-        AbiMismatch = 10,
     }
 
     public enum WangValueKind : int
@@ -159,9 +158,7 @@ namespace WangEmbed
         public static extern uint wang_embed_abi_version();
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
-        public static extern int wang_embed_init_checked(
-            uint expectedAbi, nuint configSize, nuint valueSize, nuint errorSize,
-            ref WangConfig cfg, ref IntPtr engine);
+        public static extern int wang_embed_init(ref WangConfig cfg, ref IntPtr engine);
 
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         public static extern void wang_embed_shutdown(IntPtr engine);
@@ -315,7 +312,6 @@ namespace WangEmbed
             public void Dispose() => _owner._nativeFrameActive = false;
         }
 
-        private const uint ExpectedAbi = 2;
         private static readonly System.Text.UTF8Encoding NameEncoding = new(false, true);
         private readonly CallbackRoots _callbacks = new();
         private WangErrorCbDelegate? _diagnostic;
@@ -334,10 +330,6 @@ namespace WangEmbed
 
         public static WangEngineInstance Create(bool singleThread = false)
         {
-            var actual = AbiVersion;
-            if (actual != ExpectedAbi)
-                throw new InvalidOperationException($"wang-embed ABI mismatch: expected {ExpectedAbi}, got {actual}");
-
             var engine = new WangEngineInstance();
             var cfg = new WangConfig {
                 SingleThread = singleThread ? 1 : 0,
@@ -348,20 +340,16 @@ namespace WangEmbed
             WangStatus status;
             try
             {
-                status = (WangStatus)Native.wang_embed_init_checked(
-                    ExpectedAbi, (nuint)Marshal.SizeOf<WangConfig>(), (nuint)Marshal.SizeOf<WangValue>(),
-                    (nuint)Marshal.SizeOf<WangError>(), ref cfg, ref handle);
+                status = (WangStatus)Native.wang_embed_init(ref cfg, ref handle);
             }
             catch (EntryPointNotFoundException ex)
             {
-                throw new InvalidOperationException("wang-embed library lacks the required checked initialization export.", ex);
+                throw new InvalidOperationException("wang-embed library lacks the final initialization export.", ex);
             }
-            if (status == WangStatus.AbiMismatch)
-                throw new InvalidOperationException("wang-embed ABI layout mismatch: the library rejected the managed structure sizes.");
             if (status != WangStatus.Ok)
-                throw new InvalidOperationException($"wang_embed_init_checked failed: {status} ({(int)status})");
+                throw new InvalidOperationException($"wang_embed_init failed: {status} ({(int)status})");
             if (handle == IntPtr.Zero)
-                throw new InvalidOperationException("wang_embed_init_checked returned success without an engine");
+                throw new InvalidOperationException("wang_embed_init returned success without an engine");
             engine._handle = handle;
             return engine;
         }

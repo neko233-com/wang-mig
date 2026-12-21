@@ -108,7 +108,7 @@ fn call(engine: &Engine, name: &str) -> i64 {
 #[test]
 fn public_c_callback_cannot_reborrow_or_shutdown_its_live_engine() {
     let peer_config = WangConfig::default();
-    let peer = Engine(wang_embed_init(&peer_config));
+    let peer = Engine(wang_embed_engine(&peer_config));
     assert!(!peer.0.is_null());
 
     let state = Box::new(Probe {
@@ -125,7 +125,7 @@ fn public_c_callback_cannot_reborrow_or_shutdown_its_live_engine() {
         error_user: user,
         ..Default::default()
     };
-    let engine = Engine(wang_embed_init(&config));
+    let engine = Engine(wang_embed_engine(&config));
     assert!(!engine.0.is_null());
     state.own.set(engine.0);
     for raw in [engine.0, peer.0] {

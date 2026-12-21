@@ -96,7 +96,7 @@ fn retained_c_values_never_launder_an_old_graph_into_committed_code() {
         .replace("score: 7", "score: 40, bonus: 2")
         .replace("hits: int = 10", "hits: int = 999");
     let config = WangConfig::default();
-    let engine = Engine(wang_embed_init(&config));
+    let engine = Engine(wang_embed_engine(&config));
     assert!(!engine.0.is_null());
     let image = archive(first);
     assert_eq!(

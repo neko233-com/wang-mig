@@ -61,7 +61,7 @@ fn archive(extra: &str) -> Vec<u8> {
 
 #[test]
 fn embedded_abi2_hot_init_uses_fresh_arena_and_preserves_live_frame() {
-    let engine = Engine(wang_embed_init(&WangConfig::default()));
+    let engine = Engine(wang_embed_engine(&WangConfig::default()));
     assert!(!engine.0.is_null());
 
     let initial = archive("fn version() -> int64 { return 1; }");

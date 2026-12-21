@@ -1,5 +1,5 @@
 //! Real ABI2 archive bytes through the checked C Embed interface.
-use std::{mem::size_of, ptr};
+use std::ptr;
 
 use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::*;
@@ -23,14 +23,7 @@ impl Engine {
         let mut out = ptr::null_mut();
         assert_eq!(
             unsafe {
-                wang_embed_init_checked(
-                    WANG_EMBED_ABI_VERSION,
-                    size_of::<WangConfig>(),
-                    size_of::<WangValue>(),
-                    size_of::<WangError>(),
-                    &WangConfig::default(),
-                    &mut out,
-                )
+                wang_embed_init(&WangConfig::default(), &mut out)
             },
             WangStatus::Ok.as_i32(),
         );

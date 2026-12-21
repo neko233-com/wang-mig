@@ -3,8 +3,7 @@
 
 static WangEngine* open_engine(const WangConfig* cfg) {
     WangEngine* out = NULL;
-    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+    return wang_embed_init(cfg, &out) == WANG_OK ? out : NULL;
 }
 #include <assert.h>
 #include <stdio.h>

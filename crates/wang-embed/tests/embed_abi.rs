@@ -1,9 +1,9 @@
-//! Current C ABI revision 2: version probe, checked negotiation, policy
-//! switches (module ceiling, Ffi / NativePointer) and invalid-policy rejection.
+//! Final embed C ABI: single `wang_embed_init` entry, the `WangConfig`
+//! policy switches (module ceiling, Ffi / NativePointer), and invalid-policy
+//! rejection. The runtime keeps one layout; there is no revision negotiation.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
-use std::mem::size_of;
 use std::ptr;
 use std::slice;
 
@@ -57,16 +57,7 @@ impl Engine {
         let mut config = *config;
         config.error_user = user;
         let mut raw = ptr::null_mut();
-        let status = unsafe {
-            wang_embed_init_checked(
-                WANG_EMBED_ABI_VERSION,
-                size_of::<WangConfig>(),
-                size_of::<WangValue>(),
-                size_of::<WangError>(),
-                &config,
-                &mut raw,
-            )
-        };
+        let status = unsafe { wang_embed_init(&config, &mut raw) };
         assert_eq!(status, WangStatus::Ok.as_i32());
         assert!(!raw.is_null());
         Self(raw, state)
@@ -103,41 +94,20 @@ fn config(allow_ffi: i32, allow_native_pointer: i32, modules: &[*const c_char]) 
 }
 
 #[test]
-fn abi_probe_reports_current_revision_two() {
+fn abi_probe_reports_current_metadata() {
     assert_eq!(wang_embed_abi_version(), WANG_EMBED_ABI_VERSION);
-    assert_eq!(WANG_EMBED_ABI_VERSION, 2);
 }
 
 #[test]
-fn init_rejects_version_and_size_mismatch_before_touching_config() {
-    let config = config(1, 1, &[MINSTD]);
+fn null_config_or_output_slot_reports_null() {
     let mut slot: *mut WangEngine = ptr::null_mut();
+    let config = config(1, 1, &[MINSTD]);
 
-    let mismatches: &[(u32, usize, usize, usize)] = &[
-        (1, size_of::<WangConfig>(), size_of::<WangValue>(), size_of::<WangError>()),
-        (3, size_of::<WangConfig>(), size_of::<WangValue>(), size_of::<WangError>()),
-        (2, size_of::<WangConfig>() - 1, size_of::<WangValue>(), size_of::<WangError>()),
-        (2, size_of::<WangConfig>(), size_of::<WangValue>() + 1, size_of::<WangError>()),
-        (2, size_of::<WangConfig>(), size_of::<WangValue>(), size_of::<WangError>() - 1),
-    ];
-    for (version, config_size, value_size, error_size) in mismatches {
-        slot = ptr::null_mut();
-        let status = unsafe {
-            wang_embed_init_checked(
-                *version, *config_size, *value_size, *error_size, &config, &mut slot,
-            )
-        };
-        assert_eq!(status, WangStatus::AbiMismatch.as_i32());
-        assert!(slot.is_null());
-    }
+    let status = unsafe { wang_embed_init(ptr::null(), &mut slot) };
+    assert_eq!(status, WangStatus::Null.as_i32());
+    assert!(slot.is_null());
 
-    // Null config / output slots report Null, not mismatch.
-    let status = unsafe {
-        wang_embed_init_checked(
-            WANG_EMBED_ABI_VERSION, size_of::<WangConfig>(), size_of::<WangValue>(),
-            size_of::<WangError>(), ptr::null(), &mut slot,
-        )
-    };
+    let status = unsafe { wang_embed_init(&config, ptr::null_mut()) };
     assert_eq!(status, WangStatus::Null.as_i32());
 }
 
@@ -166,7 +136,7 @@ fn main() -> int64 { return echo_count(dice.step(1)); }
 }
 
 #[test]
-fn disabled_ffi_rejects_registration_and_dispatch() {
+fn disabled_ffi_rejects_registration_and_load() {
     let engine = Engine::open(&config(0, 0, &[]));
 
     let name = "echo_count";
@@ -179,12 +149,13 @@ fn main() -> int64 { return echo_count(5); }
 "#;
     let mut out = WangValue::default();
     let status = wang_embed_eval(engine.0, source.as_ptr().cast(), source.len(), &mut out);
-    assert_eq!(status, WangStatus::Runtime.as_i32());
+    // Admission denies the Ffi candidate at load time, before dispatch.
+    assert_eq!(status, WangStatus::Compile.as_i32());
     assert_eq!(engine.1.calls.get(), 0);
     let diagnostics = engine.1.diagnostics.borrow();
-    // Registration refusal reports Invalid; the dispatch refusal reports Runtime last.
+    // Registration refusal reports Invalid; the load admission refusal reports Compile last.
     assert!(diagnostics.len() >= 1);
-    assert_eq!(diagnostics.last().unwrap().0, WangStatus::Runtime.as_i32());
+    assert_eq!(diagnostics.last().unwrap().0, WangStatus::Compile.as_i32());
     assert!(diagnostics.last().unwrap().1.contains("disabled by the embed host policy"), "{diagnostics:?}");
 }
 
@@ -214,12 +185,7 @@ fn invalid_policy_entries_return_invalid_without_touching_out() {
     let entries = [MINSTD, ptr::null()];
     let cfg = config(1, 1, &entries);
     let mut slot: *mut WangEngine = ptr::null_mut();
-    let status = unsafe {
-        wang_embed_init_checked(
-            WANG_EMBED_ABI_VERSION, size_of::<WangConfig>(), size_of::<WangValue>(),
-            size_of::<WangError>(), &cfg, &mut slot,
-        )
-    };
+    let status = unsafe { wang_embed_init(&cfg, &mut slot) };
     assert_eq!(status, WangStatus::Invalid.as_i32());
     assert!(slot.is_null());
 
@@ -227,12 +193,7 @@ fn invalid_policy_entries_return_invalid_without_touching_out() {
     let unknown = [b"not_a_registry_package\0".as_ptr().cast()];
     let unknown_cfg = config(1, 1, &unknown);
     slot = ptr::null_mut();
-    let status = unsafe {
-        wang_embed_init_checked(
-            WANG_EMBED_ABI_VERSION, size_of::<WangConfig>(), size_of::<WangValue>(),
-            size_of::<WangError>(), &unknown_cfg, &mut slot,
-        )
-    };
+    let status = unsafe { wang_embed_init(&unknown_cfg, &mut slot) };
     assert_eq!(status, WangStatus::Invalid.as_i32());
     assert!(slot.is_null());
 }

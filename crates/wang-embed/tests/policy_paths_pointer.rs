@@ -40,14 +40,7 @@ impl Engine {
         config.error_user = user;
         let mut raw = ptr::null_mut();
         let status = unsafe {
-            wang_embed_init_checked(
-                WANG_EMBED_ABI_VERSION,
-                size_of::<WangConfig>(),
-                size_of::<WangValue>(),
-                size_of::<WangError>(),
-                &config,
-                &mut raw,
-            )
+            wang_embed_init(&config, &mut raw)
         };
         assert_eq!(status, WangStatus::Ok.as_i32());
         assert!(!raw.is_null());
@@ -155,7 +148,8 @@ fn native_pointer_open_when_policy_allows() {
 fn native_pointer_refused_when_policy_disabled() {
     let engine = Engine::open(&config(None, &[], 0));
     let status = engine.eval("fn main() { let _ = Ptr.Null(); }");
-    assert_eq!(status, WangStatus::Runtime.as_i32());
+    // Admitted at check/load time, before the builtin dispatch can run.
+    assert_eq!(status, WangStatus::Compile.as_i32());
     let diags: Vec<_> = engine.1.diagnostics.borrow().clone();
     assert!(diags.iter().any(|(_, m)| m.contains("NativePointer")), "{diags:?}");
 }

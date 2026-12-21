@@ -59,7 +59,7 @@ impl Engine {
             error_user: user,
             ..WangConfig::default()
         };
-        let engine = Self(wang_embed_init(&config), state);
+        let engine = Self(wang_embed_engine(&config), state);
         assert!(!engine.0.is_null());
         for name in names {
             assert_eq!(

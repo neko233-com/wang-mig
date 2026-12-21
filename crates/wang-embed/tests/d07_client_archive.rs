@@ -3,14 +3,13 @@
 //! The independent C consumer's grouped opt-in is documented in
 //! fixtures/ordinary_app_rollback.md; this Cargo test does not run it.
 
-use std::{mem::size_of, path::PathBuf, ptr};
+use std::{path::PathBuf, ptr};
 
 use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::{
-    wang_embed_call, wang_embed_hot_reload, wang_embed_init_checked, wang_embed_load_bytecode,
+    wang_embed_call, wang_embed_hot_reload, wang_embed_init, wang_embed_load_bytecode,
     wang_embed_eval, wang_embed_result_handle, wang_embed_shutdown, wang_embed_value_get_index,
-    wang_embed_value_release, WangConfig, WangEngine, WangError, WangStatus, WangValue, WangValueKind,
-    WANG_EMBED_ABI_VERSION,
+    wang_embed_value_release, WangConfig, WangEngine, WangStatus, WangValue, WangValueKind,
 };
 
 const CLIENT: &str = include_str!("../../../tests/fixtures/d07-client/Main.wang");
@@ -44,14 +43,7 @@ impl Client {
         // SAFETY: the version, struct sizes and pointers are exactly those of
         // this fixture's current public Embed C ABI.
         let status = unsafe {
-            wang_embed_init_checked(
-                WANG_EMBED_ABI_VERSION,
-                size_of::<WangConfig>(),
-                size_of::<WangValue>(),
-                size_of::<WangError>(),
-                &config,
-                &mut raw,
-            )
+            wang_embed_init(&config, &mut raw)
         };
         assert_eq!(status, WangStatus::Ok.as_i32());
         assert!(!raw.is_null());

@@ -106,52 +106,34 @@ impl Drop for EngineFrame {
     }
 }
 
-/// Current ABI revision probe.
+/// Current protocol metadata probe. The runtime ships one final C ABI; this
+/// value is build identity, not a revision negotiation input.
 #[no_mangle]
 pub extern "C" fn wang_embed_abi_version() -> u32 {
     WANG_EMBED_ABI_VERSION
 }
 
-/// Admit a C host before inspecting any ABI-dependent storage. Unrelated to
-/// the archive ABI and record wire format.
+/// Single C entry: construct one engine from the final `WangConfig` policy.
+/// On success transfers one engine to the caller; release it once with
+/// `wang_embed_shutdown`. An invalid policy leaves `*out` untouched and
+/// returns `WANG_ERR_INVALID`.
 ///
 /// # Safety
-/// Supply a valid, initialized config and its referenced data, and a separate
-/// aligned, writable engine-pointer slot. Success transfers one engine to the
-/// caller; release it once with `wang_embed_shutdown`. No error changes `*out`.
+/// `cfg` points to one initialized `WangConfig` and its referenced arrays /
+/// strings for the call duration; `out` is a separate aligned writable slot.
 #[no_mangle]
-pub unsafe extern "C" fn wang_embed_init_checked(
-    expected_abi: u32,
-    config_size: usize,
-    value_size: usize,
-    error_size: usize,
+pub unsafe extern "C" fn wang_embed_init(
     cfg: *const WangConfig,
     out: *mut *mut WangEngine,
 ) -> i32 {
-    if expected_abi != WANG_EMBED_ABI_VERSION
-        || config_size != std::mem::size_of::<WangConfig>()
-        || value_size != std::mem::size_of::<WangValue>()
-        || error_size != std::mem::size_of::<crate::abi::WangError>()
-    {
-        return WangStatus::AbiMismatch.as_i32();
-    }
     if cfg.is_null() || out.is_null() {
         return WangStatus::Null.as_i32();
     }
-    // ABI and null preflight precede reading the initialized caller config.
     let config = unsafe { &*cfg };
-    let (policy, packages) = match unsafe { checked_config(config) } {
-        Ok(value) => value,
-        Err(status) => return status.as_i32(),
-    };
-    let host = EmbedHost::from_policy(&policy);
-    let engine = Box::into_raw(WangEngine::new_configured(
-        host,
-        config.error_cb,
-        config.error_user,
-        packages,
-    ));
-    // SAFETY: the caller owns this separate output slot.
+    let engine = wang_embed_engine(config);
+    if engine.is_null() {
+        return WangStatus::Invalid.as_i32();
+    }
     unsafe { *out = engine };
     WangStatus::Ok.as_i32()
 }
@@ -197,7 +179,7 @@ unsafe fn checked_config(
     let ceiling = if modules.is_empty() {
         None
     } else {
-        EmbedPackageCeiling::embedded_only(modules.into_iter().collect())
+        EmbedPackageCeiling::embedded_only(modules.clone().into_iter().collect())
             .map(Some)
             .ok_or(WangStatus::Invalid)?
     };
@@ -208,20 +190,16 @@ unsafe fn checked_config(
         allow_native_pointer: config.allow_native_pointer == 1,
         sandbox_root: (!root.is_empty()).then(|| root.to_owned()),
         allowed_paths: paths,
+        allowed_modules: modules,
     };
     Ok((policy, ceiling))
 }
 
 
-/// Rust-only convenience constructor for tests and in-process hosts. This is
-/// not a C ABI entry point: the checked entry above is the only negotiated
-/// surface. A null config returns null.
-pub fn wang_embed_init(cfg: *const WangConfig) -> *mut WangEngine {
-    if cfg.is_null() {
-        return std::ptr::null_mut();
-    }
-    // Safety: caller promises `cfg` points to a valid initialized config.
-    let config = unsafe { &*cfg };
+/// Rust-only in-process constructor. This is not a second C export; it shares
+/// the same policy parsing and host construction as [`wang_embed_init`].
+/// Returns null when the policy is invalid.
+pub fn wang_embed_engine(config: &WangConfig) -> *mut WangEngine {
     let (policy, packages) = match unsafe { checked_config(config) } {
         Ok(value) => value,
         Err(_) => return std::ptr::null_mut(),

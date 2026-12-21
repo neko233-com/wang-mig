@@ -116,7 +116,7 @@ C 探针进程独立启动、写文件后退出，再由新进程读取。测试
 
 ### 在新进程中验证逐版恢复
 
-[独立 C 宿主](../tests/embed-record-persist.c)只使用头文件中的公开接口。用同一份 Windows x64 MSVC 的 `wang_embed.dll` 和导入库，每次启动都用 `wang_embed_init_checked` 协商 ABI，再从内置源码安装各版声明。三个进程依次退出，传递的只有文件：
+[独立 C 宿主](../tests/embed-record-persist.c)只使用头文件中的公开接口。用同一份 Windows x64 MSVC 的 `wang_embed.dll` 和导入库，每次启动都用 `wang_embed_init` 创建唯一运行时，再从内置源码安装各版声明。三个进程依次退出，传递的只有文件：
 
 1. `write` 在新目录创建 v1 原件和已有内容的 v3 目标，分别对照独立小端字节。它们与下一进程的初始全局值不同。
 2. `migrate` 先确认跳版、降级、退役类型不符，以及第二步模板中未采用的非法 UTF-8 都会遭拒。拒绝不写迁移输出和长度槽，原件、既有目标、活引擎的全局和已有结果句柄不变。再分别调用 1→2 和 2→3，v2 只在宿主局部缓冲中；两个结果都逐字节核对后，才把最终 v3 写到同目录新文件并替换目标。
@@ -153,7 +153,7 @@ foreach ($step in 'write', 'migrate', 'read') {
 
 C 宿主来源 `e6eacf14cd64ee57fbd4ac0c98d50ea5f6634142`，DLL 来源 `e5cff8da261f0782c28ab84284a44fd5fa6df17c`，分别固定宿主和库，不是同一源码树。两者头文件相同，`record.rs` 均为 Git blob `2be3360eb375eddc014d3550262ce7a882d814cc`。编译前发现旧核对脚本固定了资源守卫之前的三个源码标识；对照实际改动后只同步了 `engine.rs`、`ffi.rs` 和 `values.rs` 的标识，不修改输入、拒绝条件或预期字节。复用本次资源守卫的 DLL、导入库和构建依赖清单，没有为本项另编 Rust。
 
-MSVC 14.44.35207 / Windows SDK 10.0.26100.0 按上面的 C11 参数编译一次。`dumpbin /imports:wang_embed.dll` 核出 11 个实际导入：仅用 `init_checked` 初始化，另有 `eval`、`call`、`result_handle`、`value_get_key`、`value_release`、`shutdown` 和四个 `record_` 接口（`export`、`migrate`、`preflight`、`import`），以上省略 `wang_embed_` 前缀。
+MSVC 14.44.35207 / Windows SDK 10.0.26100.0 按上面的 C11 参数编译一次。`dumpbin /imports:wang_embed.dll` 核出 11 个实际导入：仅用 `init` 初始化，另有 `eval`、`call`、`result_handle`、`value_get_key`、`value_release`、`shutdown` 和四个 `record_` 接口（`export`、`migrate`、`preflight`、`import`），以上省略 `wang_embed_` 前缀。
 
 | 阶段 | 本次 PID | 实测文件：原件 / 目标 | stdout SHA-256（含 CRLF） |
 |---|---:|---|---|

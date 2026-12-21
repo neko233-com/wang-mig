@@ -17,8 +17,9 @@ pub(crate) fn sized_input_fits<T>(address: usize, count: usize) -> bool {
         })
 }
 
-/// Current embedding ABI revision. The pre-1.0.0 language ships one current
-/// ABI; there is no v1 compatibility track.
+/// Current embedding ABI protocol identifier. This is build metadata only:
+/// the runtime exposes one final C ABI and does not negotiate revisions or
+/// retain a legacy layout track.
 pub const WANG_EMBED_ABI_VERSION: u32 = 2;
 
 /// Status codes returned by every `wang_embed_*` entry point.
@@ -46,8 +47,6 @@ pub enum WangStatus {
     /// A value token used with a live engine is not in that engine's registry
     /// (released, foreign, or retained after the original engine shut down).
     StaleHandle = 9,
-    /// Checked initialization refused the requested version or a C structure size.
-    AbiMismatch = 10,
 }
 
 impl WangStatus {
@@ -162,10 +161,12 @@ pub struct WangConfig {
     pub allowed_paths: *const *const std::ffi::c_char,
     pub allowed_path_count: usize,
     /// `1` permits `extern fn` host callbacks and bound dynamic-library imports
-    /// (the `Ffi` capability token). `0` refuses registration and dispatch.
+    /// (the `Ffi` capability token). `0` refuses registration, dispatch, and
+    /// rejects a candidate declaring `Ffi` at archive open / source load.
     pub allow_ffi: i32,
     /// `1` permits the raw native pointer surface (`Ptr.*`, `Lib.*`; the
-    /// `NativePointer` token). `0` refuses it at dispatch with `E_MODULE_DENIED`.
+    /// `NativePointer` token). `0` rejects such a candidate at archive open /
+    /// source load and refuses dispatch with `E_MODULE_DENIED`.
     pub allow_native_pointer: i32,
     /// Non-zero = WebGL / single-thread mode: no blocking host calls,
     /// cooperative degradation. OS-thread coroutine pool gating is core-side.

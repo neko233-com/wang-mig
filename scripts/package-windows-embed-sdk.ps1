@@ -182,7 +182,7 @@ function Confirm-SdkImportLibrary([byte[]]$Bytes, [string[]]$Declared, [string]$
     if ($Exact.Count) {
         if (!$symbols.SetEquals([string[]]$Exact)) { throw 'Unexpected or missing Wang host SDK import.' }
     } else {
-        foreach ($required in @('wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_eval', 'wang_embed_call',
+        foreach ($required in @('wang_embed_abi_version', 'wang_embed_init', 'wang_embed_eval', 'wang_embed_call',
             'wang_embed_register_host_fn', 'wang_embed_shutdown')) {
             if (!$symbols.Contains($required)) { throw ('SDK import library lacks ' + $required) }
         }
@@ -358,7 +358,7 @@ if ($Flavor -eq 'HostSession') {
     Confirm-SdkDll $payload['wang_embed.dll']
     $header = $utf8.GetString($payload['wang_embed.h'])
     if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 2\r?$' -or
-        $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v2 header.' }
+        $header -cnotmatch '(?m)^int32_t wang_embed_init\(') { throw 'Expected the final public Wang C ABI header.' }
     Confirm-SdkImportLibrary $payload['wang_embed.dll.lib'] (Get-SdkDeclaredImports $header)
 }
 $license = $utf8.GetString($payload['LICENSE'])

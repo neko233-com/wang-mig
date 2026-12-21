@@ -1,7 +1,6 @@
 //! Exercise the checked C exports without invoking any refused program.
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::mem::size_of;
 use std::path::PathBuf;
 use std::{ptr, slice};
 use wang_embed::*;
@@ -55,10 +54,7 @@ extern "C" fn error(user: *mut c_void, diagnostic: *const WangError) {
 fn init(config: &WangConfig, out: &mut *mut WangEngine) -> i32 {
     // All slots and C strings in these fixtures are owned and initialized.
     unsafe {
-        wang_embed_init_checked(
-            WANG_EMBED_ABI_VERSION, size_of::<WangConfig>(), size_of::<WangValue>(),
-            size_of::<WangError>(), config, out,
-        )
+        wang_embed_init(config, out)
     }
 }
 
@@ -187,7 +183,7 @@ fn checked_config_rejects_unknown_ceiling_package_without_touching_engine() {
     assert_eq!(untouched, checked.0);
 
     // The convenience constructor applies the same validation and fails closed.
-    let raw = wang_embed_init(&nonempty);
+    let raw = wang_embed_engine(&nonempty);
     assert!(raw.is_null());
 
     let source = "fn main() -> int64 { return 17; }";

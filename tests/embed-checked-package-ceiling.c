@@ -83,8 +83,7 @@ static int exercise(WangEngine** engine, Probe* p) {
     config.allow_native_pointer = 1;
 
     CHECK(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
-    CHECK(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
-        sizeof(WangValue), sizeof(WangError), &config, engine) == WANG_OK && *engine);
+    CHECK(wang_embed_init(&config, engine) == WANG_OK && *engine);
     CHECK(wang_embed_register_host_fn(*engine, BYTES("echo_count"), echo_count, p) == WANG_OK);
 
     WangValue value = integer(-123);

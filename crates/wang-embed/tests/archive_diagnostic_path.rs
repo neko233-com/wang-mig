@@ -1,7 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
-    mem::size_of,
     ptr, slice,
 };
 
@@ -143,14 +142,7 @@ fn embed_archive_reports_checked_member_path_before_cold_or_hot_installation() {
         // Exact native v1 layouts and separately owned writable output.
         assert_eq!(
             unsafe {
-                wang_embed_init_checked(
-                    WANG_EMBED_ABI_VERSION,
-                    size_of::<WangConfig>(),
-                    size_of::<WangValue>(),
-                    size_of::<WangError>(),
-                    &config,
-                    &mut ptr,
-                )
+                wang_embed_init(&config, &mut ptr)
             },
             WangStatus::Ok.as_i32()
         );
