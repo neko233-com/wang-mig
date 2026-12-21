@@ -1,5 +1,11 @@
 /* Standalone Windows C consumer of the shipped Wang C header/DLL. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,7 +90,7 @@ static void read_record(WangEngine* engine, const wchar_t* path, const wchar_t* 
 int wmain(int argc, wchar_t** argv) {
     assert(argc == 5);
     WangConfig config = {0};
-    WangEngine* engine = wang_embed_init(&config);
+    WangEngine* engine = open_engine(&config);
     assert(engine != NULL && wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
     size_t len = 0;
     uint8_t* archive = read_file(argv[2], &len);

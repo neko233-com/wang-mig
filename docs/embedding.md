@@ -181,13 +181,13 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 
 如果宿主需要在进程退出后保存浅层标量记录，使用[独立的便携记录 V1](./portable-records.md)，不要持久化本引擎句柄或将热更快照当作存档。
 
-> 代码：`crates/wang-embed/`（`cdylib` + `staticlib` + `rlib`）。面向 Unity / 原生宿主 / 移动 App 的稳定边界；ABI 版本号 `wang_embed_abi_version()`，当前为 **1**。头文件与 C# 包装样例见 [`../examples/embed/`](../examples/embed/)。
+> 代码：`crates/wang-embed/`（`cdylib` + `staticlib` + `rlib`）。面向 Unity / 原生宿主 / 移动 App 的稳定边界；ABI 版本号 `wang_embed_abi_version()`，当前为 **2**。头文件与 C# 包装样例见 [`../examples/embed/`](../examples/embed/)。
 > 状态标签：`[implemented]` / `[partial]` / `[planned]`。Rust 侧嵌入 API 仍见第 1–3 节；本节只描述跨语言 C ABI。
 
 ### 6.1 设计约束
 
 - **引擎状态相互隔离**：全局表、函数表、宿主注册表、输出缓冲、错误回调和值表全部挂在各自的 `WangEngine*` 上；同一份已加载的库只共享不回绕的值句柄编号分配，不共享值。一份解释器实例非线程安全，宿主仍应按线程绑定，不能在回调中重入同一引擎。core 的 channel / task / logger 注册表不属于引擎实例状态。
-- **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后 `wang_embed_init` 的新实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
+- **domain reload**：`wang_embed_shutdown` 彻底释放实例；之后经 `wang_embed_init_checked` 新建的实例看不到旧实例的全局、热变量与函数（测试 `domain_reload_drops_old_state`）。
 - **字符串边界**：`WangValue.s_len` 是 UTF-8 字节数，零长度表示空串，其间可以含零字节。返回字符串由引擎持有，须在同一引擎下一次调用或销毁前复制。回调中的诊断与实参仅在回调期间借用。记录 API 的名称一律使用显式长度。旧源码、名称、键和 `sandbox_root` 入参在非空指针配零长度时按 C 字符串读，`allowed_modules` 的每个元素也须以 NUL 结尾。
 - **错误传播**：编译 / 运行 / 绑定失败返回结构化错误码；诊断经 `WangErrorCb` 回调给出 `code / module / path / message` 字段。同输入同诊断，确定性可复现；不靠 panic 冒泡跨边界。
 - **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。当前实现把顶层 JSON 也标为 `OBJ` 并登记不透明结果，不提供 JSON 内部布局；嵌套 JSON 不能显式 retain。函数引用不支持直接映射。
@@ -207,7 +207,7 @@ if (status == WANG_OK) {
 }
 ```
 
-版本或任一大小不符时先返回 10，不读配置、不调用回调、不创建实例，也不写入输出槽。布局匹配时，配置或输出指针为空返回 1。须使用自然对齐的有效配置和独立可写输出槽，不用已有引擎的唯一引用接收新实例。大小检查不能识别同尺寸的字段重排、无效指针、调用约定或其它可选导出的存在。老入口 `wang_embed_init` 不做握手；既有 C# 包装单独在创建前检查版本。详见[独立 C 宿主](../tests/embed-checked-abi.c)。
+版本或任一大小不符时先返回 10，不读配置、不调用回调、不创建实例，也不写入输出槽。布局匹配时，配置或输出指针为空返回 1。须使用自然对齐的有效配置和独立可写输出槽，不用已有引擎的唯一引用接收新实例。大小检查不能识别同尺寸的字段重排、无效指针、调用约定或其它可选导出的存在。C# 包装在创建前先检查版本。详见[独立 C 宿主](../tests/embed-checked-abi.c)。
 
 **`wang_embed_call` 入参。** 传入实际声明的参数个数；`args == NULL` 时 `argc` 必须为 0。已可解码的标量按以下通道传递，不做跨通道隐式转换。原先依赖错误参数个数、错误标签或超宽整数的宿主应修正调用端，无需更新 ABI 布局或版本。
 
@@ -227,7 +227,7 @@ if (status == WANG_OK) {
 
 回调已执行后发现状态失败、标量标签不符或值越界时，`wang_embed_call` 返回 `WANG_ERR_RUNTIME`，通过既有诊断回调报告原因，不继续执行调用后的 Wang 语句，不写入调用方的结果槽，不替换最近的结果句柄。已执行过的 Wang 语句及宿主副作用不回滚。此规则不扩展容器或其他返回类型，也不改变外部 DLL 调用规则。
 
-**嵌套容器与实例。** `wang_embed_value_get_index`、`wang_embed_value_get_key` 和 `wang_embed_value_next` 只读出边界值。看到 `ARRAY` 或 `OBJ` 时，不能把 `WangValue.u` 或 `wang_embed_result_handle` 当作这个子项的句柄。需要继续读取时，用下表中的 `retain` 接口显式持有。它们是 ABI v1 的可选增量导出，旧动态库可能没有；请核对符号或部署配套版本。调用约定与其他 C 导出相同，不要求修改既有调用方。
+**嵌套容器与实例。** `wang_embed_value_get_index`、`wang_embed_value_get_key` 和 `wang_embed_value_next` 只读出边界值。看到 `ARRAY` 或 `OBJ` 时，不能把 `WangValue.u` 或 `wang_embed_result_handle` 当作这个子项的句柄。需要继续读取时，用下表中的 `retain` 接口显式持有。它们是可选增量导出，旧构建可能没有；请核对符号或部署配套版本。调用约定与其他 C 导出相同，不要求修改既有调用方。
 
 | 函数 | 选择方式 |
 |---|---|
@@ -251,8 +251,7 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 函数 | 入参 | 返回 | 状态 |
 |---|---|---|---|
 | `wang_embed_abi_version()` | — | `uint32` ABI 版本 | `[implemented]` |
-| `wang_embed_init_checked(version, config_size, value_size, error_size, cfg, out)` | `uint32_t`、三个 `size_t`、`const WangConfig*`、`WangEngine**` | 状态码，成功时交付一个须关闭的独立实例 | `[implemented]` 新增 v1 符号 |
-| `wang_embed_init(cfg)` | `const WangConfig*` | 未协商版本的旧入口；空配置指针返回 null | `[implemented]` |
+| `wang_embed_init_checked(version, config_size, value_size, error_size, cfg, out)` | `uint32_t`、三个 `size_t`、`const WangConfig*`、`WangEngine**` | 状态码，成功时交付一个须关闭的独立实例 | `[implemented]` 当前 ABI 2 入口 |
 | `wang_embed_shutdown(engine)` | `WangEngine*` | void；彻底释放，可再次 init | `[implemented]` |
 | `wang_embed_eval(engine, src, src_len, out)` | 源码字节段；`WangValue* out`（可空） | `int32` 状态码；`out` 接 `main` 返回值 | `[implemented]` |
 | `wang_embed_load_bytecode(engine, buf, len)` | `.wanglib` 归档镜像字节段 | `int32` 状态码 | `[implemented]` |
@@ -286,15 +285,20 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 字段 | 类型 | 含义 | 状态 |
 |---|---|---|---|
 | `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]` 占位：已存储；`fs.*` 路径 capability 校验待 FS 车道落地 |
-| `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单在 checked 初始化启用受限内置包导入；零计数保持普通装载 | 旧初始化仍只保存 |
+| `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单启用受限内置包导入；零计数保持普通装载 | 名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out` |
+| `allowed_paths` / `allowed_path_count` | 字符串数组 | 宿主侧受控路径名单，当前存储于宿主供后续 FS 车道校验 | `[partial]` 占位 |
+| `allow_ffi` | `int32` | 精确值 `1` 才开放 `extern fn` 注册与派发；其余值（含 0）在注册和派发两处拒绝 | `[implemented]` |
+| `allow_native_pointer` | `int32` | 精确值 `1` 开放原生指针能力；其余值关闭 | `[partial]`：当前仅存储，built-in 分派层强制门禁属后续车道 |
 | `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`Time.SleepMs`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
 | `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
 
-仅 `wang_embed_init_checked` 的非空名单启用这一受限导入模式。名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out`。普通 `wang_embed_init` 与 checked 的零计数保留原行为。旧版 ABI 1 二进制可能仍只保存名单；不能仅凭 ABI 号推断支持这项授权。
+能力开关只在精确值 `1` 时开启；`0` 与任何其它取值都视为关闭。Rust 侧 `WangConfig` 默认开放 FFI 与原生指针，便于进程内便捷构造；跨 C 宿主构造时必须显式置位。
 
 源码、冷归档与热更都检查实际包边和传递依赖。受限归档中的内置包必须对应本运行时当前嵌入的原始源码，不凭归档目录名、临时编号或别名认定来源；外部包、歧义导入与不能核验的包内相对依赖在这一模式下拒绝。归档 ABI、目标及烘焙权限检查不被替代。受限输入必须提供实际入口源码和主程序引用的相对文件；入口或文件找不到时，不回退到隐式内置包。未经授权的候选以编译错误拒绝，未执行其初始化或回调，不改调用者的输出槽或旧实例状态。此名单不控制内置宿主命名空间、注册的 C 回调、原生 DLL 或文件路径；不是沙箱。
 
-For a nonempty checked engine, an accepted ABI2 archive installs its baked module policy with its program. A later hot or cold archive cannot enlarge that policy, even when no code references the extra capability; the error callback reports `E_HOT_RELOAD_POLICY_WIDEN` with compile status. Failed candidates keep the previous program, state and policy. Source evaluation does not reset the policy; use a fresh engine to do that. This does not widen what the C configuration list authorizes.
+宿主提供的模块名单只在构造时生效；归档本身不携带可放宽该名单的模块策略，冷装载与热更都不能把授权范围扩大到名单之外。热更失败时保留旧程序、状态与名单；源码求值不重置名单，需要全新名单请新建引擎。
+
+**能力开关与后续车道。** `allow_ffi` 在注册（`register_host_fn`）和派发（`call_extern_checked`）两处强制拒绝；`allow_native_pointer` 与 `allowed_paths` 当前先在宿主侧存储，built-in 分派层的原生指针拦截与 `fs.*` 路径 capability 校验属后续车道，本节不承诺其已强制生效。
 
 ### 6.5 单线程 / WebGL 语义
 
@@ -311,7 +315,7 @@ For a nonempty checked engine, an accepted ABI2 archive installs its baked modul
 4. 引擎能力（实体查询、音效、UI）经 `RegisterHostFn` 绑定到 Wang `extern fn`。
 5. 场景退出 `Dispose()`；需要重置全局状态时销毁实例再新建（domain reload）。
 
-**C# 宿主的版本与回调。** `examples/embed/WangEmbed.cs` 的 `Create` 先查版本；不是 ABI 1 就报告期望值与实际值，不调用初始化。该检查不替代原生宿主自己的版本核验。`RegisterHostFn` 按原名精确匹配，区分大小写，不做 Unicode 归一化。空名、含 NUL、含未配对代理项或空函数委托在有效实例上返回 `Invalid`。其他注册失败也不撤销原绑定。显式调用 `SetErrorCallback(null)` 可清除诊断回调。
+**C# 宿主的版本与回调。** `examples/embed/WangEmbed.cs` 的 `Create` 先查版本；不是 ABI 2 就报告期望值与实际值，不调用初始化。该检查不替代原生宿主自己的版本核验。`RegisterHostFn` 按原名精确匹配，区分大小写，不做 Unicode 归一化。空名、含 NUL、含未配对代理项或空函数委托在有效实例上返回 `Invalid`。其他注册失败也不撤销原绑定。显式调用 `SetErrorCallback(null)` 可清除诊断回调。
 
 注册成功后，包装器仅保留该名称的当前委托；诊断回调单独保留一个。场景替换后，已被替换的目标若无其他强引用即可回收。使用同一个拥有者线程串行调用，回调不得重入同一引擎；等调用和回调返回后再替换或 `Dispose`。`Handle` 仅供借用，不能经裸指针抢改回调或销毁引擎，借用期间须保持包装器存活。关闭原生实例后才清除剩余委托。这不是线程安全承诺，也不是 Unity、IL2CPP 或跨平台签收。
 

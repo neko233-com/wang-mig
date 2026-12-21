@@ -21,6 +21,18 @@ use crate::values::{
 };
 use crate::values_abi::{ValueOrigin, ValueRegistry};
 
+/// Parsed v2 host policy, mirrored onto [`EmbedHost`] and enforced at the
+/// embed host boundary (FFI registration / dispatch); archive module
+/// admission stays open.
+#[derive(Clone, Default)]
+pub(crate) struct EmbedPolicy {
+    pub single_thread: bool,
+    pub allow_ffi: bool,
+    pub allow_native_pointer: bool,
+    pub sandbox_root: Option<String>,
+    pub allowed_paths: Vec<String>,
+}
+
 #[derive(Default)]
 struct LastDiag {
     code: i32,
@@ -163,7 +175,7 @@ impl WangEngine {
                 "runtime resource signatures are not part of the embedding ABI");
             return WangStatus::UnsupportedValue;
         }
-        // A requested buffer or view has no ABI v1 value carrier. Refuse
+        // A requested buffer or view has no ABI value carrier. Refuse
         // before installing the candidate or running initializer/main effects.
         // A null output still explicitly discards the value.
         if !out.is_null()
@@ -195,10 +207,13 @@ impl WangEngine {
     }
 
     fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::CheckedEmbedArchive, WangStatus> {
-        // The embed ABI v1 carries a package ceiling, not a module policy;
+        // The embed ABI v2 carries a package ceiling, not a module policy;
         // host module admission stays open until the embedder supplies one.
         wanglib::open_embed_archive_for_install(
-            bytes, self.package_ceiling.as_ref(), None, None,
+            bytes,
+            self.package_ceiling.as_ref(),
+            None,
+            None,
         )
             .map_err(|failure| {
                 match failure {
@@ -229,7 +244,9 @@ impl WangEngine {
         {
             return WangStatus::Ok;
         }
-        let (status, diagnostics) = match self.vm.load_checked_embed_archive_with_host(checked, preserve_hot, None, None) {
+        let (status, diagnostics) = match self.vm.load_checked_embed_archive_with_host(
+            checked, preserve_hot, None, None,
+        ) {
             Ok(()) => {
                 self.installed_archive = self.vm.project().map(|project| {
                     (digest, ValueOrigin::from_project(Some(project)))
@@ -671,13 +688,23 @@ impl WangEngine {
 
     // ---- host bindings / config ------------------------------------------
 
-    pub fn register_host_fn(&mut self, name: &str, cb: WangHostFn, user: *mut c_void) {
+    pub fn register_host_fn(&mut self, name: &str, cb: WangHostFn, user: *mut c_void) -> WangStatus {
         let host = self.vm.host();
+        if cb.is_some() && !host.allow_ffi {
+            self.report(
+                WangStatus::Invalid,
+                "",
+                "",
+                format!("extern function `{name}` is disabled by the embed host policy (Ffi capability off)"),
+            );
+            return WangStatus::Invalid;
+        }
         if cb.is_some() {
             host.register(name.to_string(), cb, user);
         } else {
             host.unbind(name);
         }
+        WangStatus::Ok
     }
 
     pub fn set_error_cb(&mut self, cb: WangErrorCb, user: *mut c_void) {

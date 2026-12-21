@@ -1,6 +1,12 @@
 /* Single-process C11 consumer. The checked declarations and image bytes
  * compared here are produced by this candidate's live engines. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <stdio.h>
 #include <string.h>
 
@@ -50,9 +56,9 @@ int main(void) {
         "@WangRecord(id=\"game.room\", version=3) @WangReservedField(id=2, wire=\"bool\") "
         "class Extended { @WangField(id=1) health:int32; @WangField(id=4) @Default(9) level:int; }";
     WangConfig config = {0};
-    WangEngine* writer = wang_embed_init(&config);
-    WangEngine* reader = wang_embed_init(&config);
-    WangEngine* added = wang_embed_init(&config);
+    WangEngine* writer = open_engine(&config);
+    WangEngine* reader = open_engine(&config);
+    WangEngine* added = open_engine(&config);
     int writer_errors = 0, reader_errors = 0, added_errors = 0;
     int status = 1;
     uint64_t old = 0, live = 0, imported = 0;

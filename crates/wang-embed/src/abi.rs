@@ -2,8 +2,8 @@
 //!
 //! All structures here are `repr(C)` so a C/C#/Unity host can lay them out
 //! directly. `WangValue` strings are sized UTF-8, including embedded zeros.
-//! Some legacy name/config inputs use C strings; see the C header. Returned
-//! text is borrowed until the next call on the same engine handle.
+//! Some name/config inputs use C strings; see the C header. Returned text is
+//! borrowed until the next call on the same engine handle.
 
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
@@ -17,8 +17,9 @@ pub(crate) fn sized_input_fits<T>(address: usize, count: usize) -> bool {
         })
 }
 
-/// Bumped on any incompatible ABI change. 1 = first stable embedding ABI.
-pub const WANG_EMBED_ABI_VERSION: u32 = 1;
+/// Current embedding ABI revision. The pre-1.0.0 language ships one current
+/// ABI; there is no v1 compatibility track.
+pub const WANG_EMBED_ABI_VERSION: u32 = 2;
 
 /// Status codes returned by every `wang_embed_*` entry point.
 #[repr(i32)]
@@ -64,9 +65,9 @@ pub enum WangValueKind {
     UInt = 3,
     Float = 4,
     Str = 5,
-    /// Array / list / set / queue / map container. Not mapped across v1 ABI.
+    /// Array / list / set / queue / map container.
     Array = 6,
-    /// Class instance or json value. Not mapped across v1 ABI.
+    /// Class instance or json value.
     Obj = 7,
     /// Fn reference or other unsupported value.
     Unsupported = 8,
@@ -138,19 +139,36 @@ pub type WangHostFn = Option<
 pub type WangErrorCb = Option<extern "C" fn(user: *mut c_void, err: *const WangError)>;
 
 /// Engine construction configuration. Zero-initialize, then fill fields.
+///
+/// Boolean switches are enabled only by the exact value `1`; any other value
+/// (including `0`) disables the capability. The default keeps the Ffi and
+/// native-pointer surfaces open for an unrestricted embedded host.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct WangConfig {
-    /// Sandbox root. Null means unset; a non-null pointer with length 0 is a C string.
-    /// FS capability enforcement is currently a placeholder; see docs/embedding.md.
+    /// Sandbox root. Null means unset; a non-null pointer with length 0 is a C
+    /// string. Stored on the embed host; FS path capability enforcement is a
+    /// separate follow-up lane.
     pub sandbox_root: *const std::ffi::c_char,
     pub sandbox_root_len: usize,
-    /// NUL-terminated embedded package names. Nonempty lists restrict package
-    /// imports when using checked initialization; legacy initialization stores
-    /// the list without enforcement. Zero count preserves the ordinary loader.
+    /// NUL-terminated embedded package names. A nonempty list restricts
+    /// package imports through the checked module ceiling. Zero count keeps
+    /// the ordinary loader.
     pub allowed_modules: *const *const std::ffi::c_char,
     pub allowed_count: usize,
-    /// Non-zero = WebGL / single-thread mode: no host blocking calls, cooperative
-    /// degradation. OS-thread coroutine pool gating is still core-side.
+    /// NUL-terminated virtual paths admitted under the sandbox root. Reserved
+    /// for the FS capability lane; stored on the host and surfaced to tests
+    /// and diagnostics.
+    pub allowed_paths: *const *const std::ffi::c_char,
+    pub allowed_path_count: usize,
+    /// `1` permits `extern fn` host callbacks and bound dynamic-library imports
+    /// (the `Ffi` capability token). `0` refuses registration and dispatch.
+    pub allow_ffi: i32,
+    /// `1` permits the raw native pointer surface (`Ptr.*`, `Lib.*`; the
+    /// `NativePointer` token). `0` refuses the surface at the embed host boundary.
+    pub allow_native_pointer: i32,
+    /// Non-zero = WebGL / single-thread mode: no blocking host calls,
+    /// cooperative degradation. OS-thread coroutine pool gating is core-side.
     pub single_thread: i32,
     pub error_cb: WangErrorCb,
     pub error_user: *mut c_void,
@@ -163,6 +181,10 @@ impl Default for WangConfig {
             sandbox_root_len: 0,
             allowed_modules: std::ptr::null(),
             allowed_count: 0,
+            allowed_paths: std::ptr::null(),
+            allowed_path_count: 0,
+            allow_ffi: 1,
+            allow_native_pointer: 1,
             single_thread: 0,
             error_cb: None,
             error_user: std::ptr::null_mut(),

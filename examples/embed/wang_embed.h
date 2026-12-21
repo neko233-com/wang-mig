@@ -11,8 +11,8 @@
  * setters do nothing; value_kind/result_handle keep their VOID/zero sentinels.
  * Retry shutdown after the outside call returns. This is not a cross-thread
  * lock and does not validate stale or otherwise invalid raw pointers.
- * For legacy source/name/key inputs and sandbox_root, a non-null pointer
- * plus length zero denotes a C string. allowed_modules entries are C strings.
+ * For source/name/key inputs supplied alongside sandbox_root, a non-null
+ * pointer plus length zero denotes a C string. allowed_modules entries are C strings.
  * WangValue strings and record API inputs always use exact byte counts.
  *
  * Generated alongside crates/wang-embed. Keep this file in sync with
@@ -28,7 +28,7 @@
 extern "C" {
 #endif
 
-#define WANG_EMBED_ABI_VERSION 1
+#define WANG_EMBED_ABI_VERSION 2
 
 typedef struct WangEngine WangEngine;
 
@@ -97,24 +97,43 @@ typedef int32_t (*WangHostFn)(void* user, const WangValue* args, size_t argc, Wa
 /* Diagnostic callback fired on compile / runtime / binding failures. */
 typedef void (*WangErrorCb)(void* user, const WangError* err);
 
+/*
+ * Engine construction configuration. Zero-initialize, then fill fields.
+ *
+ * Boolean switches are enabled only by the exact value 1; any other value
+ * (including 0) disables the capability. The default keeps the Ffi and
+ * native-pointer surfaces open for an unrestricted embedded host.
+ *
+ * - allowed_modules / allowed_count: up to 1024 registered embedded package
+ *   names. A nonempty list restricts package imports through the checked
+ *   module ceiling; zero count keeps the ordinary loader.
+ * - allowed_paths / allowed_path_count: NUL-terminated virtual paths admitted
+ *   under the sandbox root. Reserved for the FS capability lane; stored on
+ *   the host and surfaced to tests/diagnostics.
+ * - allow_ffi: 1 permits extern host callbacks and bound dynamic-library
+ *   imports (Ffi token); 0 refuses registration and dispatch.
+ * - allow_native_pointer: 1 permits Ptr.* / Lib.* raw native pointer surface
+ *   (NativePointer token); 0 refuses it at the embed host boundary.
+ */
 typedef struct {
     const char* sandbox_root;
     size_t sandbox_root_len;
-    /* Nonempty in checked init: up to 1024 registered embedded package names.
-       Legacy init stores names only. Zero count keeps the ordinary loader. */
     const char* const* allowed_modules;
     size_t allowed_count;
+    const char* const* allowed_paths;
+    size_t allowed_path_count;
+    int32_t allow_ffi;
+    int32_t allow_native_pointer;
     int32_t single_thread;
     WangErrorCb error_cb;
     void* error_user;
 } WangConfig;
 
-/* ABI version. */
+/* Current ABI version probe. */
 uint32_t wang_embed_abi_version(void);
 
 /*
- * New hosts: require this export (older v1 libraries may lack it). Pass
- * WANG_EMBED_ABI_VERSION from your header, not the library's version, plus
+ * Checked construction. Pass WANG_EMBED_ABI_VERSION from your header, plus
  * sizeof(WangConfig), sizeof(WangValue), sizeof(WangError), in this order.
  * A version or size mismatch returns WANG_ERR_ABI_MISMATCH before config
  * access, callbacks or construction. With a matching ABI, NULL cfg/out
@@ -124,13 +143,14 @@ uint32_t wang_embed_abi_version(void);
  * its inputs. Supply a separate aligned writable slot for one engine pointer.
  * On success shut down that engine exactly once. Sizes do not authenticate
  * pointers, field offsets, ABI packing, or other optional exports.
+ *
+ * Invalid policy entries (null entry, non-UTF-8 name, unknown ceiling
+ * package, oversized list) return WANG_ERR_INVALID before engine
+ * construction.
  */
 int32_t wang_embed_init_checked(uint32_t expected_abi, size_t config_size,
                                 size_t value_size, size_t error_size,
                                 const WangConfig* cfg, WangEngine** out);
-
-/* Legacy v1 construction without negotiation. A NULL config returns NULL. */
-WangEngine* wang_embed_init(const WangConfig* cfg);
 
 /* Destroy the engine and release every interpreter-owned resource. */
 void wang_embed_shutdown(WangEngine* engine);
@@ -187,7 +207,7 @@ void wang_embed_set_error_cb(WangEngine* engine, WangErrorCb cb, void* user);
  * Engines must be live in this library and idle; the same engine is allowed.
  * Pass a sized UTF-8 schema ID (no trailing NUL). No records are read or
  * migrated. Declaration failures return WANG_ERR_INVALID and report to the
- * reader. An older ABI v1 library may lack this additive symbol.
+ * reader. An older build may lack this additive symbol.
  */
 int32_t wang_embed_record_preflight(const WangEngine* writer, WangEngine* reader,
                                     const char* schema, size_t schema_len);
@@ -216,7 +236,7 @@ int32_t wang_embed_record_export(WangEngine* engine,
  * the reader. Do not reenter either engine or dispose it during this call.
  * All supplied ranges must be valid for their stated sizes; the writable
  * output and aligned needed slot must be separate from one another, both
- * engines and all input ranges. Older ABI v1 libraries may lack this symbol.
+ * engines and all input ranges. Older builds may lack this symbol.
  */
 int32_t wang_embed_record_migrate(const WangEngine* writer, WangEngine* reader,
                                   const char* schema, size_t schema_len,
@@ -268,7 +288,7 @@ int32_t wang_embed_value_get_key(WangEngine* engine, uint64_t handle,
                                  const char* key, size_t key_len, WangValue* out);
 
 /*
- * Optional C ABI v1 exports. Retain the array/list/map/set/queue or class
+ * Optional C ABI exports. Retain the array/list/map/set/queue or class
  * selected by zero-based index, string map key or field name. The original
  * getters and iterator do NOT issue tokens. Each successful retain writes a
  * fresh token for the same child, not a copy or a reference to a parent slot.
@@ -281,7 +301,7 @@ int32_t wang_embed_value_get_key(WangEngine* engine, uint64_t handle,
  * and readable key (if present), separate from each other and engine storage.
  * A missing selection is INVALID; a non-container/non-class child (including
  * JSON) is UNSUPPORTED_VALUE. A released or foreign parent is STALE_HANDLE.
- * Failure leaves *out unchanged. Older ABI v1 builds may lack both symbols.
+ * Failure leaves *out unchanged. Older builds may lack both symbols.
  */
 int32_t wang_embed_value_retain_index(WangEngine* engine, wang_value_handle_t parent,
                                       size_t index, wang_value_handle_t* out);

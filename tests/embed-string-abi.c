@@ -2,6 +2,12 @@
  * Only successful calls yield text. Never keep a returned string across
  * another call on the same engine. All lengths below are byte lengths. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <stdio.h>
 #include <string.h>
 
@@ -48,8 +54,9 @@ int main(void) {
         "    return choose_text(a, b, c);"
         "}";
     WangConfig config = {0};
-    WangEngine* left = wang_embed_init(&config);
-    WangEngine* right = wang_embed_init(&config);
+    config.allow_ffi = 1;
+    WangEngine* left = open_engine(&config);
+    WangEngine* right = open_engine(&config);
     uint64_t map = 0;
     size_t cursor = 0;
     WangValue args[] = { text(BYTES(label)), text(BYTES(body)), text(BYTES(suffix)) };

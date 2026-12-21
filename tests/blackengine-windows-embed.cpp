@@ -188,8 +188,15 @@ static int run_probe(int argc, wchar_t** argv) {
         const auto archive = read_archive(argv[1]);
         WangConfig settings{};
         settings.single_thread = 1;
+        settings.allow_ffi = 1;
+        settings.allow_native_pointer = 1;
+        WangEngine* raw = nullptr;
+        status(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+                                       sizeof(WangValue), sizeof(WangError),
+                                       &settings, &raw),
+               WANG_OK, "initialize Embed engine");
         const std::unique_ptr<WangEngine, decltype(&wang_embed_shutdown)> engine(
-            wang_embed_init(&settings), &wang_embed_shutdown);
+            raw, &wang_embed_shutdown);
         auto* vm = engine.get();
         require(vm != nullptr, "could not initialize engine");
         status(wang_embed_load_bytecode(vm, archive.data(), archive.size()), WANG_OK, "load player");

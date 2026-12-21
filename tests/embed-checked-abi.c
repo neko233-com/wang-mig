@@ -13,15 +13,19 @@
 #define OFFSET(t, field, n) _Static_assert(offsetof(t, field) == (n), #t "." #field)
 
 /* Host-side MSVC x64 checks, not a cross-target wire format. */
-_Static_assert(WANG_EMBED_ABI_VERSION == 1 && WANG_ERR_ABI_MISMATCH == 10, "v1");
-LAYOUT(WangConfig, 56);
+_Static_assert(WANG_EMBED_ABI_VERSION == 2 && WANG_ERR_ABI_MISMATCH == 10, "abi v2");
+LAYOUT(WangConfig, 80);
 OFFSET(WangConfig, sandbox_root, 0);
 OFFSET(WangConfig, sandbox_root_len, 8);
 OFFSET(WangConfig, allowed_modules, 16);
 OFFSET(WangConfig, allowed_count, 24);
-OFFSET(WangConfig, single_thread, 32);
-OFFSET(WangConfig, error_cb, 40);
-OFFSET(WangConfig, error_user, 48);
+OFFSET(WangConfig, allowed_paths, 32);
+OFFSET(WangConfig, allowed_path_count, 40);
+OFFSET(WangConfig, allow_ffi, 48);
+OFFSET(WangConfig, allow_native_pointer, 52);
+OFFSET(WangConfig, single_thread, 56);
+OFFSET(WangConfig, error_cb, 64);
+OFFSET(WangConfig, error_user, 72);
 LAYOUT(WangValue, 48);
 OFFSET(WangValue, kind, 0);
 OFFSET(WangValue, i, 8);
@@ -101,10 +105,11 @@ static int refuse_mismatches(const WangConfig* cfg, WangEngine* live, const Prob
         size_t config, value, error;
     } requests[] = {
         {0, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
-        {2, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
-        {1, sizeof(WangConfig) - 1u, sizeof(WangValue), sizeof(WangError)},
-        {1, sizeof(WangConfig), sizeof(WangValue) + 1u, sizeof(WangError)},
-        {1, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError) - 1u}
+        {1, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
+        {3, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError)},
+        {2, sizeof(WangConfig) - 1u, sizeof(WangValue), sizeof(WangError)},
+        {2, sizeof(WangConfig), sizeof(WangValue) + 1u, sizeof(WangError)},
+        {2, sizeof(WangConfig), sizeof(WangValue), sizeof(WangError) - 1u}
     };
     for (size_t i = 0; i < sizeof(requests) / sizeof(requests[0]); ++i) {
         WangEngine* slot = live;
@@ -267,6 +272,8 @@ static int exercise(WangEngine** a, WangEngine** b, Probe* p) {
     WangConfig cfg = {0};
     cfg.error_cb = diagnostic;
     cfg.error_user = p;
+    cfg.allow_ffi = 1;
+    cfg.allow_native_pointer = 1;
     CHECK(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
     CHECK(open_engine(&cfg, a));
     CHECK(wang_embed_register_host_fn(*a, BYTES("host_echo"), echo, p) == WANG_OK);
@@ -290,6 +297,6 @@ int main(void) {
                 (int)p.code, p.message);
         return 1;
     }
-    puts("embed-v1: 5 mismatches refused; callbacks, opaque children and WNGR1 passed");
+    puts("embed-abi: 6 mismatches refused; callbacks, opaque children and WNGR1 passed");
     return 0;
 }

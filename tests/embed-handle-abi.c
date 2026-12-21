@@ -1,5 +1,11 @@
 /* A normal Windows C host with two independently owned Wang engines. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <stdio.h>
 #include <string.h>
 
@@ -29,8 +35,8 @@ int main(void) {
         "fn visited() -> int { return visits; }"
         "fn make() -> [int] { return [21, 22]; }";
     WangConfig config = {0};
-    WangEngine* left = wang_embed_init(&config);
-    WangEngine* right = wang_embed_init(&config);
+    WangEngine* left = open_engine(&config);
+    WangEngine* right = open_engine(&config);
     CHECK(left != NULL && right != NULL);
     CHECK(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
     CHECK(wang_embed_eval(left, program, sizeof(program) - 1, NULL) == WANG_OK);
@@ -77,7 +83,7 @@ int main(void) {
     wang_embed_shutdown(left);
 
     /* Only retain the opaque value number, never use a destroyed engine. */
-    WangEngine* replacement = wang_embed_init(&config);
+    WangEngine* replacement = open_engine(&config);
     CHECK(replacement != NULL);
     uint64_t live = 0;
     CHECK(wang_embed_value_new_list(replacement, &live) == WANG_OK);

@@ -92,8 +92,8 @@ function Confirm-PreparedSdk($Files,[string]$Source) {
         $sdk.source -is [string] -and $sdk.source -ceq $Source -and
         $sdk.version -is [string] -and $sdk.version -cmatch '\A(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}\z' -and
         $sdk.target -is [string] -and $sdk.target -ceq 'x86_64-pc-windows-msvc' -and
-        ($sdk.abi_version -is [int] -or $sdk.abi_version -is [long]) -and $sdk.abi_version -eq 1 -and
-        $sdk.license -is [string] -and $sdk.license -ceq 'MIT') 'Expected the same-source public Win64 Embed ABI 1 SDK'
+        ($sdk.abi_version -is [int] -or $sdk.abi_version -is [long]) -and $sdk.abi_version -eq 2 -and
+        $sdk.license -is [string] -and $sdk.license -ceq 'MIT') 'Expected the same-source public Win64 Embed ABI 2 SDK'
     ExactKeys $sdk.files @('LICENSE','wang_embed.dll','wang_embed.dll.lib','wang_embed.h') 'Embed SDK file roster'
     foreach ($leaf in $sdk.files.Keys) {
         $row=$sdk.files[$leaf]

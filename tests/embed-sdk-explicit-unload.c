@@ -132,6 +132,8 @@ static int cycle(const wchar_t* path, Probe* probe, unsigned round) {
     CHECK(GetModuleHandleW(path) == dll && resolve(dll, &api));
 
     cfg.single_thread = 1;
+    cfg.allow_ffi = 1;
+    cfg.allow_native_pointer = 1;
     cfg.error_cb = diagnostic;
     cfg.error_user = probe;
     CHECK(api.init_checked(WANG_EMBED_ABI_VERSION, sizeof(cfg), sizeof(WangValue),

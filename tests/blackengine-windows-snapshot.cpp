@@ -221,8 +221,15 @@ int wmain(int argc, wchar_t** argv) {
         const auto archive = read_bytes(argv[2], 16 * 1024 * 1024);
         WangConfig options{};
         options.single_thread = 1;
+        options.allow_ffi = 1;
+        options.allow_native_pointer = 1;
+        WangEngine* raw = nullptr;
+        check(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+                                       sizeof(WangValue), sizeof(WangError),
+                                       &options, &raw),
+              WANG_OK, "initialize Embed engine");
         const std::unique_ptr<WangEngine, decltype(&wang_embed_shutdown)> vm(
-            wang_embed_init(&options), &wang_embed_shutdown);
+            raw, &wang_embed_shutdown);
         require(vm != nullptr, "initialize Embed engine");
         check(wang_embed_load_bytecode(vm.get(), archive.data(), archive.size()), WANG_OK, "load pinned game archive");
         if (std::wcscmp(argv[1], L"save") == 0) save(vm.get(), argv[3], argv[4]);

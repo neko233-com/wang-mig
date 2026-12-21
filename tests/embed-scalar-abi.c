@@ -1,6 +1,12 @@
 /* C11 host for the checked scalar-call contract. Link against the same
  * candidate's import library and run beside its matching Wang Embed DLL. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <float.h>
 #include <stdio.h>
 #include <string.h>
@@ -57,7 +63,8 @@ int main(void) {
         "fn narrow(n:float32) -> float32 { return n; }"
         "extern fn observe(n:int16) -> int64;";
     WangConfig config = {0};
-    WangEngine* engine = wang_embed_init(&config);
+    config.allow_ffi = 1;
+    WangEngine* engine = open_engine(&config);
     WangValue out = {0};
     WangValue pair[] = { integer(-128), natural(255), integer(0) };
     WangValue number = {0};

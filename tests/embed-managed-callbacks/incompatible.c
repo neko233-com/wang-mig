@@ -7,10 +7,13 @@ uint32_t wang_embed_abi_version(void) {
     return 2u;
 }
 
-WangEngine* wang_embed_init(const WangConfig* cfg) {
+int32_t wang_embed_init_checked(uint32_t expected_abi, size_t, size_t, size_t,
+    const WangConfig* cfg, WangEngine** out) {
+    (void)expected_abi;
     (void)cfg;
     ++init_count;
-    return NULL;
+    if (out) *out = NULL;
+    return 10; /* WANG_ERR_ABI_MISMATCH */
 }
 
 uint32_t wang_test_init_count(void) {

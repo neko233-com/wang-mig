@@ -33,7 +33,7 @@ extern "C" fn echo_count(
     if argc != 1 {
         return 1;
     }
-    // Caller supplies natural v1 storage for this synchronous callback.
+    // Caller supplies natural host storage for this synchronous callback.
     unsafe {
         let state = &*user.cast::<Observation>();
         state.calls.set(state.calls.get() + 1);
@@ -168,7 +168,7 @@ fn checked_embed_package_ceiling_covers_eval_cold_and_hot_before_callbacks() {
 }
 
 #[test]
-fn checked_embed_package_config_refuses_unknown_without_changing_other_constructors() {
+fn checked_config_rejects_unknown_ceiling_package_without_touching_engine() {
     let known_zero = WangConfig::default();
     let mut open = ptr::null_mut();
     assert_eq!(init(&known_zero, &mut open), WangStatus::Ok.as_i32());
@@ -186,18 +186,17 @@ fn checked_embed_package_config_refuses_unknown_without_changing_other_construct
     assert_eq!(init(&nonempty, &mut untouched), WangStatus::Invalid.as_i32());
     assert_eq!(untouched, checked.0);
 
+    // The convenience constructor applies the same validation and fails closed.
     let raw = wang_embed_init(&nonempty);
-    assert!(!raw.is_null());
-    let legacy = Engine(raw, Box::default());
+    assert!(raw.is_null());
+
     let source = "fn main() -> int64 { return 17; }";
-    for engine in [&checked, &legacy] {
-        let mut out = signed(-123);
-        assert_eq!(
-            wang_embed_eval(engine.0, source.as_ptr().cast(), source.len(), &mut out),
-            WangStatus::Ok.as_i32(),
-        );
-        assert_eq!((out.kind, out.i), (WangValueKind::Int as i32, 17));
-    }
+    let mut out = signed(-123);
+    assert_eq!(
+        wang_embed_eval(checked.0, source.as_ptr().cast(), source.len(), &mut out),
+        WangStatus::Ok.as_i32(),
+    );
+    assert_eq!((out.kind, out.i), (WangValueKind::Int as i32, 17));
 }
 
 #[test]

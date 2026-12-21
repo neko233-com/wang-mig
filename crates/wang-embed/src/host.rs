@@ -21,7 +21,7 @@ fn callback_arguments(name: &str, args: &[Value]) -> Result<Vec<WangValue>, Stri
             let abi = borrowed_value(arg);
             if abi.kind == WangValueKind::Unsupported as i32 {
                 Err(format!(
-                    "host function `{name}` argument {} is unsupported by embedding ABI v1",
+                    "host function `{name}` argument {} is unsupported by the embedding ABI",
                     i + 1
                 ))
             } else {
@@ -45,6 +45,12 @@ pub struct EmbedHost {
     pub single_thread: bool,
     pub sandbox_root: Option<String>,
     pub allowed_modules: Vec<String>,
+    /// Virtual-path allowlist carried alongside the module ceiling.
+    pub allowed_paths: Vec<String>,
+    /// Capability switches; the Rust convenience default opens both, matching
+    /// an unrestricted host.
+    pub allow_ffi: bool,
+    pub allow_native_pointer: bool,
     pub registry: HashMap<String, HostEntry>,
     /// Blocking calls that were degraded instead of executed, in single-thread
     /// mode. Read by tests / host diagnostics; never exposed as fatal alone.
@@ -61,6 +67,29 @@ impl EmbedHost {
             single_thread,
             sandbox_root: None,
             allowed_modules: Vec::new(),
+            allowed_paths: Vec::new(),
+            allow_ffi: true,
+            allow_native_pointer: true,
+            registry: HashMap::new(),
+            blocked: Vec::new(),
+        }
+    }
+
+    /// Build a host from a parsed v2 policy. The switches are honored at
+    /// registration and dispatch; an unknown policy value
+    /// has already been rejected by the ABI layer.
+    pub(crate) fn from_policy(policy: &crate::engine::EmbedPolicy) -> Self {
+        EmbedHost {
+            out: String::new(),
+            err: String::new(),
+            args: Vec::new(),
+            env_vars: Vec::new(),
+            single_thread: policy.single_thread,
+            sandbox_root: policy.sandbox_root.clone(),
+            allowed_modules: Vec::new(),
+            allowed_paths: policy.allowed_paths.clone(),
+            allow_ffi: policy.allow_ffi,
+            allow_native_pointer: policy.allow_native_pointer,
             registry: HashMap::new(),
             blocked: Vec::new(),
         }
@@ -132,6 +161,11 @@ impl Host for EmbedHost {
         args: &[Value],
         result: &Type,
     ) -> Result<Value, String> {
+        if !self.allow_ffi {
+            return Err(format!(
+                "extern function `{name}` is disabled by the embed host policy (Ffi capability off)"
+            ));
+        }
         let Some(entry) = self.registry.get(name) else {
             return Err(format!("extern function `{}` is not bound by the embed host", name));
         };
@@ -176,7 +210,7 @@ mod tests {
         let error = callback_arguments("observe", &rejected).err().unwrap();
         assert_eq!(
             error,
-            "host function `observe` argument 2 is unsupported by embedding ABI v1"
+            "host function `observe` argument 2 is unsupported by the embedding ABI"
         );
         let args = [Value::str("x\0猫"), Value::list(vec![Value::Int(3)])];
         let abi = callback_arguments("observe", &args).unwrap();

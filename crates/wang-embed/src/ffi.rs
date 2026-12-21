@@ -12,10 +12,10 @@ use wang_core::driver::EmbedPackageCeiling;
 use wang_core::value::Value;
 
 use crate::abi::{
-    sized_input_fits, WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle,
-    WangValueKind, WANG_EMBED_ABI_VERSION,
+    sized_input_fits, WangConfig, WangErrorCb, WangHostFn, WangStatus, WangValue,
+    WangValueHandle, WangValueKind, WANG_EMBED_ABI_VERSION,
 };
-use crate::engine::WangEngine;
+use crate::engine::{EmbedPolicy, WangEngine};
 use crate::host::EmbedHost;
 
 /// Read a pointer + length string. Length 0 means NUL-terminated.
@@ -106,14 +106,14 @@ impl Drop for EngineFrame {
     }
 }
 
-/// ABI version. Bump on incompatible layout changes.
+/// Current ABI revision probe.
 #[no_mangle]
 pub extern "C" fn wang_embed_abi_version() -> u32 {
     WANG_EMBED_ABI_VERSION
 }
 
-/// Admit a C host before inspecting any ABI-dependent storage. This is an
-/// additive v1 symbol, unrelated to the archive ABI and record wire format.
+/// Admit a C host before inspecting any ABI-dependent storage. Unrelated to
+/// the archive ABI and record wire format.
 ///
 /// # Safety
 /// Supply a valid, initialized config and its referenced data, and a separate
@@ -140,72 +140,99 @@ pub unsafe extern "C" fn wang_embed_init_checked(
     }
     // ABI and null preflight precede reading the initialized caller config.
     let config = unsafe { &*cfg };
-    let packages = match unsafe { checked_package_ceiling(config) } {
-        Ok(packages) => packages,
+    let (policy, packages) = match unsafe { checked_config(config) } {
+        Ok(value) => value,
         Err(status) => return status.as_i32(),
     };
-    let engine = Box::into_raw(configured_engine(config, packages));
+    let host = EmbedHost::from_policy(&policy);
+    let engine = Box::into_raw(WangEngine::new_configured(
+        host,
+        config.error_cb,
+        config.error_user,
+        packages,
+    ));
     // SAFETY: the caller owns this separate output slot.
     unsafe { *out = engine };
     WangStatus::Ok.as_i32()
 }
 
-// The caller still supplies a valid initialized array and C strings as
-// required by WangConfig. Reject bad configuration; this is not a pointer probe.
-unsafe fn checked_package_ceiling(
-    config: &WangConfig,
-) -> Result<Option<EmbedPackageCeiling>, WangStatus> {
-    if config.allowed_count == 0 {
-        return Ok(None);
+/// Read a NUL-terminated name list from a caller-supplied array. The caller
+/// still supplies a valid initialized array and C strings as required by the
+/// config; this rejects bad configuration, it does not probe pointers.
+unsafe fn read_name_list(
+    entries: *const *const c_char,
+    count: usize,
+    max: usize,
+) -> Result<Vec<String>, WangStatus> {
+    if count == 0 {
+        return Ok(Vec::new());
     }
-    if config.allowed_modules.is_null() || config.allowed_count > 1024 {
+    if entries.is_null() || count > max {
         return Err(WangStatus::Invalid);
     }
     let mut names = BTreeSet::new();
-    for index in 0..config.allowed_count {
-        let entry = unsafe { *config.allowed_modules.add(index) };
+    for index in 0..count {
+        let entry = unsafe { *entries.add(index) };
+        if entry.is_null() {
+            return Err(WangStatus::Invalid);
+        }
         let name = unsafe { read_str(entry, 0) }?;
+        if name.is_empty() {
+            return Err(WangStatus::Invalid);
+        }
         names.insert(name.to_owned());
     }
-    EmbedPackageCeiling::embedded_only(names).map(Some).ok_or(WangStatus::Invalid)
+    Ok(names.into_iter().collect())
 }
 
-/// Legacy construction without ABI negotiation; null config returns null.
-#[no_mangle]
-pub extern "C" fn wang_embed_init(cfg: *const WangConfig) -> *mut WangEngine {
+/// Parse and validate a config into a host policy plus optional module
+/// ceiling. An invalid policy (null entry, non-UTF-8 name, unknown ceiling
+/// package, oversized list) returns [`WangStatus::Invalid`] before any engine
+/// is constructed.
+unsafe fn checked_config(
+    config: &WangConfig,
+) -> Result<(EmbedPolicy, Option<EmbedPackageCeiling>), WangStatus> {
+    let modules = read_name_list(config.allowed_modules, config.allowed_count, 1024)?;
+    let paths = read_name_list(config.allowed_paths, config.allowed_path_count, 1024)?;
+    let ceiling = if modules.is_empty() {
+        None
+    } else {
+        EmbedPackageCeiling::embedded_only(modules.into_iter().collect())
+            .map(Some)
+            .ok_or(WangStatus::Invalid)?
+    };
+    let root = read_str(config.sandbox_root, config.sandbox_root_len)?;
+    let policy = EmbedPolicy {
+        single_thread: config.single_thread != 0,
+        allow_ffi: config.allow_ffi == 1,
+        allow_native_pointer: config.allow_native_pointer == 1,
+        sandbox_root: (!root.is_empty()).then(|| root.to_owned()),
+        allowed_paths: paths,
+    };
+    Ok((policy, ceiling))
+}
+
+
+/// Rust-only convenience constructor for tests and in-process hosts. This is
+/// not a C ABI entry point: the checked entry above is the only negotiated
+/// surface. A null config returns null.
+pub fn wang_embed_init(cfg: *const WangConfig) -> *mut WangEngine {
     if cfg.is_null() {
         return std::ptr::null_mut();
     }
     // Safety: caller promises `cfg` points to a valid initialized config.
     let config = unsafe { &*cfg };
-    Box::into_raw(configured_engine(config, None))
-}
-
-fn configured_engine(config: &WangConfig, packages: Option<EmbedPackageCeiling>) -> Box<WangEngine> {
-    let mut host = EmbedHost::new(config.single_thread != 0);
-
-    // Safety: read_str validates UTF-8; null root means "unset".
-    unsafe {
-        if let Ok(root) = read_str(config.sandbox_root, config.sandbox_root_len) {
-            if !root.is_empty() {
-                host.sandbox_root = Some(root.to_string());
-            }
-        }
-        // Keep the legacy storage behavior, without rereading or reinterpreting
-        // the checked constructor's already validated package names.
-        if packages.is_none() && !config.allowed_modules.is_null() && config.allowed_count > 0 {
-            for index in 0..config.allowed_count {
-                let entry = *config.allowed_modules.add(index);
-                if let Ok(name) = read_str(entry, 0) {
-                    if !name.is_empty() {
-                        host.allowed_modules.push(name.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    WangEngine::new_configured(host, config.error_cb, config.error_user, packages)
+    let (policy, packages) = match unsafe { checked_config(config) } {
+        Ok(value) => value,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let host = EmbedHost::from_policy(&policy);
+    Box::into_raw(WangEngine::new_configured(
+        host,
+        config.error_cb,
+        config.error_user,
+        packages,
+    ))
 }
 
 /// Destroy an engine and release every interpreter-owned resource. A new
@@ -351,8 +378,7 @@ pub extern "C" fn wang_embed_register_host_fn(
     if name.is_empty() {
         return WangStatus::Invalid.as_i32();
     }
-    engine.register_host_fn(name, callback, user);
-    WangStatus::Ok.as_i32()
+    engine.register_host_fn(name, callback, user).as_i32()
 }
 
 /// Hot-swap a `.wanglib` image. Failure keeps the previous program serving.
@@ -808,7 +834,7 @@ pub extern "C" fn wang_embed_value_get_key(
     }
 }
 
-// A getter reports the legacy boundary kind only. Explicit retention is
+// A getter reports the opaque boundary kind only. Explicit retention is
 // separate so an existing getter or iterator never incurs a release duty.
 fn retain_child(
     engine: &mut WangEngine,

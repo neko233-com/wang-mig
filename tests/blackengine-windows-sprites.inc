@@ -47,8 +47,15 @@ int run_sprite_player() {
                 "expected official 512x512 BTX1 atlas");
         WangConfig options{};
         options.single_thread = 1;
+        options.allow_ffi = 1;
+        options.allow_native_pointer = 1;
+        WangEngine* raw = nullptr;
+        status(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+                                       sizeof(WangValue), sizeof(WangError),
+                                       &options, &raw),
+               WANG_OK, "initialize Embed engine");
         const std::unique_ptr<WangEngine, decltype(&wang_embed_shutdown)> engine(
-            wang_embed_init(&options), &wang_embed_shutdown);
+            raw, &wang_embed_shutdown);
         require(engine != nullptr, "create sprite Embed engine");
         auto* vm = engine.get();
         status(wang_embed_load_bytecode(vm, archive.bytes, archive.size), WANG_OK, "load sprite source archive");

@@ -32,7 +32,7 @@ $fixtureSource = '0123456789abcdef0123456789abcdef01234567'
 # Independent fixture contract for the checked-in header; do not generate
 # these short-import names with the packager's declaration reader.
 $required = @(
-    'wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_init', 'wang_embed_shutdown',
+    'wang_embed_abi_version', 'wang_embed_init_checked', 'wang_embed_shutdown',
     'wang_embed_eval', 'wang_embed_load_bytecode', 'wang_embed_call', 'wang_embed_register_host_fn',
     'wang_embed_hot_reload', 'wang_embed_set_error_cb',
     'wang_embed_record_preflight', 'wang_embed_record_export', 'wang_embed_record_migrate', 'wang_embed_record_import',
@@ -99,7 +99,7 @@ function InertImport([string]$Provider = 'wang_embed.dll',[switch]$Static) {
 function UpdatePins {
     $shas=[ordered]@{}
     foreach($name in $fixed){$shas[$name]=(Get-FileHash -LiteralPath (Join-Path $inputDir $name)).Hash}
-    $p=[ordered]@{format='wang-embed-sdk-inputs/1';source=$fixtureSource;version='1.2.3';target='x86_64-pc-windows-msvc';abi_version=1;sha256=$shas}
+    $p=[ordered]@{format='wang-embed-sdk-inputs/1';source=$fixtureSource;version='1.2.3';target='x86_64-pc-windows-msvc';abi_version=2;sha256=$shas}
     [IO.File]::WriteAllText($pin,($p | ConvertTo-Json -Compress -Depth 5),$utf8)
     (Get-FileHash -LiteralPath $pin).Hash
 }
@@ -152,7 +152,7 @@ try {
                 Eq $m.format 'wang-embed-sdk/1' 'Manifest format'
                 Eq $m.source $fixtureSource 'Exact independent source'
                 Eq $m.version '1.2.3' 'Version'
-                Eq $m.abi_version 1 'ABI'
+                Eq $m.abi_version 2 'ABI'
                 Eq $m.target 'x86_64-pc-windows-msvc' 'Target'
                 Eq $m.license 'MIT' 'License family'
                 Eq ($m.files.Keys -join '|') ($fixed -join '|') 'Manifest payload order'

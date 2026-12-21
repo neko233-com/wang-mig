@@ -6,8 +6,8 @@ use std::mem::{align_of, offset_of, size_of};
 use wang_embed::{WangConfig, WangError, WangStatus, WangValue, WANG_EMBED_ABI_VERSION};
 
 #[test]
-fn checked_v1_host_layout_and_statuses() {
-    assert_eq!(WANG_EMBED_ABI_VERSION, 1);
+fn checked_host_layout_and_statuses() {
+    assert_eq!(WANG_EMBED_ABI_VERSION, 2);
     assert_eq!(
         [
             WangStatus::Ok,
@@ -33,8 +33,10 @@ fn checked_v1_host_layout_and_statuses() {
         };
     }
     layout!(
-        WangConfig, 56, sandbox_root => 0, sandbox_root_len => 8, allowed_modules => 16,
-        allowed_count => 24, single_thread => 32, error_cb => 40, error_user => 48
+        WangConfig, 80, sandbox_root => 0, sandbox_root_len => 8, allowed_modules => 16,
+        allowed_count => 24, allowed_paths => 32, allowed_path_count => 40,
+        allow_ffi => 48, allow_native_pointer => 52, single_thread => 56,
+        error_cb => 64, error_user => 72
     );
     layout!(WangValue, 48, kind => 0, i => 8, u => 16, f => 24, s => 32, s_len => 40);
     layout!(

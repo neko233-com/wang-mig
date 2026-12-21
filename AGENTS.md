@@ -6,7 +6,7 @@
 
 - **工具链只用 Wang**：新增工具、脚本、小工具、自动化、业务代码一律用 Wang（`*.wang` / Wang CLI 子命令），禁止新增 `.py`；缺能力先写/补 Wang 库再使用。
 - **官方模块全量落地**：用 `scripts/sync-libraries.ps1` 拉取 `libraries/libraries.json` 中可访问的官方外部库到兄弟目录 `libraries/<name>`；所有库迁到最新 Wang 语法（`@Test`、`if (cond)`、PascalCase API、`.test.wang`），并跑 VM、native、AOT 三模式全功能套件；单个数字输出或只跑一个用例不算验收。
-- **无 legacy（直到 1.0.0 第一版正式语言）**：旧写法、旧 API、旧测试命名、旧 ABI/结构一律直接升级；不保留兼容分支、双轨入口或历史包袱。很多旧版从一开始就设计错了，不要为了兼容错误设计增加维护成本；1.0.0 前发现问题直接改正确并迁移当前调用方、测试和文档。
+- **无 legacy**：旧写法、旧 API、旧测试命名一律升级；不保留兼容分支。嵌入 C ABI（`wang-embed`）同样只留当前版本（当前 v2），不保留旧版结构/入口/版本探测兼容双轨；直到 1.0.0 第一版正式语言前，不背历史包袱。
 - **Kiri 即真机**：Kiri 容器（`linux/amd64`、MinGW/Wine 等）的验证结果按对应 Linux/Windows x86_64 真机验证记账，不因物理硬件再标“未验证”。
 - **超快编译与并行/SIMD**：workspace 多成员构建默认并行（`WANG_BUILD_JOBS` 可调）；热点字节/字符串扫描优先 SSE2/NEON 等真实 SIMD（解释器 `simd_bytes` 与 AOT C 运行时同步维护）；打包速度改动必须给出实测前后耗时。
 - **100% 落地 PLAN 与引擎能力**：Wang 语言、官方库、BlackEngine 引擎与最新能力配套推进；不以规划代替实测。

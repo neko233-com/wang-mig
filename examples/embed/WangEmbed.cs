@@ -140,6 +140,10 @@ namespace WangEmbed
         public nuint SandboxRootLen;
         public IntPtr AllowedModules;
         public nuint AllowedCount;
+        public IntPtr AllowedPaths;
+        public nuint AllowedPathCount;
+        public int AllowFfi;
+        public int AllowNativePointer;
         public int SingleThread;
         public WangErrorCbDelegate ErrorCb;
         public IntPtr ErrorUser;
@@ -311,7 +315,7 @@ namespace WangEmbed
             public void Dispose() => _owner._nativeFrameActive = false;
         }
 
-        private const uint ExpectedAbi = 1;
+        private const uint ExpectedAbi = 2;
         private static readonly System.Text.UTF8Encoding NameEncoding = new(false, true);
         private readonly CallbackRoots _callbacks = new();
         private WangErrorCbDelegate? _diagnostic;
@@ -335,7 +339,11 @@ namespace WangEmbed
                 throw new InvalidOperationException($"wang-embed ABI mismatch: expected {ExpectedAbi}, got {actual}");
 
             var engine = new WangEngineInstance();
-            var cfg = new WangConfig { SingleThread = singleThread ? 1 : 0 };
+            var cfg = new WangConfig {
+                SingleThread = singleThread ? 1 : 0,
+                AllowFfi = 1,
+                AllowNativePointer = 1,
+            };
             var handle = IntPtr.Zero;
             WangStatus status;
             try

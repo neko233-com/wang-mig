@@ -10,8 +10,8 @@
 } } while (0)
 #define BYTES(s) (s), (sizeof(s) - 1u)
 
-_Static_assert(WANG_EMBED_ABI_VERSION == 1, "v1");
-_Static_assert(sizeof(WangConfig) == 56 && _Alignof(WangConfig) == 8, "x64 config");
+_Static_assert(WANG_EMBED_ABI_VERSION == 2, "abi v2");
+_Static_assert(sizeof(WangConfig) == 80 && _Alignof(WangConfig) == 8, "x64 config");
 _Static_assert(sizeof(WangValue) == 48 && _Alignof(WangValue) == 8, "x64 value");
 _Static_assert(sizeof(WangError) == 56 && _Alignof(WangError) == 8, "x64 diagnostic");
 
@@ -79,6 +79,8 @@ static int exercise(WangEngine** engine, Probe* p) {
     config.allowed_count = sizeof(packages) / sizeof(packages[0]);
     config.error_cb = record_error;
     config.error_user = p;
+    config.allow_ffi = 1;
+    config.allow_native_pointer = 1;
 
     CHECK(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
     CHECK(wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),

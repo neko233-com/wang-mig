@@ -1,6 +1,12 @@
 /* Adjacent WNGR1 steps using only live engines, ordinary scalar records
  * and dedicated caller-owned buffers. No external data or files. */
 #include "wang_embed.h"
+
+static WangEngine* open_engine(const WangConfig* cfg) {
+    WangEngine* out = NULL;
+    return wang_embed_init_checked(WANG_EMBED_ABI_VERSION, sizeof(WangConfig),
+        sizeof(WangValue), sizeof(WangError), cfg, &out) == WANG_OK ? out : NULL;
+}
 #include <stdio.h>
 #include <string.h>
 
@@ -123,11 +129,11 @@ int main(void) {
     uint64_t live_a = 0, live_b = 0, result = 0, token = 0;
     int status = 1;
     CHECK(wang_embed_abi_version() == WANG_EMBED_ABI_VERSION);
-    a = wang_embed_init(&cfg);
-    b = wang_embed_init(&cfg);
-    c = wang_embed_init(&cfg);
-    d = wang_embed_init(&cfg);
-    e = wang_embed_init(&cfg);
+    a = open_engine(&cfg);
+    b = open_engine(&cfg);
+    c = open_engine(&cfg);
+    d = open_engine(&cfg);
+    e = open_engine(&cfg);
     CHECK(a && b && c && d && e);
     CHECK(wang_embed_eval(a, first, sizeof(first)-1, NULL) == WANG_OK);
     CHECK(wang_embed_eval(b, second, sizeof(second)-1, NULL) == WANG_OK);

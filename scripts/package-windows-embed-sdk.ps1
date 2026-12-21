@@ -66,7 +66,7 @@ function Read-SdkPins([byte[]]$Bytes, [string[]]$Names, [string]$Format) {
         if ($p.format.GetString() -cne $Format -or
             $p.source.GetString() -cnotmatch '^[0-9a-f]{40}$' -or
             $p.version.GetString() -cnotmatch '^(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$' -or
-            $p.target.GetString() -cne 'x86_64-pc-windows-msvc' -or $p.abi_version.GetRawText() -cne '1') {
+            $p.target.GetString() -cne 'x86_64-pc-windows-msvc' -or $p.abi_version.GetRawText() -cne '2') {
             throw 'Unsupported SDK source, release version, target, or ABI.'
         }
         $shas = Get-SdkProps $p.sha256 $Names
@@ -357,8 +357,8 @@ if ($Flavor -eq 'HostSession') {
 } else {
     Confirm-SdkDll $payload['wang_embed.dll']
     $header = $utf8.GetString($payload['wang_embed.h'])
-    if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 1\r?$' -or
-        $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v1 header.' }
+    if ($header -cnotmatch '(?m)^#define WANG_EMBED_ABI_VERSION 2\r?$' -or
+        $header -cnotmatch '(?m)^int32_t wang_embed_init_checked\(') { throw 'Expected the public checked Wang C ABI v2 header.' }
     Confirm-SdkImportLibrary $payload['wang_embed.dll.lib'] (Get-SdkDeclaredImports $header)
 }
 $license = $utf8.GetString($payload['LICENSE'])
@@ -367,7 +367,7 @@ if (!$license.StartsWith('MIT License',[StringComparison]::Ordinal) -or
     throw 'Expected the repository MIT license notice.'
 }
 $manifest = [ordered]@{ format = ($variant + '/1'); source = $pins.source; version = $pins.version;
-    target = 'x86_64-pc-windows-msvc'; abi_version = 1; license = 'MIT'; files = $records }
+    target = 'x86_64-pc-windows-msvc'; abi_version = 2; license = 'MIT'; files = $records }
 $payload['manifest.json'] = $utf8.GetBytes(($manifest | ConvertTo-Json -Compress -Depth 6) + [char]10)
 $digest = Write-SdkZip $output $name $payload
 [ordered]@{ format = ($variant + '-result/1'); archive = $name; sha256 = $digest } | ConvertTo-Json -Compress
