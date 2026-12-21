@@ -1,8 +1,10 @@
 // Recoverable TCP send/recv: Net.TryTcpSend / Net.TryTcpRecv return a Result
-// instead of crossing the panic/trap boundary on a transport failure. The
-// bundled Net.TryTcpExchange reports a refused/unreachable endpoint as Err(1).
-// VM + Linux native 双端对拍: loopback echo round trip succeeds; a refused
-// port returns Err without trapping.
+// instead of crossing the panic/trap boundary on a transport failure. Error
+// codes are stage-stable: 1 connect, 2 send, 3 receive. The invalid/closed
+// handle cases below trigger the failure deterministically without relying on
+// a refused port or a RST packet that may not be reproducible.
+// VM + Linux native 双端对拍: loopback echo round trip succeeds; an invalid
+// or already-closed handle returns Err(2)/Err(3) without trapping.
 
 @Test
 fn try_send_recv_roundtrip_on_loopback_without_trap() {
@@ -40,8 +42,44 @@ fn try_exchange_recovers_on_refused_port_without_trap() {
     AssertEq(Result.ErrorOr(refused, 0), 1);
 }
 
+@Test
+fn try_send_on_invalid_handle_returns_err_two() {
+    // Handle 0 is never registered; the send must fail at stage 2.
+    let sent = Net.TryTcpSend(0, "x");
+    Assert(Result.IsErr(sent));
+    AssertEq(Result.ErrorOr(sent, 0), 2);
+}
+
+@Test
+fn try_recv_on_invalid_handle_returns_err_three() {
+    // Handle 0 is never registered; the receive must fail at stage 3.
+    let received = Net.TryTcpRecv(0, 16);
+    Assert(Result.IsErr(received));
+    AssertEq(Result.ErrorOr(received, 0), 3);
+}
+
+@Test
+fn send_after_close_on_loopback_client_returns_err_two() {
+    let listener = Net.TcpListen("127.0.0.1:0");
+    let addr = Net.LocalAddr(listener);
+
+    let client = Net.TcpConnect(addr);
+    Net.Close(client);
+
+    // The handle is gone from the registry after Close; a second send must
+    // stay recoverable as Err(2) rather than trapping.
+    let sent = Net.TryTcpSend(client, "x");
+    Assert(Result.IsErr(sent));
+    AssertEq(Result.ErrorOr(sent, 0), 2);
+
+    Net.Close(listener);
+}
+
 fn main() {
     try_send_recv_roundtrip_on_loopback_without_trap();
     try_exchange_recovers_on_refused_port_without_trap();
+    try_send_on_invalid_handle_returns_err_two();
+    try_recv_on_invalid_handle_returns_err_three();
+    send_after_close_on_loopback_client_returns_err_two();
     Io.Println("Net recoverable send/recv passed");
 }

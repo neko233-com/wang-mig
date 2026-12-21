@@ -1,9 +1,11 @@
 //! Memory contract: task-boundary captures.
 //!
 //! The transport only moves copyable scalars, text, fixed arrays, lists,
-//! channels, task handles, cancellation tokens and `Arc<Shared>` across a
+//! channels, task handles, cancellation tokens and `Arc` over pure data across a
 //! worker. Other handle kinds (a bare class reference, `Rc`, `Weak`, an arena
-//! reference) cannot prove ownership or safety across threads. The checker
+//! reference, or an `Arc<Class>`) cannot prove ownership or safety across
+//! threads: the shared boundary holds pure data only, and a class carries
+//! unsynchronized internal state with no sync policy. The checker
 //! rejects them at the capture site with `E_TASK_CAPTURE_UNSAFE`; the runtime
 //! payload transport keeps the same copyable-payload boundary as a backstop.
 //! The positive handoff matrix lives in
@@ -29,6 +31,24 @@ fn rejected_at_check(source: &str, expected_kind: &str) {
             && d.message.contains(expected_kind)
     });
     assert!(matched, "{source}: {errors:?}");
+}
+
+#[test]
+fn arc_over_class_is_not_a_cross_thread_capture() {
+    // The shared boundary only carries pure data. A class keeps internal
+    // references and has no synchronization policy yet, so an `Arc<Class>`
+    // must be refused at the launch site; it must not be admitted by the
+    // Arc wrapper alone.
+    rejected_at_check(
+        "class Cell { n: int; }
+         fn worker(a: Arc<Cell>) {}
+         fn main() {
+             let a = Arc.New(new Cell { n: 1 });
+             let t = Task.Launch(worker, a);
+             t.Join();
+         }",
+        "Cell",
+    );
 }
 
 #[test]

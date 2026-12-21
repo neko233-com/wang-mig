@@ -56,8 +56,13 @@ fn is_send_safe(ty: &Type) -> bool {
         | Type::Channel(_)
         | Type::Task
         | Type::Cancellation
-        | Type::Arc(_)
         | Type::Enum(_) => true,
+        // `Arc` shares the inner handle across threads; only a pure-data inner
+        // (scalar, enum, or send-safe array/list) is safe. A class carries
+        // unsynchronized internal state and has no sync policy yet, so it
+        // must stay refused at the capture site rather than ride the Arc
+        // wrapper.
+        Type::Arc(inner) => is_send_safe(inner),
         Type::Array(elem) | Type::List(elem) => is_send_safe(elem),
         // Scalars reported as their literal widths still carry a concrete value.
         Type::LitInt(_) | Type::LitFloat(_) => true,
@@ -92,6 +97,7 @@ mod tests {
         for unsafe_ty in [
             Type::Struct("m0::Cell".into()),
             Type::Rc(Box::new(Type::Int(IntTy::I64))),
+            Type::Arc(Box::new(Type::Struct("m0::Cell".into()))),
             Type::Weak(Box::new(Type::Int(IntTy::I64))),
             Type::ArenaRef(Box::new(Type::Int(IntTy::I64))),
             Type::Arena,

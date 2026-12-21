@@ -50,7 +50,7 @@ static int64_t pn_register(int fd, enum PxSocketKind kind) {
     return id;
 }
 
-static int pn_borrow(int64_t id, enum PxSocketKind expected, enum PxSocketKind *actual) {
+static int pn_borrow(int64_t id, enum PxSocketKind expected, enum PxSocketKind *actual, int trap) {
     pthread_mutex_lock(&pn_guard);
     PxSocket *s = pn_list;
     while (s && s->id != id) s = s->next;
@@ -58,11 +58,13 @@ static int pn_borrow(int64_t id, enum PxSocketKind expected, enum PxSocketKind *
     int fd = s && (!expected || kind == expected) ? fcntl(s->fd, F_DUPFD_CLOEXEC, 0) : -1;
     int error = errno;
     pthread_mutex_unlock(&pn_guard);
-    if (!kind) pn_fail("unknown network handle %lld", (long long)id);
-    else if (expected && expected != kind)
-        pn_fail("handle %lld is not a %s", (long long)id, expected == PX_STREAM ? "TCP stream" :
-                expected == PX_LISTENER ? "TCP listener" : "UDP socket");
-    else if (fd < 0) pn_fail("network handle %lld: %s", (long long)id, strerror(error));
+    if (!kind) { if (trap) pn_fail("unknown network handle %lld", (long long)id); }
+    else if (expected && expected != kind) {
+        if (trap)
+            pn_fail("handle %lld is not a %s", (long long)id, expected == PX_STREAM ? "TCP stream" :
+                    expected == PX_LISTENER ? "TCP listener" : "UDP socket");
+    }
+    else if (fd < 0) { if (trap) pn_fail("network handle %lld: %s", (long long)id, strerror(error)); }
     if (actual) *actual = kind;
     return fd;
 }
@@ -220,7 +222,7 @@ static ssize_t pn_recv(int fd, char *data, size_t len) {
 /* One receive, not read_exact. UDP returns just the first datagram and
  * discards a truncated tail. TCP permits the caller to assemble a frame. */
 static ssize_t pn_read(int64_t id, int udp, char *dst, size_t size) {
-    int fd = pn_borrow(id, udp ? PX_UDP : PX_STREAM, NULL);
+    int fd = pn_borrow(id, udp ? PX_UDP : PX_STREAM, NULL, 1);
     if (fd < 0) return -1;
     ssize_t count = size || udp ? pn_recv(fd, dst, size) : 0;
     int error = errno;
@@ -257,7 +259,7 @@ static slot_t pn_tcp_send(int64_t id, int hex, TWangStr *buf) {
         data = (const char *)decoded;
         n /= 2;
     }
-    int fd = pn_borrow(id, PX_STREAM, NULL);
+    int fd = pn_borrow(id, PX_STREAM, NULL, 1);
     if (fd < 0) { free(decoded); return 0; }
     int error = pn_send_full(fd, data, n);
     close(fd);
@@ -268,7 +270,7 @@ static slot_t pn_tcp_send(int64_t id, int hex, TWangStr *buf) {
 
 static slot_t pn_udp_send(int64_t id, const char *addr, TWangStr *buf) {
     if (!buf) return pn_fail("net: expected UDP payload");
-    int fd = pn_borrow(id, PX_UDP, NULL);
+    int fd = pn_borrow(id, PX_UDP, NULL, 1);
     if (fd < 0) return 0;
     struct addrinfo *all = NULL;
     const char *reason = pn_resolve(addr, SOCK_DGRAM, &all);
@@ -344,7 +346,7 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             /* Recoverable stream send. Failure packs Err(2); Ok carries the
              * number of bytes written in the low payload word. */
             TWangStr *payload = (TWangStr *)(intptr_t)b;
-            int fd = pn_borrow(a, PX_STREAM, NULL);
+            int fd = pn_borrow(a, PX_STREAM, NULL, 0);
             if (fd < 0) return (slot_t)((1LL << 32) | 2);
             const char *pdata = payload ? payload->data : "";
             size_t plen = payload ? payload->len : 0;
@@ -359,7 +361,7 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             int32_t size = (int32_t)b;
             int limit = 65536;
             size = size < 1 ? 1 : size > limit ? limit : size;
-            int fd = pn_borrow(a, PX_STREAM, NULL);
+            int fd = pn_borrow(a, PX_STREAM, NULL, 0);
             if (fd < 0) return wang_result_new(1, 3);
             char *buf = (char *)malloc((size_t)size);
             if (!buf) {
@@ -375,7 +377,7 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             return wang_result_new(0, reply);
         }
         case T_SYS_NET_ACCEPT: {
-            int fd = pn_borrow(a, PX_LISTENER, NULL);
+            int fd = pn_borrow(a, PX_LISTENER, NULL, 1);
             if (fd < 0) return 0;
             int client = pn_accept(fd);
             int error = errno;
@@ -386,7 +388,7 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
         case T_SYS_NET_CLOSE: return pn_close(a);
         case T_SYS_NET_LOCAL_ADDR: case T_SYS_NET_PEER_ADDR: {
             enum PxSocketKind kind;
-            int fd = pn_borrow(a, PX_ANY, &kind);
+            int fd = pn_borrow(a, PX_ANY, &kind, 1);
             if (fd < 0) return 0;
             int peer = op == T_SYS_NET_PEER_ADDR;
             slot_t result = peer && kind == PX_LISTENER ? px_string("") : pn_address(fd, peer);
@@ -396,7 +398,7 @@ slot_t wang_posix_net(int64_t op, slot_t a, slot_t b, slot_t c) {
         }
         case T_SYS_NET_SET_TIMEOUT: {
             enum PxSocketKind kind;
-            int fd = pn_borrow(a, PX_ANY, &kind);
+            int fd = pn_borrow(a, PX_ANY, &kind, 1);
             if (fd < 0) return 0;
             if (kind == PX_LISTENER) {
                 close(fd);
