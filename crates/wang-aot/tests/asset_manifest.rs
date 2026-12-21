@@ -172,3 +172,20 @@ fn windows_types_list_covers_the_local_includes_in_this_translation_unit() {
     }
     assert_eq!(reachable.len(), listed.len());
 }
+
+#[path = "../build_support/windows_pair.rs"]
+mod windows_pair;
+
+#[test]
+fn checked_in_win64_runtime_assets_are_complete_and_pass_windows_pair_validation() {
+    let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let names = discover(&assets).unwrap();
+    assert!(
+        missing_windows_objects(&names).is_empty(),
+        "tracked cross-host Win64 runtime set is incomplete: {:?}",
+        missing_windows_objects(&names)
+    );
+    // Same ownership/type-marker validation the Windows build script runs:
+    // the clang-cross assets must be accepted by a Windows-host checkout too.
+    windows_pair::validate(&assets, &names).unwrap();
+}

@@ -36,8 +36,7 @@ impl AotCompiler<'_> {
         if self.module.target_config().pointer_type() != types::I64
             || (target.operating_system == OperatingSystem::Windows
                 && (target.architecture != target_lexicon::Architecture::X86_64
-                    || target != &Triple::host()
-                    || std::env::var_os("WANG_AOT_CC").is_some()))
+                    || !self.self_link_win64))
         {
             return Err(format!(
                 "AOT `{name}` requires the Windows x64 in-tree linker or 64-bit POSIX runtime"

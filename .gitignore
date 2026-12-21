@@ -24,6 +24,9 @@
 /crates/wang-aot/assets/.runtime-types-x64-windows.stage
 /crates/wang-aot/assets/*.o
 !/crates/wang-aot/assets/runtime-fs-x64-windows.obj
+!/crates/wang-aot/assets/runtime-types-x64-windows.obj
+!/crates/wang-aot/assets/runtime-sync-x64-windows.obj
+!/crates/wang-aot/assets/runtime-log-x64-windows.obj
 
 # benchmark binaries and captured output
 /benchmarks/go/bin/

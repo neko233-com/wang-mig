@@ -358,7 +358,9 @@ enum Command {
             "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
         ])]
         private_symbols: bool,
-        /// Cross-compile for a target triple (for example x86_64-unknown-linux-gnu).
+        /// Target name or triple (for example windows, x86_64-pc-windows-msvc,
+        /// x86_64-unknown-linux-gnu). Win64 MSVC uses the embedded in-tree PE
+        /// linker on every host (macOS/Linux/Windows) without a Windows SDK.
         #[arg(long)]
         target: Option<String>,
         /// Select native (default, no fallback) or vm (interpreter bundle).
@@ -420,7 +422,8 @@ enum Command {
     Build {
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// `native` (Cranelift, no VM fallback) or `wasm`.
+        /// `native` (host Cranelift, no VM fallback), `wasm`, or a native target
+        /// name/triple such as `windows` or `x86_64-pc-windows-msvc`.
         #[arg(long, default_value = "native")]
         target: String,
         /// Output directory.
@@ -1428,7 +1431,7 @@ fn cmd_build_lib(
             // The hybrid archive carries no source envelope, so provenance
             // claims are recorded in the pack.json sidecar instead of being
             // embedded in the image (see pack_lib2_manifest).
-            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, true, None),
+            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, true, None, None),
         };
     }
     with_lifecycle(&project, None, || cmd_build_lib_op(path, out, target, format, None))
@@ -1455,7 +1458,7 @@ fn cmd_build_lib_op(
             }
             cmd_build_lib_inner(path, out, target, module_profile)
         }
-        LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile),
+        LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile, None),
     }
 }
 
@@ -1476,6 +1479,7 @@ fn cmd_build_lib_lib2(
     target: wang_core::wanglib::ArchiveTarget,
     record_provenance: bool,
     module_profile: Option<&str>,
+    native_target: Option<&str>,
 ) -> Result<(), String> {
     // A pre-build hook may have changed the project manifest: rediscover the
     // active project and re-validate its profile before the checked build,
@@ -1499,7 +1503,7 @@ fn cmd_build_lib_lib2(
     publish_lib2_archive(&out_path, &bytes)?;
 
     let image_digest = sha256_hex(&bytes);
-    let manifest = pack_lib2_manifest(&build, target, &report, &image_digest, bytes.len(), record_provenance)?;
+    let manifest = pack_lib2_manifest(&build, target, &report, &image_digest, bytes.len(), record_provenance, native_target)?;
     let sidecar = out_path.with_extension("pack.json");
     write_sidecar_atomic(&sidecar, &manifest)?;
 
@@ -1599,6 +1603,7 @@ fn pack_lib2_manifest(
     image_digest: &str,
     image_bytes: usize,
     record_provenance: bool,
+    native_target: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let mut doc = serde_json::json!({
         "format": "wang-pack/1",
@@ -1621,6 +1626,11 @@ fn pack_lib2_manifest(
             "skipped": report.skipped_functions,
         },
     });
+    if let Some(native_target) = native_target {
+        doc["native_target"] = serde_json::Value::String(native_target.to_string());
+        doc["target_layout"] =
+            serde_json::Value::String("wanglib/2-little-endian-target-neutral".into());
+    }
     if record_provenance {
         let claims: Vec<serde_json::Value> = build
             .program
@@ -2625,15 +2635,30 @@ fn cmd_build_inner(
         );
     }
     if mode == "lib" {
-        if !matches!(target, "native") {
-            return Err("lib packaging writes a .wanglib; use --target native".to_string());
-        }
+        // `server` is the desktop deployment tag and the wanglib/2 byte layout
+        // is explicitly little-endian/target-neutral. Cross hosts may still
+        // request a concrete compiler target so the sidecar records which
+        // Windows/Linux/etc. consumer the archive is intended for.
+        let native_target = if target == "native" {
+            None
+        } else {
+            let triple = wang_aot::targets::parse_target(target)
+                .map_err(|_| format!("unknown lib target `{target}` (use native, or a native target such as windows / x86_64-pc-windows-msvc)"))?;
+            Some(triple.to_string())
+        };
         // `build --mode lib` keeps the profile-aware pack route; the direct
         // `build-lib` command owns the typed cold pack server arm in the op.
-        let target = wang_core::wanglib::ArchiveTarget::Server;
+        let archive_target = wang_core::wanglib::ArchiveTarget::Server;
         return match archive_format {
-            LibArchiveFormat::Source => cmd_build_lib_inner(path, out, target, module_profile),
-            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile),
+            LibArchiveFormat::Source => {
+                if native_target.is_some() {
+                    return Err("--format 1 is host-only; use --format 2 for cross-target wanglib/2".into());
+                }
+                cmd_build_lib_inner(path, out, archive_target, module_profile)
+            }
+            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(
+                path, out, archive_target, false, module_profile, native_target.as_deref(),
+            ),
         };
     }
     validate_binary_mode(&mode)?;
@@ -2650,7 +2675,12 @@ fn cmd_build_inner(
             write_pack_manifest(&build, &dir.join("wang.pack.json"), &mode, "wasm", None)?;
             Ok(())
         }
-        other => Err(format!("unknown build target `{}` (use native or wasm)", other)),
+        other if wang_aot::targets::parse_target(other).is_ok() => cmd_build_bin_inner(
+            path, out, &mode, None, false, plugins, Some(other), false, &[], module_profile, false, None, None,
+        ),
+        other => Err(format!(
+            "unknown build target `{other}` (use native, wasm, or a native target such as windows / x86_64-pc-windows-msvc)"
+        )),
     }
 }
 

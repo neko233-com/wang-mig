@@ -1510,12 +1510,16 @@ impl<'a> AotCompiler<'a> {
         }
         let cross = target != host;
         let local_win64 = !cross && is_win64_msvc(&target);
+        // The in-tree Win64 COFF -> PE linker is pure Rust and uses only the
+        // embedded freestanding runtime objects, so it also serves cross builds
+        // from macOS/Linux hosts targeting Windows x86-64 MSVC.
+        let in_tree_win64 = is_win64_msvc(&target) && (cross || std::env::var_os("WANG_AOT_CC").is_none());
         let hosted_win64_leaf = local_win64 && std::env::var_os("WANG_AOT_CC").is_some();
         if hosted_win64_leaf && program.has_nullary_checked_task_leaf(CheckedTaskLeafLink::Unlinked)
         {
             return Err("checked ordinary task leaves require the default Windows x64 MSVC self-linker".into());
         }
-        let (checked_leaf_workers, checked_leaf_frames) = if local_win64 && !hosted_win64_leaf {
+        let (checked_leaf_workers, checked_leaf_frames) = if in_tree_win64 {
             (
                 program.checked_task_leaf_workers().map(|(key, _)| key).collect(),
                 program.checked_task_leaf_frames().collect(),
@@ -1575,14 +1579,14 @@ impl<'a> AotCompiler<'a> {
                 .map_err(|e| format!("cannot create object module: {}", e))?,
         );
         let runtime = Runtime::catalog(
-            module.target_config().pointer_type(), call_conv, plugins, local_win64 && !hosted_win64_leaf,
+            module.target_config().pointer_type(), call_conv, plugins, in_tree_win64,
         )?;
         let mut compiler = Self {
             program,
             checked_leaf_workers,
             checked_leaf_frames,
             hosted_win64_leaf,
-            self_link_win64: local_win64 && !hosted_win64_leaf,
+            self_link_win64: in_tree_win64,
             root_plan: None,
             typed_plan,
             #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

@@ -30,7 +30,7 @@ fn target_query_reports_only_native_scope_and_actual_selector_configuration() {
     assert_eq!(document["reserved"][0], "console");
     assert_eq!(document["outside_current_native_scope"][0], "wasm");
     let rows = document["native"].as_array().unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     let platforms: BTreeSet<_> = rows
         .iter()
         .map(|target| target["platform"].as_str().unwrap())
@@ -45,8 +45,10 @@ fn target_query_reports_only_native_scope_and_actual_selector_configuration() {
     assert_eq!(android["toolchain"], "configured-cross-compiler");
     let windows = rows.iter().find(|r| r["name"] == "windows").unwrap();
     assert_eq!(windows["aliases"], serde_json::json!(["win", "win64"]));
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     assert_eq!(windows["toolchain"], "in-tree-pe");
+    let windows_gnu = rows.iter().find(|r| r["name"] == "windows-gnu").unwrap();
+    assert_eq!(windows_gnu["triple"], "x86_64-pc-windows-gnu");
+    assert_eq!(windows_gnu["toolchain"], "in-tree-pe");
     let document = targets(true);
     let rows = document["native"].as_array().unwrap();
     let android = rows.iter().find(|r| r["name"] == "android").unwrap();

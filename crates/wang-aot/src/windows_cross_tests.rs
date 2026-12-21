@@ -21,8 +21,8 @@ fn win64_object(source: &str) -> Vec<u8> {
     )
     .unwrap();
     assert!(
-        !compiler.self_link_win64,
-        "a non-Windows host must produce a relocatable cross object"
+        compiler.self_link_win64,
+        "Win64 cross builds now share the host-independent in-tree PE linker"
     );
     let (bytes, _, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();

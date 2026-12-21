@@ -20,6 +20,13 @@ pub static NATIVE_TARGETS: &[NativeTarget] = &[
         sdk: None,
     },
     NativeTarget {
+        name: "windows-gnu",
+        aliases: &["win-gnu", "mingw"],
+        triple: "x86_64-pc-windows-gnu",
+        platform: "windows",
+        sdk: None,
+    },
+    NativeTarget {
         name: "windows-arm64",
         aliases: &["win-arm64"],
         triple: "aarch64-pc-windows-msvc",
@@ -77,7 +84,7 @@ pub static NATIVE_TARGETS: &[NativeTarget] = &[
     },
 ];
 
-pub(crate) fn parse_target(raw: &str) -> Result<Triple, String> {
+pub fn parse_target(raw: &str) -> Result<Triple, String> {
     let text = NATIVE_TARGETS
         .iter()
         .find(|target| target.name == raw || target.aliases.contains(&raw))
@@ -87,9 +94,12 @@ pub(crate) fn parse_target(raw: &str) -> Result<Triple, String> {
 }
 
 pub(crate) fn is_win64_msvc(target: &Triple) -> bool {
+    // The freestanding Win64 runtime and in-tree PE linker use the Windows
+    // x64 ABI and COFF/PE format; both the MSVC and GNU spellings of that
+    // target are served by the same host-independent path.
     target.operating_system == OperatingSystem::Windows
         && target.architecture == Architecture::X86_64
-        && target.environment == Environment::Msvc
+        && matches!(target.environment, Environment::Msvc | Environment::Gnu)
 }
 
 pub(crate) fn target_label(target: &Triple) -> String {
@@ -133,14 +143,18 @@ pub enum TargetTooling {
 
 pub fn target_tooling(raw: &str) -> Result<TargetTooling, String> {
     let target = parse_target(raw)?;
-    if target == Triple::host() {
-        return Ok(
-            if is_win64_msvc(&target) && std::env::var("WANG_AOT_CC").is_err() {
-                TargetTooling::InTreePe
-            } else {
-                TargetTooling::HostToolchain
-            },
-        );
+    let host = Triple::host();
+    // The in-tree PE linker is host-independent: whenever the target is Win64
+    // MSVC it links the embedded freestanding runtime without an external
+    // compiler. `WANG_AOT_CC` is the explicit hosted-MSVC override for a
+    // Windows host only; cross hosts never use it.
+    if is_win64_msvc(&target)
+        && (target != host || std::env::var("WANG_AOT_CC").is_err())
+    {
+        return Ok(TargetTooling::InTreePe);
+    }
+    if target == host {
+        return Ok(TargetTooling::HostToolchain);
     }
     Ok(
         match compiler_from(&target, |name| std::env::var(name).ok()) {

@@ -68,8 +68,8 @@ fn win64_cross_object_keeps_packed_header_bounds_guards_and_consecutive_lane_slo
     let build = crate::tests::in_memory_build(fixture());
     let mut compiler = AotCompiler::new(&build, false, WIN64, Vec::new(), false).unwrap();
     assert!(
-        !compiler.self_link_win64,
-        "a non-Windows host must produce a relocatable cross object"
+        compiler.self_link_win64,
+        "Win64 cross builds now share the host-independent in-tree PE linker"
     );
 
     let body = lower_owned_push(&mut compiler);
