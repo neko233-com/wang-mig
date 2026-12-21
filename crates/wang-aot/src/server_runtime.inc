@@ -151,7 +151,7 @@ slot_t wang_win_server(int64_t op, slot_t a, slot_t b, slot_t unused) {
         if (!handle) return 0;
         RpcServer *s = (RpcServer *)t_alloc(sizeof(RpcServer));
         unsigned long nonblock = 1;
-        t_u64 socket = t_net_lookup(handle, TN_LISTENER, 0);
+        t_u64 socket = t_net_lookup(handle, TN_LISTENER, 0, 1);
         if (!s || ioctlsocket(socket, RPC_NONBLOCK, &nonblock)) {
             wang_win_net(T_SYS_NET_CLOSE, handle, 0, 0);
             if (s) t_free(s);
