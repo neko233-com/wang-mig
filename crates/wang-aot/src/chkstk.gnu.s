@@ -1,6 +1,7 @@
 # GNU/LLVM-integrated-assembler form of chkstk.asm, used by the macOS/Linux
 # cross runtime build (clang --target=x86_64-pc-windows-msvc). The MSVC build
 # keeps assembling chkstk.asm with ml64. Contract and symbol names match.
+        .intel_syntax noprefix
         .text
         .globl __chkstk
         .globl _chkstk
