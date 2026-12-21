@@ -9,7 +9,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 $cli = (Resolve-Path -LiteralPath $Wang).Path
 $doc = Get-Content -LiteralPath $Foundation -Raw -Encoding utf8
 $report = & $cli capabilities --json | ConvertFrom-Json -AsHashtable
-if ($report.format -cne 'wang-capabilities/1' -or $report.contracts.Count -ne 25 -or
+if ($report.format -cne 'wang-capabilities/1' -or $report.contracts.Count -ne 24 -or
     @($report.contracts | Where-Object priority -CEQ 'P0').Count -ne 21) {
     throw 'Unexpected Wang foundation capabilities/1 catalog'
 }
