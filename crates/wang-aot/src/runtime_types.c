@@ -5750,7 +5750,7 @@ static int64_t t_net_add(t_u64 socket, enum TNetKind kind) {
     return id;
 }
 
-static t_u64 t_net_lookup(int64_t id, enum TNetKind expected, enum TNetKind *actual) {
+static t_u64 t_net_lookup(int64_t id, enum TNetKind expected, enum TNetKind *actual, int trap) {
     AcquireSRWLockExclusive(&t_net_lock);
     TNetHandle *entry = t_net_handles;
     while (entry && entry->id != id) entry = entry->next;
@@ -5758,10 +5758,12 @@ static t_u64 t_net_lookup(int64_t id, enum TNetKind expected, enum TNetKind *act
     enum TNetKind kind = entry ? entry->kind : TN_ANY;
     ReleaseSRWLockExclusive(&t_net_lock);
     if (actual) *actual = kind;
-    if (!kind) t_net_handle_error(id, 0);
-    else if (expected && kind != expected) {
-        t_net_handle_error(id, expected == TN_STREAM ? " is not a TCP stream" :
-            expected == TN_LISTENER ? " is not a TCP listener" : " is not a UDP socket");
+    if (!kind) {
+        if (trap) t_net_handle_error(id, 0);
+    } else if (expected && kind != expected) {
+        if (trap)
+            t_net_handle_error(id, expected == TN_STREAM ? " is not a TCP stream" :
+                expected == TN_LISTENER ? " is not a TCP listener" : " is not a UDP socket");
         return 0;
     }
     return socket;
@@ -7485,7 +7487,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
         /* Recoverable transport probes: connect/send/recv failures return a
          * checked Result value instead of crossing the trap boundary. */
         if (op == T_SYS_NET_TRY_SEND) {
-            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0, 0);
             if (!s) return (slot_t)((1LL << 32) | 2);
             const char *data = sb != 0 ? sb->data : "";
             int64_t n = sb != 0 ? (int64_t)sb->len : 0;
@@ -7498,7 +7500,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
             return (slot_t)sent;
         }
         if (op == T_SYS_NET_TRY_RECV) {
-            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0, 0);
             if (!s) return wang_result_new(1, 3);
             int64_t max = (int)b;
             if (max < 1) max = 1;
@@ -7569,7 +7571,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_ACCEPT) {
         {
-            t_u64 s = t_net_lookup(a, TN_LISTENER, 0);
+            t_u64 s = t_net_lookup(a, TN_LISTENER, 0, 1);
             if (!s) return 0;
             char addr[16];
             for (int i = 0; i < 16; ++i) {
@@ -7591,7 +7593,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_SEND || op == T_SYS_NET_SEND_HEX) {
         {
-            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0, 1);
             if (!s) return 0;
             const char *data = sb != 0 ? sb->data : "";
             int64_t n = sb != 0 ? (int64_t)sb->len : 0;
@@ -7619,7 +7621,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_RECV || op == T_SYS_NET_RECV_HEX) {
         {
-            t_u64 s = t_net_lookup(a, TN_STREAM, 0);
+            t_u64 s = t_net_lookup(a, TN_STREAM, 0, 1);
             if (!s) return 0;
             int64_t max = (int)b;
             if (max < 1) max = 1;
@@ -7651,7 +7653,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     else if (op == T_SYS_NET_SET_TIMEOUT) {
         {
             enum TNetKind kind;
-            t_u64 s = t_net_lookup(a, TN_ANY, &kind);
+            t_u64 s = t_net_lookup(a, TN_ANY, &kind, 1);
             if (!s) return 0;
             if (kind == TN_LISTENER) {
                 t_net_handle_error(a, " does not support timeouts");
@@ -7666,7 +7668,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     else if (op == T_SYS_NET_LOCAL_ADDR || op == T_SYS_NET_PEER_ADDR) {
         {
             enum TNetKind kind;
-            t_u64 s = t_net_lookup(a, TN_ANY, &kind);
+            t_u64 s = t_net_lookup(a, TN_ANY, &kind, 1);
             if (!s) return 0;
             if (kind == TN_LISTENER && op == T_SYS_NET_PEER_ADDR) return t_sys_str("", 0);
             return t_net_addr_str(s, op == T_SYS_NET_PEER_ADDR);
@@ -7674,7 +7676,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_UDP_SEND) {
         {
-            t_u64 s = t_net_lookup(a, TN_UDP, 0);
+            t_u64 s = t_net_lookup(a, TN_UDP, 0, 1);
             if (!s) return 0;
             const char *spec = sb != 0 ? sb->data : "";
             const char *data = sc != 0 ? sc->data : "";
@@ -7695,7 +7697,7 @@ slot_t wang_win_net(int64_t op, slot_t a, slot_t b, slot_t c) {
     }
     else if (op == T_SYS_NET_UDP_RECV) {
         {
-            t_u64 s = t_net_lookup(a, TN_UDP, 0);
+            t_u64 s = t_net_lookup(a, TN_UDP, 0, 1);
             if (!s) return 0;
             int64_t max = (int)b;
             if (max < 1) max = 1;
