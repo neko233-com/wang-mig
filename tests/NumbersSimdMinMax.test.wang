@@ -14,8 +14,8 @@ fn max4(a: float32, b: float32, c: float32, d: float32) -> float32 {
 
 fn from_bits(a: uint32, b: uint32, c: uint32, d: uint32) -> float32x4 {
     return Simd.Float32x4(
-        Math.Float32FromBits(a), Math.Float32FromBits(b),
-        Math.Float32FromBits(c), Math.Float32FromBits(d),
+    Math.Float32FromBits(a), Math.Float32FromBits(b),
+    Math.Float32FromBits(c), Math.Float32FromBits(d),
     );
 }
 

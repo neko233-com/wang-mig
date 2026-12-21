@@ -29,4 +29,3 @@ fn detached_child_has_no_parent_scope_link() {
     Assert(detached.Join());
     Assert(detached.IsCompleted());
 }
-

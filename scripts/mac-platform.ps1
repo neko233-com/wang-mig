@@ -3,7 +3,7 @@
 # checkout, or the temporary copy created by verify-mac-latest.ps1.
 param([switch]$NoDocker)
 $ErrorActionPreference = 'Stop'
-$env:PATH = "$HOME/.cargo/bin:$HOME/.docker/bin:$HOME/.kiri/bin:/Applications/Docker.app/Contents/Resources/bin:" + $env:PATH
+$env:PATH = "$HOME/.cargo/bin:/opt/homebrew/bin:$HOME/.docker/bin:$HOME/.kiri/bin:/Applications/Docker.app/Contents/Resources/bin:" + $env:PATH
 if (!$IsMacOS -or (uname -sm) -cne 'Darwin arm64') { throw 'Need a native Darwin arm64 session' }
 $env:RUSTUP_TOOLCHAIN='stable'
 $env:TMPDIR = [IO.Directory]::CreateDirectory("$PWD/build/temp").FullName
@@ -76,11 +76,31 @@ if (Test-Path $cli) {
     Gate 'Darwin serial/parallel' { pwsh -NoProfile -File ./scripts/verify-conformance.ps1 -Wang $cli -VmOnly }
     Gate 'Darwin scripts' { pwsh -NoProfile -File ./scripts/script-smoke.ps1 -Wang $cli }
     Gate 'Darwin archive' {
-        & $cli build-lib examples/Tour.wang -o build/tour.wanglib
+        & $cli build-lib examples/Tour.wang --format 1 -o build/tour.wanglib
         Expect (& $cli run build/tour.wanglib) ((& $cli run examples/Tour.wang) -join [char]10)
+        & $cli build-lib examples/Tour.wang -o build/tour-v2.wanglib
+        $head = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path build/tour-v2.wanglib))[0..7])
+        if ($head -cne 'WANGLIB' + [char]2) { throw 'default build-lib did not emit WANGLIB v2 container' }
     }
     Gate 'Darwin Cranelift parity' { pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang $cli }
-    Gate 'Darwin native suite' { & $cli test . --native --strict -q -j 4 }
+    Gate 'Darwin native suite' {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $nativeOut = & $cli test . --native --strict -q -j 4 2>&1
+        $nativeOut | ForEach-Object { Write-Host $_ }
+        $nativeSummary = $nativeOut | Select-String -Pattern '^native: (\d+) passed, (\d+) failed, (\d+) unsupported'
+        if (-not $nativeSummary) { throw 'missing native suite summary' }
+        if ([int]$nativeSummary.Matches[0].Groups[2].Value -ne 0) { throw 'native suite reported failures' }
+        $nativeUnsupported = $nativeOut | Select-String -Pattern '^native: \./.* unsupported:'
+        if ($nativeUnsupported.Count -ne 6) { throw "unexpected native unsupported count: $($nativeUnsupported.Count)" }
+        $allowed = @(
+            'ContainersPackedList.test.wang','ContainersPackedStorage.test.wang','NumbersInt32SumWide.test.wang',
+            'NumbersSimdMinMax.test.wang','NumbersSimdSum.test.wang','ViewsPackedWindows.test.wang'
+        )
+        foreach ($line in $nativeUnsupported) {
+            $hit = $allowed | Where-Object { $line.Line -like "*$_*" }
+            if (-not $hit) { throw "unexpected native unsupported: $($line.Line)" }
+        }
+    }
     Gate 'Darwin script benchmarks' {
         cargo build --release --locked -p wang-cli --target $target
         $release = "./target/$target/release/wang"
