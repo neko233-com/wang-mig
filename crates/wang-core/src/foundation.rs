@@ -18,7 +18,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "memory",
         priority: "P0",
         status: "signed",
-        scope: "显式 Rc/Arc/Weak、Arena；ownership 默认 Strict（`--no-ownership` 显式关闭，`--ownership` 兼容），默认拒绝 `E_BORROW_WRITE`/`E_MOVE_USE`/`E_BORROW_ESCAPE` 及 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`/`E_TASK_CAPTURE_UNSAFE`/`E_UNSYNCED_SHARED_WRITE`；`Option<Rc<Class>>`/`Weak<Class>.Upgrade()`/`Weak.New()` 支持 class 强弱互持环，VM 与 Linux native 双端（`WeakClassUpgrade` 3/3、`weak_class_ring_limit` 8、`ownership_mode_boundary` 6、`async_view_boundary` 6）；活环 Upgrade 得同一对象，强边释放后 Upgrade 返回 None、StrongCount 归零、弱边不阻回收。限制：`Arc<Class>` 跨线程按内部类型结构递归判定，class 拒绝（捕获点 `E_TASK_CAPTURE_UNSAFE`，`arc_over_class_is_not_a_cross_thread_capture`），Shared 仅纯数据；`Option<Rc<Class>>` 存储 8 上下文均被 `E_OPTION_CONTEXT` 拒绝（`rcoption_storage_boundary` 10 例，局部/参数正例通过）；Windows x64 自链接经 macOS/Linux 交叉构建结构验证（PE/COFF/重定位/逐字节可重复，`cross_windows`），未在 Windows 真机/Wine/Kiri 实跑。",
+        scope: "显式 Rc/Arc/Weak、Arena；ownership 默认 Strict（`--no-ownership` 显式关闭，`--ownership` 兼容），默认拒绝 `E_BORROW_WRITE`/`E_MOVE_USE`/`E_BORROW_ESCAPE` 及 `E_ARENA_ENDED`/`E_ARENA_ESCAPE`/`E_TASK_CAPTURE_UNSAFE`/`E_UNSYNCED_SHARED_WRITE`；`Option<Rc<Class>>`/`Weak<Class>.Upgrade()`/`Weak.New()` 支持 class 强弱互持环，VM 与 Linux native 双端（`WeakClassUpgrade` 3/3、`weak_class_ring_limit` 8、`ownership_mode_boundary` 6、`async_view_boundary` 6）；活环 Upgrade 得同一对象，强边释放后 Upgrade 返回 None、StrongCount 归零、弱边不阻回收。限制：`Option<Rc<Class>>` 字段/全局/async 帧/List 元素所有权读写在 native AOT retain/release（`RcOptionFieldStorage`/`RcOptionGlobalStorage`/`RcOptionAsyncFrame`/`RcOptionListElement` VM+Linux native 双端 StrongCount 平衡）；`Option<Rc<Class>>`/`Weak.Upgrade()` 放行局部、普通参数、返回值、泛型/注解/async 签名、class 字段、模块全局、List 元素，保留 `E_OPTION_CONTEXT` 拒绝 extern/entry-main 签名与固定数组内联标量槽位（`rcoption_storage_boundary` 13 例：4 拒/9 放）；`@ThreadSafe` 标注冻结记录（字段全 send-safe、禁止写 self 字段）时 `Arc<@ThreadSafe>` 可跨线程捕获，未标注 `Arc<Class>`/不安全字段仍在捕获点 `E_TASK_CAPTURE_UNSAFE`，方法写字段 `E_THREAD_SAFE_MUTATION`（`thread_safe_class_captures` 7 例、`F2ThreadSafeClassCapture` VM+Linux native 双绿）；Windows x64 自链接经 macOS/Linux 交叉构建结构验证（PE/COFF/重定位/逐字节可重复，`cross_windows`）并在 Windows 真机实跑 Hello、GUI、SIMD、Net 与 junction 用例通过（`capability_junction_escape` 1 passed；Win64 交叉 PE 7 例 EXIT=0）。限制：`@ThreadSafe` 无跨线程内部可变性，可变共享走 Channel/原子/`@Synchronized` worker；泛型 @ThreadSafe 拒绝；方法/字段级 @ThreadSafe 仍 `E_EFFECT_UNSUPPORTED`；Windows ARM64/Wine/Kiri 未验。",
     },
     Contract {
         id: "layout",
@@ -48,7 +48,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "errors",
         priority: "P0",
         status: "signed",
-        scope: "Diagnostic、Panic、受检任务失败；内联标量 Result 与 boxed 非 Copy `Result<string/bytes/int32, ...>` 载荷；`Result.Try` 早返回与 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 组合子 VM+native（`ErrorsStringResult` 4/4、`ErrorsResultCombinators` 3、`ErrorsResultCombinatorApi` 2）；`Fs.try_exists`/`try_write_text`/`read_text_try`/`try_read_text_result`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect`/`TryTcpExchange`/`TryTcpSend`/`TryTcpRecv` 失败返回 `Result.Error`（错误码连接 1/发送 2/接收 3，`ErrorsNetResult`/`ErrorsNetExchange` VM+native）；稳定 `E_TRAP_*` 码与 native 编译期 `file:line` 诊断对齐（`errors_native_location` 5、`errors_trap_codes` 6），退出码 trap=1/成功=0 双端对拍。`ErrorsNetExchange` 补稳定断言：`TryTcpSend(0,\"x\")`→`Err(2)`、`TryTcpRecv(0,16)`→`Err(3)`、loopback 关闭后 `TryTcpSend`→`Err(2)`（VM 与 `--strict --native` 双端 5 passed）；native 缺口 `pn_borrow` 对 recoverable TRY_SEND/TRY_RECV 查找失败改为映射 `Err(2)/Err(3)` 不 trap，非 recoverable 入口不变。",
+        scope: "Diagnostic、Panic、受检任务失败；内联标量 Result 与 boxed 非 Copy `Result<string/bytes/int32, ...>` 载荷；`Result.Try` 早返回与 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 组合子 VM+native（`ErrorsStringResult` 4/4、`ErrorsResultCombinators` 3、`ErrorsResultCombinatorApi` 2）；`Fs.try_exists`/`try_write_text`/`read_text_try`/`try_read_text_result`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect`/`TryTcpExchange`/`TryTcpSend`/`TryTcpRecv` 失败返回 `Result.Error`（错误码连接 1/发送 2/接收 3，`ErrorsNetResult`/`ErrorsNetExchange` VM+native）；稳定 `E_TRAP_*` 码与 native 编译期 `file:line` 诊断对齐（`errors_native_location` 5、`errors_trap_codes` 6），退出码 trap=1/成功=0 双端对拍。`ErrorsNetExchange` 补稳定断言：`TryTcpSend(0,\"x\")`→`Err(2)`、`TryTcpRecv(0,16)`→`Err(3)`、loopback 关闭后 `TryTcpSend`→`Err(2)`（VM 与 `--strict --native` 双端 5 passed）；native 缺口 `pn_borrow` 对 recoverable TRY_SEND/TRY_RECV 查找失败改为映射 `Err(2)/Err(3)` 不 trap，非 recoverable 入口不变。Windows 真机交叉 PE `ErrorsNetResult`/`ErrorsNetExchange` EXIT=0；Win64 `t_net_lookup` 对未知/类型不符句柄改为可恢复探针（trap 参数），与 POSIX `pn_borrow` 对称。",
     },
     Contract {
         id: "memory-order",
@@ -78,7 +78,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "abi",
         priority: "P0",
         status: "signed",
-        scope: "有嵌入 ABI 和受限 FFI，值结构不跨 v1。",
+        scope: "单轨 checked C ABI v2（`WANG_EMBED_ABI_VERSION=2`，无 v1 legacy 双轨）；`WangConfig` 含 sandbox_root/allowed_modules/allowed_paths/allow_ffi/allow_native_pointer/single_thread/error_cb，策略在构造前校验并在 FFI 注册/派发、FS 路径白名单与 NativePointer 门禁强制生效（`abi_v2` 6、`policy_paths_pointer` 4；`cargo test -p wang-embed` 78 passed）；有嵌入 ABI 和受限 FFI，值结构由 checked C ABI v2 约束。",
     },
     Contract {
         id: "modules",
@@ -102,7 +102,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "simd",
         priority: "P0",
         status: "signed",
-        scope: "int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）；跨宿主 Win64 交叉 `.obj`/PE 结构性验证含 `shufps`/`addss`（`cross_windows`），未在 Windows 真机执行。",
+        scope: "int32x4 与 float32x4 均有未对齐小端字节读写；float32x4 构造、加乘、取路和原始位模式复制（Win64 已验证）；跨宿主 Win64 交叉 `.obj`/PE 结构性验证含 `shufps`/`addss`（`cross_windows`），并在 Windows 真机实跑 `NumbersSimdSum`/`NumbersSimdMinMax`/`SimdFloat32TailWindows` 交叉 PE 通过（EXIT=0）。",
     },
     Contract {
         id: "views",
@@ -132,7 +132,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "capabilities",
         priority: "P0",
         status: "signed",
-        scope: "模块令牌 `Ffi`（extern/DLL）与 `NativePointer`（`Ptr.`/`Lib.`）在 check/load/call 三层拒绝且正反例覆盖；反射仅解析已检查声明且禁用内置命名空间返回 `E_MODULE_DENIED`；归档 admission 校验 `required ∪ referenced`。宿主策略 host allow ∩ 归档 ceiling 已接入 CLI cold/watch、embed open/install、hosted/owned 装载与原生插件热候选 apply；Linux 真实 symlink 逃逸拒绝与权限撤销回归绿，`capability_*` 与 `host_policy_admission` 全绿。Windows `Sys.FsSymlink` 源经 macOS/Linux 交叉构建为 Win64 PE，导入表含 `CreateSymbolicLinkA`+`GetFileAttributesA`（`cross_windows` 结构断言）；Windows junction 与 Windows-only hosted 测试未在 Windows 真机/Wine/Kiri 执行，C ABI v1 无策略入参留待 v2。",
+        scope: "模块令牌 `Ffi`（extern/DLL）与 `NativePointer`（`Ptr.`/`Lib.`）在 check/load/call 三层拒绝且正反例覆盖；反射仅解析已检查声明且禁用内置命名空间返回 `E_MODULE_DENIED`；归档 admission 校验 `required ∪ referenced`。宿主策略 host allow ∩ 归档 ceiling 已接入 CLI cold/watch、embed open/install、hosted/owned 装载与原生插件热候选 apply；Linux 真实 symlink 逃逸拒绝与权限撤销回归绿，`capability_*` 与 `host_policy_admission` 全绿。Windows `Sys.FsSymlink` 源经 macOS/Linux 交叉构建为 Win64 PE，导入表含 `CreateSymbolicLinkA`+`GetFileAttributesA`（`cross_windows`）；Windows 真机实跑 `capability_junction_escape`（`mklink /J` 真实 junction 逃逸被 `Sys.FsReadText`/`Sys.FsNormalize` 拒绝并非递归清理，1 passed）与 Windows-only hosted Rust 测试、`install.ps1` 隔离安装/回滚通过；C ABI v2 策略入参 `allowed_paths`/`allow_ffi`/`allow_native_pointer` 已接入 embed 构造/派发门禁（`policy_paths_pointer` 4）。",
     },
     Contract {
         id: "const-eval",

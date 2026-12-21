@@ -4,7 +4,7 @@
 
 > **Windows x64 开发机更新：** `wang_hex_decode` 由 FS 移至 types。拉取后先在同一检出执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，整条命令成功后再 `cargo build --locked -p wang-cli`。脚本不加 `-Force` 也会逐个重建，失败时不要复用中间对象。构建会检查实际选中的 FS／types 各自定义了正确的十六进制函数；缺少伴随对象时的警告仍表示产物不完整。这个检查不能证明同一 ABI 的所有内容都是最新的。已生成的 PE 须重新构建。
 
-> **macOS/Linux 交叉宿主：** 四个 Win64 freestanding COFF 运行时对象已入库；执行 `scripts/build-aot-runtime-cross.sh` 可用 clang 逐字节复现并刷新（当前资产 SHA256 已核对）。无需 Windows SDK；`wang build[-bin] ... --target windows|windows-gnu --no-plugins` 直接生成 PE。
+> **macOS/Linux 交叉宿主：** 四个 Win64 freestanding COFF 运行时对象已入库；执行 `scripts/build-aot-runtime-cross.sh` 可用 clang 逐字节复现并刷新（`chkstk.gnu.s` 经 clang IAS 汇编后由既有 `scripts/merge_chkstk.py` 合并 `__chkstk/_chkstk`，当前资产即该脚本产物并在 Windows 真机实跑交叉 PE 通过）。无需 Windows SDK；`wang build[-bin] ... --target windows|windows-gnu --no-plugins` 直接生成 PE。
 
 > **只更新 types 时：** 若 FS、sync、log 已与本检出匹配，执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly` 再构建 CLI，无需重编另外三件。与 `-Force` 互斥。构建会核对实际选中的 types 对象与 [本地输入清单](../crates/wang-aot/build_support/windows_types.inputs) 的源码标识；旧手工对象缺少标识时也必须刷新。切分支、回退或改变输入文件换行后按目标检出刷新。暂存文件已被占用时不覆盖；先确认没有在编译，才处理上次中断留下的 `.runtime-types-x64-windows.stage`。不据此证明其他对象、编译选项或工具链版本一致。
 
@@ -428,7 +428,7 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
   1. ~~任务 thunk 是每程序生成的 C 胶水~~ 已解决：任务 trampoline 由 Cranelift 在同一目标文件内直接发射为本地符号，没有随程序变化的 C 翻译单元，不需要预编译 thunk。
   2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库只入库 Windows x64 四个 freestanding 对象并附可重复生成脚本，不再沿用“禁止二进制资产入库”的旧约束。
 - 降级方案：保持现状（用户机 C 编译器编 runtime，缓存复用）；无工具链时走 vm bundle。
-- **现状更新（交叉编译）**：Windows x64 的四个 freestanding 运行时对象（fs/types/sync/log）已入库并由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 可重复生成，`include_bytes!` 内嵌进 CLI；macOS/Linux/Windows 宿主交叉 `--target windows` / `windows-gnu` 都直接生成 PE。任务 thunk 不再有每程序 C 胶水；Linux/macOS 原生与交叉目标仍走目标 C 工具链链接托管运行时。
+- **现状更新（交叉编译）**：Windows x64 的四个 freestanding 运行时对象（fs/types/sync/log）已入库并由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang（含 `chkstk.gnu.s` 合并）可重复生成，`include_bytes!` 内嵌进 CLI；macOS/Linux/Windows 宿主交叉 `--target windows` / `windows-gnu` 都直接生成 PE。任务 thunk 不再有每程序 C 胶水；Linux/macOS 原生与交叉目标仍走目标 C 工具链链接托管运行时。
 
 ### 8.2 自带 `lld-link` —— `[blocked]`
 
@@ -448,7 +448,7 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 
 | 目标 | Cranelift 目标文件 | 正式链接路径与验收边界 |
 |---|---|---|
-| Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证，未在 Windows/Wine/Kiri 实跑。 |
+| Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证并在 Windows 真机实跑（Hello/GUI/SIMD/Net 等 7 例 EXIT=0）；Wine/Kiri 未实跑。 |
 | Windows ARM64 | COFF | 不使用内置链接器；所需 ARM64 工具链和实机验证另计。 |
 | Linux x86_64 gnu / musl | ELF64 | 托管 C 工具链链接；`cross_posix` 集成测试在 Linux 宿主构建并执行 gnu/musl 产物，Kiri 本地 CI 另查静态属性与真实执行。 |
 | Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要 aarch64 交叉工具链和独立运行证据，当前宿主未配置。 |
@@ -463,7 +463,7 @@ cargo test --locked --offline -p wang-aot --lib hosted_targets_emit_real_relocat
 
 Windows x64 内置路径由 `crates/wang-aot/src/linker/{mod,coff}.rs` 实现：合并 COFF 对象、去重 COMDAT、应用重定位、按 DLL 生成导入。它固定镜像基址 `0x400000`，设置 `RELOCS_STRIPPED`，不启用 `DYNAMIC_BASE`。默认按实际大小写入 `.reloc` 目录；其中的 DIR64 记录不包含 ADDR32，不代表可移动基址。`WANG_AOT_RELOC=off` 仅用于调试目录生成。
 
-开发机更改 freestanding C 运行时后，Windows 上用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成对象；macOS/Linux 上用 `scripts/build-aot-runtime-cross.sh` 交叉生成四个 COFF（TimeDateStamp 清零，SHA256 可复现）。再构建 CLI。仅重建 Rust 不能替换旧的内嵌运行时。运行时对象缺失或解析失败归类为 `LinkerInternal`，不回退 `link.exe` 或 VM。
+开发机更改 freestanding C 运行时后，Windows 上用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成对象；macOS/Linux 上用 `scripts/build-aot-runtime-cross.sh` 交叉生成四个 COFF（`chkstk.gnu.s` 汇编后经既有 `scripts/merge_chkstk.py` 合并进 fs 对象；TimeDateStamp 清零，SHA256 可复现）。再构建 CLI。仅重建 Rust 不能替换旧的内嵌运行时。运行时对象缺失或解析失败归类为 `LinkerInternal`，不回退 `link.exe` 或 VM。
 
 #### Windows x64 大型 COFF 输入节
 

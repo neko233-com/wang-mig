@@ -105,8 +105,12 @@ VM bundles use an exclusively created staging file in the destination directory.
 - Native executables are not embeddable source files. See the [BlackEngine migration note](aot.md#consumers).
 - Cross-compilation follows [`cross-compilation.md`](cross-compilation.md):
   Win64 MSVC/GNU binaries and `.wanglib`/BlackEngine bundles can be produced
-  from macOS/Linux hosts without a target toolchain (structural verification
-  only; no Windows/Wine/Kiri runtime execution for those cross PEs). Other
+  from macOS/Linux hosts without a target toolchain: structural checks pass on
+  both hosts, and the cross PEs, Windows junction test, Windows-only hosted
+  tests and `install.ps1` install/rollback were executed on real Windows
+  machines. `wanglib/2` source paths are root-relative `/` logical paths, so
+  the same source produces byte-identical `Hello.wanglib` on macOS and Linux
+  (golden SHA256 `712c7595...3236d`). Wine/Kiri were not run. Other
   native targets still need the target toolchain. Packaging is self-contained;
   Linux release binaries must not depend on the target machine glibc or other
   system libraries. Static linking (for example through musl) is a packaging
