@@ -3996,8 +3996,97 @@ pub fn call_builtin<H: Host>(
                 Ok(Value::json(JsonValue::Object(object)))
             }
         }
+        "Net.HttpFetch" => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(err(
+                    module,
+                    span,
+                    "`Net.HttpFetch` is not available in the WebAssembly runtime",
+                ));
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let url = as_str(&arg(&args, 0, module, span)?, module, span)?;
+                let mut options = serde_json::json!({});
+                if args.len() >= 2 {
+                    let raw = arg(&args, 1, module, span)?;
+                    options = match raw {
+                        Value::Void => serde_json::json!({}),
+                        Value::Str(text) => serde_json::from_str(text.as_ref()).map_err(|e| {
+                            err(module, span, format!("Net.HttpFetch options JSON invalid: {e}"))
+                        })?,
+                        Value::Json(json) => json.borrow().clone(),
+                        other => wang_data_to_json(&other).map_err(|e| {
+                            err(module, span, format!("Net.HttpFetch options unsupported: {e}"))
+                        })?,
+                    };
+                    if !options.is_object() {
+                        return Err(err(module, span, "Net.HttpFetch options must be an object"));
+                    }
+                }
+                let request = crate::httpc::request_from_json(url.to_string(), &options)
+                    .map_err(|e| err(module, span, e.to_string()))?;
+                let mut object = JsonMap::new();
+                match crate::httpc::send(&request) {
+                    Ok(response) => {
+                        let mut headers = JsonMap::new();
+                        for (k, v) in response.headers {
+                            headers.insert(k.to_ascii_lowercase(), JsonValue::String(v));
+                        }
+                        let body = String::from_utf8_lossy(&response.body).into_owned();
+                        object.insert("Ok".to_string(), JsonValue::Bool(true));
+                        object.insert("Status".to_string(), JsonValue::from(response.status));
+                        object.insert("Version".to_string(), JsonValue::String(response.version.to_string()));
+                        object.insert("Headers".to_string(), JsonValue::Object(headers));
+                        object.insert("Body".to_string(), JsonValue::String(body));
+                        object.insert("Error".to_string(), JsonValue::String(String::new()));
+                    }
+                    Err(e) => {
+                        object.insert("Ok".to_string(), JsonValue::Bool(false));
+                        object.insert("Status".to_string(), JsonValue::from(0u16));
+                        object.insert("Version".to_string(), JsonValue::Null);
+                        object.insert("Headers".to_string(), JsonValue::Object(JsonMap::new()));
+                        object.insert("Body".to_string(), JsonValue::String(String::new()));
+                        object.insert("Error".to_string(), JsonValue::String(e.to_string()));
+                    }
+                }
+                Ok(Value::json(JsonValue::Object(object)))
+            }
+        }
         other => Err(err(module, span, format!("unknown builtin `{}`", other))),
     }
+}
+
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wang_data_to_json(value: &Value) -> Result<JsonValue, String> {
+    Ok(match value {
+        Value::Void => JsonValue::Null,
+        Value::Bool(b) => JsonValue::Bool(*b),
+        Value::Int(i) => JsonValue::from(*i),
+        Value::Float(f) => JsonValue::from(*f),
+        Value::Str(s) => JsonValue::String(s.to_string()),
+        Value::Json(j) => j.borrow().clone(),
+        Value::Array(items) => JsonValue::Array(
+            items.borrow().iter().map(wang_data_to_json).collect::<Result<_, _>>()?,
+        ),
+        Value::List(items) => JsonValue::Array(
+            items.borrow().iter().map(wang_data_to_json).collect::<Result<_, _>>()?,
+        ),
+        Value::Map(map) => {
+            let mut out = JsonMap::new();
+            for (k, v) in map.borrow().iter() {
+                let key = match k {
+                    Value::Str(s) => s.to_string(),
+                    other => return Err(format!("map key must be string, found {}", other.type_name())),
+                };
+                out.insert(key, wang_data_to_json(v)?);
+            }
+            JsonValue::Object(out)
+        }
+        other => return Err(format!("cannot convert `{}` to JSON options", other.type_name())),
+    })
 }
 
 pub fn call_method<H: Host>(

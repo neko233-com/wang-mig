@@ -6798,6 +6798,9 @@ impl Checker {
                 &[Type::Int(IntTy::I64), Type::Str, Type::Str],
                 Type::Str,
             ),
+            "Net.HttpFetch" => {
+                simple(self, args, &[Type::Str, Type::Any], Type::Json)
+            }
             "Http.Get" => simple(self, args, &[Type::Str], Type::Json),
             "Http.Post" => simple(self, args, &[Type::Str, Type::Str], Type::Json),
             "Http.Serve" => simple(self, args, &[Type::Int(IntTy::I32), Type::Str], Type::Void),

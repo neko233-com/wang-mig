@@ -59,6 +59,8 @@ pub mod wanglib;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod net;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod httpc;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod server;
 pub mod ownership;
 
