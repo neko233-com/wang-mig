@@ -8,7 +8,7 @@ pub(crate) const MAX_STOCK_HELPER_CALLS: usize = 8;
 pub(crate) const MAX_STOCK_TYPED_GROUP: usize = 4;
 mod task_capture_literals;
 mod task_capture_safety;
-pub use task_capture_safety::E_TASK_CAPTURE_UNSAFE;
+pub use task_capture_safety::{E_TASK_CAPTURE_UNSAFE, E_THREAD_SAFE_MUTATION};
 mod shared_write;
 pub use shared_write::E_UNSYNCED_SHARED_WRITE;
 mod definite_return;
@@ -1235,6 +1235,7 @@ impl Checker {
         self.check_specialization_declarations();
         self.check_globals();
         self.check_function_bodies(watch);
+        self.check_thread_safe_declarations();
     }
 
     fn file(&self, module: usize) -> Arc<SourceFile> {

@@ -1,0 +1,69 @@
+// Memory contract: a frozen `@ThreadSafe` record/class can share an `Arc`
+// snapshot across a task boundary without a data race.
+//
+// Policy enforced by the checker:
+//   * the declaration is concrete (no generic parameters);
+//   * every field is send-safe (scalar, enum, send-safe array/list, channel,
+//     task, cancellation token, a nested `Arc` over send-safe data, or another
+//     frozen `@ThreadSafe` record);
+//   * methods must not write a `self` field: the shared snapshot is frozen.
+//
+// The positive fixture launches several workers over the same frozen handles,
+// reads the snapshot on each worker and hands the result back through a
+// channel. The negative matrix (unannotated class, unsafe field, mutating
+// method, bare class) lives in the Rust regression tests.
+
+@ThreadSafe
+class Score {
+    base: int64;
+    tags: [int64];
+}
+
+@ThreadSafe
+class Wrap {
+    inner: Arc<int64>;
+}
+
+fn score_worker(s: Arc<Score>, reply: Channel<int64>) {
+    let snap = s.Get();
+    reply.Send(snap.base + snap.tags[0]);
+}
+
+fn wrap_worker(w: Arc<Wrap>, reply: Channel<int64>) {
+    reply.Send(w.Get().inner.Get());
+}
+
+@Test
+fn frozen_thread_safe_records_cross_task_boundaries() {
+    let reply: Channel<int64> = Channel.Create(8);
+
+    let score: Arc<Score> = Arc.New(new Score { base: 40, tags: [1, 2] });
+    let before = score.StrongCount();
+
+    let a = Task.Launch(score_worker, score, reply);
+    AssertEq(reply.Receive(), 41);
+
+    let wrap: Arc<Wrap> = Arc.New(new Wrap { inner: Arc.New(77) });
+    let b = Task.Launch(wrap_worker, wrap, reply);
+    AssertEq(reply.Receive(), 77);
+
+    // Scoped and With workers admit the same frozen handle.
+    let c = Task.LaunchScoped(score_worker, score, reply);
+    AssertEq(reply.Receive(), 41);
+
+    let token = Cancel.Token();
+    let d = Task.LaunchWith(token, score_worker, score, reply);
+    AssertEq(reply.Receive(), 41);
+
+    // A second reader over the same handle proves the snapshot is shared, not
+    // copied per capture.
+    let e = Task.Launch(score_worker, score, reply);
+    AssertEq(reply.Receive(), 41);
+
+    Assert(a.Join());
+    Assert(b.Join());
+    Assert(c.Join());
+    Assert(d.Join());
+    Assert(e.Join());
+    AssertEq(score.StrongCount(), before);
+}

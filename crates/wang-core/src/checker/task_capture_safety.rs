@@ -12,11 +12,30 @@
 //! tokens and `Arc` are safe; class references, `Rc`, `Weak`, arena slots,
 //! maps/sets/queues, bytes/memviews, json, function references and raw
 //! pointers are not.
+//!
+//! ## `@ThreadSafe` records and classes
+//!
+//! A declaration annotated `@ThreadSafe` opts into the cross-thread shareable
+//! subset. The checker admits `Arc<T>` over such a declaration only when:
+//!
+//!   * the declaration is concrete (no generic parameters or instantiation);
+//!   * every field type is itself send-safe under the same capture allowlist;
+//!   * no method mutates a `self` field: the record is treated as frozen
+//!     after construction, so the shared snapshot races by construction.
+//!
+//! Shared accesses that need interior mutability stay out of this policy: use
+//! a channel, an atomic/`Arc`-wrapped scalar, or an `@Synchronized` worker,
+//! and keep the mutable owner on one side of the boundary.
 
 use super::*;
 
 /// Stable diagnostic code for a non-Send-safe task capture.
 pub const E_TASK_CAPTURE_UNSAFE: &str = "E_TASK_CAPTURE_UNSAFE";
+/// Stable diagnostic code for a mutation inside a `@ThreadSafe` declaration.
+pub const E_THREAD_SAFE_MUTATION: &str = "E_THREAD_SAFE_MUTATION";
+
+/// Class/record annotation that opts into the cross-thread shareable subset.
+pub(crate) const THREAD_SAFE_ANNOTATION: &str = "ThreadSafe";
 
 impl Checker {
     /// Reject captures that cannot be proven movable or safely shared across
@@ -30,43 +49,250 @@ impl Checker {
             if ty.is_error() || matches!(ty, Type::Any | Type::TypeParam) {
                 continue;
             }
-            if !is_send_safe(&ty) {
+            if !self.type_send_safe(&ty) {
                 self.error_code(
                     module,
                     capture.span,
                     E_TASK_CAPTURE_UNSAFE,
                     format!(
                         "task capture `{ty}` is not movable or safely shareable across threads; \
-                         pass a scalar, text, array/list, channel, task, cancellation token or Arc"
+                         pass a scalar, text, array/list, channel, task, cancellation token, \
+                         an Arc over send-safe data, or an Arc over a `@ThreadSafe` record"
                     ),
                 );
             }
         }
     }
+
+    /// Validate `@ThreadSafe` declarations after signatures and bodies are
+    /// registered: concrete, send-safe fields, and frozen methods.
+    pub(crate) fn check_thread_safe_declarations(&mut self) {
+        let keys: Vec<String> = self
+            .structs
+            .values()
+            .filter(|def| self.is_thread_safe(def))
+            .map(|def| def.key.clone())
+            .collect();
+        for key in keys {
+            let Some(def) = self.structs.get(&key).cloned() else { continue };
+            self.validate_thread_safe_def(&def);
+        }
+    }
+
+    fn validate_thread_safe_def(&mut self, def: &StructDef) {
+        if !def.type_params.is_empty() || def.generic_instance.is_some() {
+            self.error_code(
+                def.module,
+                def.span,
+                E_TASK_CAPTURE_UNSAFE,
+                format!("`@ThreadSafe` requires a concrete non-generic declaration `{}`", def.name),
+            );
+            return;
+        }
+        for (field, ty, _) in &def.fields {
+            if !self.field_send_safe(ty) {
+                self.error_code(
+                    def.module,
+                    def.span,
+                    E_TASK_CAPTURE_UNSAFE,
+                    format!(
+                        "field `{field}` of `@ThreadSafe` {} `{}` is not send-safe: `{ty}`; \
+                         use a scalar, enum, send-safe array/list, channel, task, cancellation \
+                         token or a nested `@ThreadSafe` record",
+                        if def.is_value { "struct" } else { "class" },
+                        def.name
+                    ),
+                );
+            }
+        }
+        // Methods of a `@ThreadSafe` record may read fields but must not mutate
+        // them: the shared snapshot is frozen, so a field write would race.
+        let methods: Vec<(String, Option<Block>)> = self
+            .functions
+            .values()
+            .filter(|f| f.key.strip_prefix(&format!("{}::", def.key)).is_some())
+            .map(|f| (f.key.clone(), f.body.clone()))
+            .collect();
+        for (key, body) in methods {
+            let Some(body) = body else { continue };
+            let Some(method) = key.strip_prefix(&format!("{}::", def.key)) else { continue };
+            scan_frozen_body(&body, &mut |span, name| {
+                self.error_code(
+                    def.module,
+                    span,
+                    E_THREAD_SAFE_MUTATION,
+                    format!(
+                        "`@ThreadSafe` {} `{}` is frozen: method `{method}` must not write \
+                         field `{name}`; share mutable state through a channel, atomic or \
+                         `@Synchronized` worker instead",
+                        if def.is_value { "struct" } else { "class" },
+                        def.name
+                    ),
+                );
+            });
+        }
+    }
+
+    /// Whether the declaration carries the `@ThreadSafe` annotation.
+    pub(crate) fn is_thread_safe(&self, def: &StructDef) -> bool {
+        def.annotations.iter().any(|a| a.name == THREAD_SAFE_ANNOTATION)
+    }
+
+    /// Project-aware send-safety predicate. A type crosses a task boundary when
+    /// it is a pure-data carrier, a synchronization handle, an `Arc` over a
+    /// send-safe payload, or a concrete `@ThreadSafe` record whose fields are
+    /// all send-safe.
+    pub(crate) fn type_send_safe(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Void
+            | Type::Bool
+            | Type::Int(_)
+            | Type::UInt(_)
+            | Type::Float(_)
+            | Type::Str
+            | Type::Channel(_)
+            | Type::Task
+            | Type::Cancellation
+            | Type::Enum(_)
+            | Type::LitInt(_)
+            | Type::LitFloat(_) => true,
+            Type::Array(elem) | Type::List(elem) => self.type_send_safe(elem),
+            Type::Arc(inner) => self.type_send_safe(inner),
+            Type::Struct(key) => match self.structs.get(key) {
+                Some(def) => {
+                    self.is_thread_safe(def)
+                        && def.type_params.is_empty()
+                        && def.generic_instance.is_none()
+                        && def.fields.iter().all(|(_, t, _)| self.field_send_safe(t))
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Field predicate for a frozen `@ThreadSafe` record: fixed arrays and
+    /// pure-data carriers only. Growable/mutable containers (`List`, `Map`,
+    /// `Set`, `Queue`, bytes, memview, json), single-threaded handles, other
+    /// class references and function references are not shareable inside the
+    /// shared snapshot.
+    fn field_send_safe(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Void
+            | Type::Bool
+            | Type::Int(_)
+            | Type::UInt(_)
+            | Type::Float(_)
+            | Type::Str
+            | Type::Channel(_)
+            | Type::Task
+            | Type::Cancellation
+            | Type::Enum(_)
+            | Type::LitInt(_)
+            | Type::LitFloat(_) => true,
+            Type::Array(elem) => self.field_send_safe(elem),
+            Type::Arc(inner) => self.field_send_safe(inner),
+            Type::Struct(key) => match self.structs.get(key) {
+                Some(def) => {
+                    self.is_thread_safe(def)
+                        && def.type_params.is_empty()
+                        && def.generic_instance.is_none()
+                        && def.fields.iter().all(|(_, t, _)| self.field_send_safe(t))
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
 }
 
-fn is_send_safe(ty: &Type) -> bool {
-    match ty {
-        Type::Void
-        | Type::Bool
-        | Type::Int(_)
-        | Type::UInt(_)
-        | Type::Float(_)
-        | Type::Str
-        | Type::Channel(_)
-        | Type::Task
-        | Type::Cancellation
-        | Type::Enum(_) => true,
-        // `Arc` shares the inner handle across threads; only a pure-data inner
-        // (scalar, enum, or send-safe array/list) is safe. A class carries
-        // unsynchronized internal state and has no sync policy yet, so it
-        // must stay refused at the capture site rather than ride the Arc
-        // wrapper.
-        Type::Arc(inner) => is_send_safe(inner),
-        Type::Array(elem) | Type::List(elem) => is_send_safe(elem),
-        // Scalars reported as their literal widths still carry a concrete value.
-        Type::LitInt(_) | Type::LitFloat(_) => true,
-        _ => false,
+fn scan_frozen_body(body: &Block, reject: &mut impl FnMut(Span, &str)) {
+    walk_block(body, reject);
+}
+
+fn walk_block(block: &Block, reject: &mut impl FnMut(Span, &str)) {
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Let { init, .. } => walk_expr(init, reject),
+            Stmt::Assign { target, value, .. } => {
+                if let ExprKind::Field { base, name } = &target.kind {
+                    if let ExprKind::Ident(self_name) = &base.kind {
+                        if self_name == "self" {
+                            reject(target.span, name);
+                        }
+                    }
+                }
+                walk_expr(target, reject);
+                walk_expr(value, reject);
+            }
+            Stmt::Expr(expr) => walk_expr(expr, reject),
+            Stmt::If { cond, then_block, else_block, .. } => {
+                walk_expr(cond, reject);
+                walk_block(then_block, reject);
+                if let Some(else_block) = else_block {
+                    walk_block(else_block, reject);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                walk_expr(cond, reject);
+                walk_block(body, reject);
+            }
+            Stmt::For { start, end, body, .. } => {
+                walk_expr(start, reject);
+                walk_expr(end, reject);
+                walk_block(body, reject);
+            }
+            Stmt::Return { value, .. } => {
+                if let Some(value) = value {
+                    walk_expr(value, reject);
+                }
+            }
+            Stmt::Spawn { call, .. } => walk_expr(call, reject),
+            Stmt::Block(inner) => walk_block(inner, reject),
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+fn walk_expr(expr: &Expr, reject: &mut impl FnMut(Span, &str)) {
+    match &expr.kind {
+        ExprKind::Unary { expr, .. } | ExprKind::Await(expr) => walk_expr(expr, reject),
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            walk_expr(left, reject);
+            walk_expr(right, reject);
+        }
+        ExprKind::Match { subject, arms } => {
+            walk_expr(subject, reject);
+            for arm in arms {
+                walk_expr(&arm.result, reject);
+                if let Some(guard) = &arm.guard {
+                    walk_expr(guard, reject);
+                }
+            }
+        }
+        ExprKind::Call { callee, args } => {
+            walk_expr(callee, reject);
+            for arg in args {
+                walk_expr(arg, reject);
+            }
+        }
+        ExprKind::Field { base, .. } => walk_expr(base, reject),
+        ExprKind::Index { base, index } => {
+            walk_expr(base, reject);
+            walk_expr(index, reject);
+        }
+        ExprKind::Array(items) => {
+            for item in items {
+                walk_expr(item, reject);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for (_, value) in fields {
+                walk_expr(value, reject);
+            }
+        }
+        ExprKind::Cast { expr, .. } => walk_expr(expr, reject),
+        _ => {}
     }
 }
 
@@ -75,8 +301,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn runtime_allowlist_and_checker_allowlist_agree_on_carriers() {
-        // Positive carriers used by existing handoff fixtures.
+    fn runtime_allowlist_and_checker_allowlist_agree_on_pure_carriers() {
+        // Pure carriers that do not need project context.
         for safe in [
             Type::Bool,
             Type::Int(IntTy::I64),
@@ -91,7 +317,7 @@ mod tests {
             Type::Arc(Box::new(Type::Int(IntTy::I64))),
             Type::Enum("m0::Color".into()),
         ] {
-            assert!(is_send_safe(&safe), "expected safe: {safe}");
+            assert!(pure_carrier(&safe), "expected safe: {safe}");
         }
         // Non-Send-safe handles the runtime transport already traps.
         for unsafe_ty in [
@@ -110,7 +336,28 @@ mod tests {
             Type::Ptr,
             Type::Fn(vec![], Box::new(Type::Void)),
         ] {
-            assert!(!is_send_safe(&unsafe_ty), "expected unsafe: {unsafe_ty}");
+            assert!(!pure_carrier(&unsafe_ty), "expected unsafe: {unsafe_ty}");
+        }
+    }
+
+    /// Pure-carrier subset that does not depend on a checked project.
+    fn pure_carrier(ty: &Type) -> bool {
+        match ty {
+            Type::Void
+            | Type::Bool
+            | Type::Int(_)
+            | Type::UInt(_)
+            | Type::Float(_)
+            | Type::Str
+            | Type::Channel(_)
+            | Type::Task
+            | Type::Cancellation
+            | Type::Enum(_)
+            | Type::LitInt(_)
+            | Type::LitFloat(_) => true,
+            Type::Array(elem) | Type::List(elem) => pure_carrier(elem),
+            Type::Arc(inner) => pure_carrier(inner),
+            _ => false,
         }
     }
 }

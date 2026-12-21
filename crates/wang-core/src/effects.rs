@@ -9,6 +9,9 @@ use crate::ir::{Code, Float32Arithmetic, Integer, SimdEffect};
 use crate::source::{Diagnostic, SourceFile};
 use crate::types::{IntTy, Type};
 
+/// Record/class-level annotation owned by the task capture-safety pass.
+const THREAD_SAFE_ANNOTATION: &str = "ThreadSafe";
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Effect {
     NoAlloc,
@@ -98,7 +101,9 @@ pub(crate) fn unexecutable_class_member_contracts(
     source: &Arc<SourceFile>,
     decl: &StructDecl,
 ) -> Vec<Diagnostic> {
-    decl.fields.iter().flat_map(|field| &field.annotations)
+    decl.annotations.iter()
+        .filter(|a| a.name != THREAD_SAFE_ANNOTATION)
+        .chain(decl.fields.iter().flat_map(|field| &field.annotations))
         .chain(decl.methods.iter().flat_map(|method| &method.annotations))
         .filter_map(|annotation| Contract::named(&annotation.name)
             .map(|contract| contract.target_problem(source, annotation)))
@@ -128,7 +133,16 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         pass.annotations(global.module, &global.annotations, None);
     }
     for def in project.structs.values() {
-        pass.annotations(def.module, &def.annotations, None);
+        // `@ThreadSafe` on a record/class declaration is owned by the task
+        // capture-safety pass (frozen send-safe record), not the effect
+        // contract checker. Method/field-level `@ThreadSafe` stays unsupported.
+        let decl: Vec<Annotation> = def
+            .annotations
+            .iter()
+            .filter(|a| a.name != THREAD_SAFE_ANNOTATION)
+            .cloned()
+            .collect();
+        pass.annotations(def.module, &decl, None);
         for (_, _, annotations) in &def.fields {
             pass.annotations(def.module, annotations, None);
         }

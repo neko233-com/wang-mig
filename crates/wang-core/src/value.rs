@@ -79,6 +79,11 @@ pub struct MemView {
 /// Send-safe payload carried across threads inside an `arc<T>`. Mirrors the
 /// scalar/array subset the scheduler already allows between worker VMs; mutable
 /// containers and object handles are not shareable across threads in S1.
+///
+/// A checked `@ThreadSafe` record/class snapshots into [`Shared::Object`]:
+/// fields are send-safe by checker policy and the record is frozen, so the
+/// snapshot races by construction. Runtime resource objects (channel, task,
+/// cancellation token) stay opaque handles and are not serialized here.
 #[derive(Clone, Debug)]
 pub enum Shared {
     Void,
@@ -87,6 +92,12 @@ pub enum Shared {
     Float(f64),
     Str(String),
     Array(Vec<Shared>),
+    /// Frozen `@ThreadSafe` record/class snapshot: qualified key plus
+    /// send-safe field values.
+    Object { key: String, fields: Vec<(String, Shared)> },
+    /// Nested cross-thread handle sharing the same control block as the outer
+    /// `arc<T>`.
+    Arc(Arc<Mutex<Shared>>),
 }
 
 impl Shared {
@@ -105,9 +116,28 @@ impl Shared {
                     .map(Shared::from_value)
                     .collect::<Result<Vec<_>, _>>()?,
             ),
+            Value::Arc(owner) => Shared::Arc(Arc::clone(owner)),
+            Value::Obj(object) => {
+                let object = object
+                    .try_borrow()
+                    .map_err(|_| "`arc` payload object is already mutably borrowed")?;
+                if object.is_runtime_resource() || object.key.is_empty() {
+                    return Err(format!(
+                        "`arc` can only carry copyable scalars, arrays or a frozen `@ThreadSafe` \
+                         record, found `{}`",
+                        object.name
+                    ));
+                }
+                let mut fields = Vec::with_capacity(object.fields.len());
+                for (name, field) in &object.fields {
+                    fields.push((name.clone(), Shared::from_value(field)?));
+                }
+                Shared::Object { key: object.key.clone(), fields }
+            }
             other => {
                 return Err(format!(
-                    "`arc` can only carry copyable scalars or arrays, found `{}`",
+                    "`arc` can only carry copyable scalars, arrays or a frozen `@ThreadSafe` \
+                     record, found `{}`",
                     other.type_name()
                 ))
             }
@@ -124,6 +154,15 @@ impl Shared {
             Shared::Array(items) => {
                 Value::array(items.into_iter().map(Shared::into_value).collect())
             }
+            Shared::Arc(owner) => Value::Arc(owner),
+            Shared::Object { key, fields } => Value::obj(Obj {
+                name: key.rsplit("::").next().unwrap_or(&key).to_string(),
+                key,
+                fields: fields
+                    .into_iter()
+                    .map(|(name, field)| (name, field.into_value()))
+                    .collect(),
+            }),
         }
     }
 }
