@@ -1,13 +1,14 @@
-//! Storage boundary for `Option<Rc<Class>>` / `Weak<Class>.Upgrade()` results.
+//! Storage boundary for the class-lane `Option<Rc<Class>>` / `Weak<Class>.Upgrade()`
+//! carrier.
 //!
 //! The optional owning strong reference follows the ordinary free-function
-//! ownership rules: it may live in a local, a plain parameter, a returned
-//! optional, a generic free function signature or an annotated free function
-//! signature. It is refused with `E_OPTION_CONTEXT` wherever the native AOT
-//! backend cannot retain/release the optional strong reference through the
-//! slot's lifetime: class fields, module globals, sequence elements, extern and
-//! entry signatures, and async signatures. The checked weak/strong class ring
-//! keeps working on the VM.
+//! ownership rules and may live in a local, a plain parameter, a returned
+//! optional, a generic or annotated free-function signature, an async/worker
+//! frame, a class field, a module global, or a list element. It is refused
+//! with `E_OPTION_CONTEXT` only where the host ABI carries no ownership or GC
+//! rules (extern and entry signatures) or where a fixed array provides inline
+//! scalar slots. The inline `Option<rc<int64>>` carrier keeps its own stricter
+//! placement rules.
 
 use std::sync::Arc;
 
@@ -30,35 +31,8 @@ fn rejects_option_class(source: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// Rejected storage contexts.
+// Rejected storage / crossing contexts.
 // ---------------------------------------------------------------------------
-
-#[test]
-fn option_class_in_class_field_is_rejected() {
-    rejects_option_class(
-        "class A { n: int32; }
-         class Holder { child: Option<Rc<A>>; }
-         fn main() {}",
-    );
-}
-
-#[test]
-fn option_class_in_global_storage_is_rejected() {
-    rejects_option_class(
-        "class A { n: int32; }
-         var g: Option<Rc<A>> = Option.None();
-         fn main() {}",
-    );
-}
-
-#[test]
-fn option_class_in_array_is_rejected() {
-    rejects_option_class(
-        "class A { n: int32; }
-         fn f(x: [Option<Rc<A>>]) {}
-         fn main() {}",
-    );
-}
 
 #[test]
 fn option_class_in_extern_signature_is_rejected() {
@@ -78,10 +52,18 @@ fn option_class_in_entry_signature_is_rejected() {
 }
 
 #[test]
-fn option_class_in_async_signature_is_rejected() {
+fn option_class_in_fixed_array_is_rejected() {
     rejects_option_class(
         "class A { n: int32; }
-         async fn f(x: Option<Rc<A>>) {}
+         fn f(x: [Option<Rc<A>>]) {}
+         fn main() {}",
+    );
+}
+
+#[test]
+fn inline_rc_option_in_class_field_still_rejected() {
+    rejects_option_class(
+        "class Cell { h: Option<rc<int64>>; }
          fn main() {}",
     );
 }
@@ -94,12 +76,12 @@ fn option_class_in_async_signature_is_rejected() {
 fn option_class_in_local_and_plain_parameter_is_admitted() {
     checked(
         "class A { n: int32; }
-         fn param_ok(x: Option<Rc<A>>) {}
+         fn relay(x: Option<Rc<A>>) -> Option<Rc<A>> { return x; }
          fn main() {
              let owner = Rc.New(new A { n: 1 });
              let w = owner.Downgrade();
-             let strong = w.Upgrade();
-             param_ok(strong);
+             let back = relay(w.Upgrade());
+             let _ = back;
          }",
     );
 }
@@ -111,8 +93,8 @@ fn option_class_in_generic_signature_is_admitted() {
          fn generic_id<T>(x: Option<Rc<A>>) -> Option<Rc<A>> { return x; }
          fn main() {
              let owner = Rc.New(new A { n: 1 });
-             let strong = owner.Downgrade().Upgrade();
-             let back = generic_id(strong);
+             let w = owner.Downgrade();
+             let back = generic_id(w.Upgrade());
              let _ = back;
          }",
     );
@@ -126,10 +108,48 @@ fn option_class_in_annotated_signature_is_admitted() {
          fn passthrough(x: Option<Rc<A>>) -> Option<Rc<A>> { return x; }
          fn main() {
              let owner = Rc.New(new A { n: 1 });
-             let strong = owner.Downgrade().Upgrade();
-             let back = passthrough(strong);
+             let w = owner.Downgrade();
+             let back = passthrough(w.Upgrade());
              let _ = back;
          }",
+    );
+}
+
+#[test]
+fn option_class_in_async_signature_is_admitted() {
+    checked(
+        "class A { n: int32; }
+         async fn consume(x: Option<Rc<A>>) -> int32 {
+             return match (x) { Option.Some(v) => v.Get().n, Option.None() => -1 };
+         }
+         fn main() {}",
+    );
+}
+
+#[test]
+fn option_class_in_class_field_is_admitted() {
+    checked(
+        "class A { n: int32; }
+         class Holder { child: Option<Rc<A>>; }
+         fn main() {}",
+    );
+}
+
+#[test]
+fn option_class_in_global_is_admitted() {
+    checked(
+        "class A { n: int32; }
+         var g: Option<Rc<A>> = Option.None();
+         fn main() {}",
+    );
+}
+
+#[test]
+fn option_class_in_list_element_is_admitted() {
+    checked(
+        "class A { n: int32; }
+         fn push(list: List<Option<Rc<A>>>, x: Option<Rc<A>>) { list.Push(x); }
+         fn main() {}",
     );
 }
 

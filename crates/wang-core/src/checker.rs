@@ -1674,9 +1674,12 @@ impl Checker {
                     self.reject_sum(module, field.span, layout, "class fields");
                 }
             }
-            if ty.owns_rc_handle() {
+            // Inline `Option<rc<int64>>` strong options cannot sit in a class
+            // field; the class-lane `Option<Rc<Class>>` carries a one-word
+            // handle that the field slot retains/releases on overwrite.
+            if ty.owns_rc_handle() && ty.rc_option_handle().is_none() {
                 self.error_code(module, field.span, "E_OPTION_CONTEXT",
-                    "an optional strong reference cannot be stored in a class field: the native AOT backend retains/releases only lexical ownership slots, so field overwrite and object retirement cannot balance the optional strong handle");
+                    "an inline optional strong reference cannot be stored in a class field; keep it in a local or parameter");
             }
             if ty.contains_payload_enum() {
                 self.error_code(module, field.span, "E_PAYLOAD_ENUM_CONTEXT",
@@ -1990,12 +1993,9 @@ impl Checker {
                 if crosses_host_boundary {
                     self.error_code(module, decl.span, "E_OPTION_CONTEXT",
                         "an optional class reference cannot cross an extern or entry signature; the C ABI carries no ownership or GC rules, so a strong handle cannot cross the host boundary");
-                } else if decl.is_async {
-                    self.error_code(module, decl.span, "E_OPTION_CONTEXT",
-                        "an optional strong reference cannot cross an async signature; the native await frame does not retain/release the optional handle across suspension");
                 }
-                // Generic and annotated functions keep the ordinary free-function
-                // ownership rules: the optional strong reference moves into the
+                // Generic, annotated and async functions keep the ordinary free-function
+                // ownership rules: the optional strong reference moves into the frame
                 // parameter scope, and a returned optional moves out.
             }
         }
@@ -2152,10 +2152,6 @@ impl Checker {
             }
             if let Some(family) = ty.inline_sum().or_else(|| g.ty.inline_sum()) {
                 self.reject_sum(g.module, g.span, family, "global storage");
-            }
-            if ty.owns_rc_handle() || g.ty.owns_rc_handle() {
-                self.error_code(g.module, g.span, "E_OPTION_CONTEXT",
-                    "an optional strong reference cannot be stored in a global: the native AOT backend rejects global ownership handles and has no finalization for reassignment or exit");
             }
             if ty.contains_simd128() || g.ty.contains_simd128() {
                 self.error(g.module, g.span, "globals cannot contain SIMD vectors (`int32x4` or `float32x4`)");
@@ -2477,7 +2473,7 @@ impl Checker {
                 let inner_ty = self.resolve_slot_type(inner, module);
                 if inner_ty.owns_rc_handle() {
                     self.error_code(module, tr.span, "E_OPTION_CONTEXT",
-                        "an optional reference cannot be stored in an array");
+                        "a fixed array stores inline scalar slots; keep an optional strong reference in a List, class field or global instead");
                     return Type::Error;
                 }
                 if let Some(family) = inner_ty.inline_sum() {

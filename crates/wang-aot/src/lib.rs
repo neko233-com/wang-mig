@@ -1756,9 +1756,6 @@ impl<'a> AotCompiler<'a> {
         // Reset before evaluating initializers: an earlier initializer can read
         // the default of a later declaration, including in subsequent tests.
         for g in &defs {
-            if drop_op(&g.ty).is_some() {
-                return Err("AOT does not support global ownership handles".into());
-            }
             let default = match &g.ty {
                 // A default byte buffer uses the same fresh handle as b"".
                 // Earlier initializers can retain it across a later store.
@@ -1780,14 +1777,30 @@ impl<'a> AotCompiler<'a> {
             let Some(expr) = &g.init else { continue };
             let ct = cl_type(&g.ty)?.ok_or("void global")?;
             state.source_module = Some(g.module);
-            let value = self.expr(builder, &mut state, expr)?;
-            let value = self.coerce(builder, value, ct);
+            let raw = self.expr(builder, &mut state, expr)?;
+            let value = match drop_op(&g.ty) {
+                Some(op) => self.own_result(builder, expr, raw, op)?,
+                None => self.coerce(builder, raw, ct),
+            };
             let address = self.global_address(builder, &g.key)?;
             builder.ins().store(MemFlagsData::trusted(), value, address, 0);
         }
         if let Some(done) = state.test_init_exit {
             builder.ins().jump(done, &[]);
             builder.switch_to_block(done);
+        }
+        Ok(())
+    }
+
+    /// Release the strong reference held by each ownership global, so a global
+    /// handle does not outlive the entry frame or the current test case.
+    fn release_globals(&mut self, builder: &mut FunctionBuilder) -> Result<(), String> {
+        for g in self.program.globals.values() {
+            let Some(op) = drop_op(&g.ty) else { continue };
+            if !self.global_slots.contains_key(&g.key) { continue }
+            let address = self.global_address(builder, &g.key)?;
+            let handle = builder.ins().load(types::I64, MemFlagsData::trusted(), address, 0);
+            self.own(builder, op, handle, None);
         }
         Ok(())
     }
@@ -2255,6 +2268,7 @@ impl<'a> AotCompiler<'a> {
             };
             // Typed observe already retired the only permitted physical worker.
             if self.typed_plan.is_none() { self.drain_workers(&mut builder); }
+            self.release_globals(&mut builder)?;
             builder.ins().return_(&[code]);
             builder.seal_all_blocks();
             builder.finalize(self.module.target_config());
@@ -2302,6 +2316,7 @@ impl<'a> AotCompiler<'a> {
                     self.call_runtime(&mut builder, self.runtime.mock_clear, &[]);
                 }
                 self.call_runtime(&mut builder, self.runtime.test_begin, &[]);
+                self.release_globals(&mut builder)?;
                 self.init_globals(&mut builder)?;
                 let (func_id, _) = self
                     .funcs
@@ -2376,7 +2391,9 @@ impl<'a> AotCompiler<'a> {
         }
         match (&expr.kind, op) {
             (ExprKind::Call { .. } | ExprKind::Match { .. }, _) => Ok(value),
-            (ExprKind::Ident(_), 222) => Ok(self.own(builder, 221, value, None)),
+            (ExprKind::Ident(_) | ExprKind::Field { .. } | ExprKind::Index { .. }, 222) => {
+                Ok(self.own(builder, 221, value, None))
+            }
             (ExprKind::Ident(_), 224) => Ok(self.own(builder, 223, value, None)),
             _ => Err("AOT does not support aliasing this ownership handle".into()),
         }
@@ -3097,12 +3114,21 @@ impl<'a> AotCompiler<'a> {
                 state.mark_unique(builder, var, fresh);
             }
             Place::Global { module, name } => {
-                let value = self.assignment_value(builder, state, store)?;
                 let address = self.global_address(builder, &format!("m{module}::{name}"))?;
                 let target_ct = self.register_type(&store.ty)?.ok_or("AOT void global")?;
-                let value = Self::normalize_number(builder, value, &store.ty);
-                let value = self.coerce(builder, value, target_ct);
-                builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+                if let Some(drop) = drop_op(&store.ty) {
+                    let previous = builder.ins().load(types::I64, MemFlagsData::trusted(), address, 0);
+                    self.own(builder, drop, previous, None);
+                    let raw = self.assignment_value(builder, state, store)?;
+                    let value = self.own_result(builder, &store.rhs, raw, drop)?;
+                    let value = self.coerce(builder, value, target_ct);
+                    builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+                } else {
+                    let value = self.assignment_value(builder, state, store)?;
+                    let value = Self::normalize_number(builder, value, &store.ty);
+                    let value = self.coerce(builder, value, target_ct);
+                    builder.ins().store(MemFlagsData::trusted(), value, address, 0);
+                }
             }
             Place::Field { base, name } => {
                 let raw = self.assignment_value(builder, state, store)?;

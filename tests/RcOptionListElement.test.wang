@@ -1,0 +1,21 @@
+// Probe: List<Option<Rc<A>>> element push / read back.
+class A { n: int32; }
+
+@Test
+fn probe_list() {
+    let a = Rc.New(new A { n: 7 });
+    let w = a.Downgrade();
+    let list: List<Option<Rc<A>>> = List.New();
+    list.Push(w.Upgrade());
+    AssertEq(w.StrongCount(), 2);
+    let v = match (list.Get(0)) {
+        Option.Some(x) => x.Get().n,
+        Option.None() => -1,
+    };
+    AssertEq(v, 7);
+}
+
+fn main() {
+    probe_list();
+    Io.Println("probe list ok");
+}

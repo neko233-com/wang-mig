@@ -1,0 +1,31 @@
+// Probe: async signature Option<Rc<A>> crosses the task frame, suspend and resume;
+// the frame retains the optional strong reference across the await and releases it
+// on completion.
+class A { n: int32; }
+
+async fn idle() -> int32 {
+    return 1;
+}
+
+async fn consume(x: Option<Rc<A>>, w: Weak<A>) -> int32 {
+    let _ = await idle();
+    AssertEq(w.StrongCount(), 2);
+    return match (x) {
+        Option.Some(v) => v.Get().n,
+        Option.None() => -1,
+    };
+}
+
+@Test
+async fn probe_async() {
+    let a = Rc.New(new A { n: 7 });
+    let w = a.Downgrade();
+    let v = await consume(w.Upgrade(), w);
+    AssertEq(v, 7);
+    AssertEq(w.StrongCount(), 1);
+}
+
+fn main() {
+    probe_async();
+    Io.Println("probe async ok");
+}

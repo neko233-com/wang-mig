@@ -1,0 +1,32 @@
+// Probe: class field Option<Rc<A>> — construct Some via Upgrade, read back, reassign
+// None, reassign Some; assert strong count drops on overwrite.
+class A { n: int32; }
+
+class Holder { child: Option<Rc<A>>; }
+
+fn read_child(h: Holder) -> int32 {
+    return match (h.child) {
+        Option.Some(x) => x.Get().n,
+        Option.None() => -1,
+    };
+}
+
+@Test
+fn probe_field() {
+    let a = Rc.New(new A { n: 7 });
+    let w = a.Downgrade();
+    AssertEq(w.StrongCount(), 1);
+    let h = new Holder { child: w.Upgrade() };
+    AssertEq(w.StrongCount(), 2);
+    AssertEq(read_child(h), 7);
+    h.child = Option.None();
+    AssertEq(w.StrongCount(), 1);
+    h.child = w.Upgrade();
+    AssertEq(w.StrongCount(), 2);
+    AssertEq(read_child(h), 7);
+}
+
+fn main() {
+    probe_field();
+    Io.Println("probe field ok");
+}

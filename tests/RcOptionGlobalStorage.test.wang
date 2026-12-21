@@ -1,0 +1,32 @@
+// Probe: module global Option<Rc<A>> — init None, assign Some, read back, reassign
+// None, reassign Some; assert strong count drops on overwrite.
+class A { n: int32; }
+
+var g: Option<Rc<A>> = Option.None();
+
+fn read_global() -> int32 {
+    return match (g) {
+        Option.Some(x) => x.Get().n,
+        Option.None() => -1,
+    };
+}
+
+@Test
+fn probe_global() {
+    let a = Rc.New(new A { n: 7 });
+    let w = a.Downgrade();
+    AssertEq(w.StrongCount(), 1);
+    g = w.Upgrade();
+    AssertEq(w.StrongCount(), 2);
+    AssertEq(read_global(), 7);
+    g = Option.None();
+    AssertEq(w.StrongCount(), 1);
+    g = w.Upgrade();
+    AssertEq(w.StrongCount(), 2);
+    AssertEq(read_global(), 7);
+}
+
+fn main() {
+    probe_global();
+    Io.Println("probe global ok");
+}
