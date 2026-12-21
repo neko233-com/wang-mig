@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use wang_core::hybrid::Lib2Image;
+use wang_core::hybrid::{Lib2Image, WBC_MAGIC};
 use wang_core::wanglib::ArchiveTarget;
 
 const CLI: &str = env!("CARGO_BIN_EXE_wang");
@@ -72,7 +72,7 @@ fn format_two_writes_decodable_hybrid_image() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("lib2.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x02", "wanglib/2 magic");
+    assert_eq!(&bytes[..8], WBC_MAGIC.as_slice(), "wanglib/2 magic");
     let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
     assert_eq!(image.target, ArchiveTarget::Server);
     assert!(!image.code.methods.is_empty(), "lowered methods present");
@@ -116,7 +116,7 @@ fn default_format_is_wanglib2() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("lib1.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x02", "default must be wanglib/2");
+    assert_eq!(&bytes[..8], WBC_MAGIC.as_slice(), "default must be wanglib/2");
     let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
     assert!(!image.code.methods.is_empty(), "lowered methods present");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -132,7 +132,7 @@ fn build_mode_lib_default_format_is_wanglib2() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("b.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x02", "default must be wanglib/2");
+    assert_eq!(&bytes[..8], WBC_MAGIC.as_slice(), "default must be wanglib/2");
     let sidecar = fs::read(scratch.0.join("b.pack.json")).unwrap();
     let doc: serde_json::Value = serde_json::from_slice(&sidecar).expect("pack.json is valid JSON");
     assert_eq!(doc["archive_format"], 2);
@@ -156,7 +156,7 @@ fn format_two_server_target_writes_hybrid_image() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("server.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x02", "wanglib/2 magic");
+    assert_eq!(&bytes[..8], WBC_MAGIC.as_slice(), "wanglib/2 magic");
     let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
     assert_eq!(image.target, ArchiveTarget::Server);
 }
@@ -210,7 +210,7 @@ fn build_command_lib_format_two_writes_hybrid_image() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
     let bytes = fs::read(scratch.0.join("b.wanglib")).unwrap();
-    assert_eq!(&bytes[..8], b"WANGLIB\x02", "wanglib/2 magic");
+    assert_eq!(&bytes[..8], WBC_MAGIC.as_slice(), "wanglib/2 magic");
     let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
     assert_eq!(image.target, ArchiveTarget::Server);
 
