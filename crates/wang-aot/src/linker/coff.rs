@@ -157,6 +157,10 @@ fn builtin_stub(name: &str) -> Option<&'static [u8]> {
         // the only references live in unreferenced COMDATs, so a constant-zero
         // local stub keeps the image loadable without pulling a phantom import.
         "__isa_available" => Some(&[0x31, 0xc0, 0xc3]),
+        // MSVC's floating-point marker. Like `__isa_available` it is a compiler
+        // bookkeeping symbol with no body; a zero local stub avoids a phantom
+        // kernel32 import that the loader cannot resolve.
+        "_fltused" => Some(&[0x31, 0xc0, 0xc3]),
         _ => None,
     }
 }
@@ -198,7 +202,8 @@ fn dll_for(symbol: &str) -> &'static str {
         "NtCreateFile" | "NtReadFile" | "NtWriteFile" | "NtClose" | "NtQueryInformationProcess" => "ntdll.dll",
         // msvcrt.dll math entry points referenced by the AOT runtime wrappers.
         "sqrt" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
-        | "exp" | "log" | "floor" | "ceil" | "fabs" | "pow" | "hypot" => "msvcrt.dll",
+        | "exp" | "log" | "floor" | "ceil" | "fabs" | "pow" | "hypot"
+        | "strtol" | "strtoll" => "msvcrt.dll",
         // kernel32.dll covers the default fallback: stdio/process/handle/thread/
         // timing, virtual memory, SEH helpers (AddVectoredExceptionHandler, ...),
         // and the api-ms-win-crt-* CRT forwarders resolve through the system
@@ -1958,6 +1963,7 @@ mod dll_classify_test {
         assert_eq!(dll_for("sqrt"), "msvcrt.dll");
         assert_eq!(dll_for("floor"), "msvcrt.dll");
         assert_eq!(dll_for("atan2"), "msvcrt.dll");
+        assert_eq!(dll_for("strtol"), "msvcrt.dll");
     }
 
     #[test]
