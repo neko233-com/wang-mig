@@ -474,7 +474,7 @@ host-function callbacks today.
 
 ## Mobile: Android and iOS
 
-`wang build-lib --target android|ios` writes platform metadata into the `.wanglib` header. Source bridges live in `mobile/android` (Kotlin + JNI C) and `mobile/ios` (Swift + bridging header) over the `wang-host` C ABI. The app must build them with NDK/Xcode, embed the VM, and implement module installation, signing, and rollback.
+`wang build-lib --format 1 --target android|ios` writes platform metadata into the source `.wanglib` header consumed by the path-based host ABI. The default `wanglib/2` hybrid container is not yet a full-program `wang_host_run` image because complete WBC entry lowering is still in progress. Source bridges live in `mobile/android` (Kotlin + JNI C) and `mobile/ios` (Swift + bridging header) over the `wang-host` C ABI. The app must build them with NDK/Xcode, embed the VM, and implement module installation, signing, and rollback.
 
 Platform compliance is a hard design constraint:
 

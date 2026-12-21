@@ -200,6 +200,12 @@ fn verify(
     })
 }
 
+fn looks_like_json_cold_body(body: &[u8]) -> bool {
+    body.iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|token| *token == b'{')
+}
+
 fn read_once(
     mut file: File,
     profile: Option<&str>,
@@ -214,6 +220,12 @@ fn read_once(
         }
         file.take((LIMIT + 1 - COLD.len()) as u64)
             .read_to_end(&mut bytes).map_err(|e| OpenFailure::typed("E_ARCHIVE_TYPED_IO", e.to_string()))?;
+        let json_body = bytes.get(COLD.len()..).unwrap_or_default();
+        if !looks_like_json_cold_body(json_body) {
+            return Err(OpenFailure::Legacy(
+                super::HYBRID_V2_SOURCE_HOST_UNSUPPORTED.to_string(),
+            ));
+        }
         return verify(&bytes, &ceiling(), allow_deadline, host_policy);
     }
     if bytes.as_slice() == MAGIC {
@@ -525,4 +537,16 @@ fn main() -> int32 {
         assert!(diagnostics[0].span.is_none());
     }
 
+}
+
+#[cfg(test)]
+mod format_dispatch_tests {
+    use super::looks_like_json_cold_body;
+
+    #[test]
+    fn json_detection_skips_whitespace_and_rejects_binary_abi_header() {
+        assert!(looks_like_json_cold_body(b"\n  {\"format\":\"wanglib/2\"}"));
+        assert!(!looks_like_json_cold_body(&[1, 0, 0, 0, 3, 0, 0, 0]));
+        assert!(!looks_like_json_cold_body(b""));
+    }
 }

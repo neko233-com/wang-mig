@@ -64,6 +64,7 @@ pub fn publish_native_session_report(
 }
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
+pub(crate) const HYBRID_V2_SOURCE_HOST_UNSUPPORTED: &str = "wanglib/2 hybrid images are not runnable by the source-archive host yet; build the path/mobile host entry with `wang build-lib --format 1` until full WBC entry lowering lands";
 pub const ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -640,6 +641,9 @@ impl LibPackage {
 }
 
 fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {
+    if bytes.len() >= 8 && &bytes[..8] == b"WANGLIB\x02" {
+        return Err(HYBRID_V2_SOURCE_HOST_UNSUPPORTED.to_string());
+    }
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         return Err("not a Wang library (bad WANGLIB magic)".to_string());
     }
@@ -956,5 +960,23 @@ fn main() {
         assert!(got[0] < 12);
         assert_eq!(got, vec![got[0]; 1024 * 256 + usize::from(got[0])]);
         assert_eq!(case.names(), ["artifact.wanglib"]);
+    }
+}
+
+#[cfg(test)]
+mod format_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_v2_is_not_reported_as_corrupt_v1_json() {
+        let Err(error) = open_bytes_for_consumer(
+            b"WANGLIB\x02binary-hybrid-payload",
+            ArchiveConsumer::NativePlugin,
+        ) else {
+            panic!("hybrid v2 must not enter the v1 source archive parser");
+        };
+
+        assert!(error.contains("wanglib/2"), "{error}");
+        assert!(error.contains("--format 1"), "{error}");
     }
 }

@@ -451,7 +451,7 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 
 ## 移动端：Android 与 iOS
 
-`wang build-lib --target android|ios` 会把平台元数据写进 `.wanglib` 头。桥接源码在 `mobile/android`（Kotlin + JNI C）与 `mobile/ios`（Swift + bridging header），走 `wang-host` C ABI；App 需用 NDK/Xcode 构建，嵌入 VM，并实现模块安装、签名与回滚。
+路径型宿主 ABI 当前使用 `wang build-lib --format 1 --target android|ios` 生成的源码归档；默认 `wanglib/2` 混合容器尚未成为可由 `wang_host_run` 直接运行的完整程序镜像（完整 WBC 入口降级仍在进行）。桥接源码在 `mobile/android`（Kotlin + JNI C）与 `mobile/ios`（Swift + bridging header），走 `wang-host` C ABI；App 需用 NDK/Xcode 构建，嵌入 VM，并实现模块安装、签名与回滚。
 
 平台合规是硬约束：
 

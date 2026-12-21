@@ -6,9 +6,15 @@ capability, not a recommendation to ship downloaded feature code. Mobile
 release defaults and real-device verification are tracked separately.
 
 ```powershell
-wang build-lib . --target android -o build/android/game.wanglib
-wang build-lib . --target ios     -o build/ios/game.wanglib
+wang build-lib . --format 1 --target android -o build/android/game.wanglib
+wang build-lib . --format 1 --target ios     -o build/ios/game.wanglib
 ```
+
+The path-based `wang_host_run` / `wang_host_run_watch` ABI currently executes
+the checked `wanglib/1` source archive. It rejects binary `wanglib/2` images
+with an actionable error; `wanglib/2` is the hybrid scalar-image container and
+full program/WBC entry execution is not connected to this host yet. Do not use
+the default format for the mobile run/watch smoke until that work lands.
 
 ## Archive contract
 
