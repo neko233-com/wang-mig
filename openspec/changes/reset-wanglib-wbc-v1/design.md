@@ -28,8 +28,9 @@
 
 - WBC + WangMeta + 解释器承担 HybridCLR 的可移植热更 IL/元数据角色。
 - Cranelift/native backend 承担 IL2CPP 式 AOT 性能角色，但 WBC 是兼容基线。
-- 泛型、GC、异常、async、热更代际和宿主句柄使用 Wang 自己的运行时模型，不引入 C# assembly/metadata 历史包袱。
-- iOS 下载热更以 WBC 为主；native slab 随 App 本体签名发布。
+- 泛型、异常、async、热更代际和宿主句柄使用 Wang 自己的运行时模型，不引入 C# assembly/metadata 历史包袱。v1 不实现 tracing GC、GC stackmap 或 STW safepoint；`Ref(u64)` 是宿主对象表句柄，统一帧表只描述调用帧、异常展开和未来 ARC/确定性析构所需的句柄释放槽。
+- iOS/macOS 下载热更以纯解释 WBC 为主；native slab 只随 App 本体签名发布，热更通道不得携带原生代码、动态库、JIT 映像或可执行内存段。
+- Wang 核心不绑定通用下载器或游戏资源分包器。BlackEngine 与各平台层可按 YooAsset 类方案、原生资源系统或微信/抖音小游戏平台包实现下载、缓存、分包、断点续传和跨语言绑定（如小游戏侧 `BlackEngine-{libName}`）；任何来源的更新进入 Wang 运行时前都必须通过同一签名、解密、ABI、能力、epoch 与 anti-rollback 门禁。
 
 ## 迁移与删除门槛
 

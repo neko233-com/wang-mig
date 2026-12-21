@@ -8,8 +8,11 @@
 ## 2. 运行时与 lowering
 
 - [ ] 实现模块、函数、类型、常量池、导入、异常和 async 恢复表。
+  - 已落地：WBC 常量池支持 UTF-8 字符串（tag=2，长度前缀，上限 16 MiB），解释器经 `VmHost::intern_string` 转为对象句柄；`HybridHost` 句柄表按字符串驻留并在句柄失效后重建。
+  - 已落地：异常表按 try 区间和表序匹配 typed catch / catch-all；类型判定走 `VmHost::exception_is_type`，`CallLocal` 捕获被调方 `Thrown` 并在调用点展开。当前 `HybridHost` 支持精确类型与直接接口匹配，父类链、finally/rethrow、异常边数据流和 IR lowering 未完成。
 - [ ] 建立 IR → WBC 函数级 lowering 与加载期验证器。
 - [ ] 接通字符串、集合、class、接口、闭包、异常、JSON/YAML、Task/调度能力。
+  - 字符串目前仅闭合常量池/驻留句柄；字符串操作、集合字面量、class/接口/闭包/泛型/反射 WangMeta 仍未完成。
 - [ ] WBC 与当前 VM 做 Tour、错误、堆栈、取消、热更状态差分测试。
 - [ ] host/embed/watch/build-bin 迁移到 WBC 加载入口。
 
@@ -18,6 +21,8 @@
 - [ ] 定义 native slab target/ABI/布局匹配和 WBC fallback。
 - [ ] release 移动构建启用严格模式：未完整 WBC lowering 即失败。
 - [ ] 固化 iOS Simulator 与 Android emulator/APK/JNI 验证脚本和性能基准。
+- [ ] 线上热更只接受签名 WBC/WangMeta/资源与严格 ABI、epoch、anti-rollback 校验；native slab、JIT 映像和下载代码不得进入热更包。
+- [ ] 通用下载器、CDN、分包、断点续传和平台资源对接不由 Wang 核心强制实现：BlackEngine/平台层可按 YooAsset 类方案及微信/抖音小游戏包机制实现；跨语言绑定产物按平台命名（如 `BlackEngine-{libName}`），进入 Wang 运行时前仍必须通过同一 WBC 安全门禁。
 
 ## 4. 旧实现删除
 
