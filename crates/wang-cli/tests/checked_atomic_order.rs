@@ -89,8 +89,7 @@ fn invalid_public_order_aborts_both_standalone_paths_before_the_tail() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
         assert!(output.stdout.is_empty(), "{output:?}");
         let stderr = std::str::from_utf8(&output.stderr).unwrap();
-        assert!(stderr.contains("[InvalidArgument]"), "{output:?}");
-        assert!(stderr.contains("invalid memory order for atomic store"), "{output:?}");
+        assert!(stderr.contains("[InvalidArgument] invalid memory order for atomic store"), "{output:?}");
     }
 }
 
@@ -116,7 +115,7 @@ fn raw_atomic_hooks_require_arity_and_concrete_order_and_value_carriers() {
             "expects `bool` for argument 3",
         ),
         (
-            "fn main() { Sys.SyncAtomI64Load(); }",
+            "fn main() { Sys.SyncAtomI64Load(1); }",
             "expects 2 arguments",
         ),
     ] {
