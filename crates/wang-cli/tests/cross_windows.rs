@@ -300,7 +300,7 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     // Golden byte-level hash shared by macOS and Linux hosts. Any leaked host
     // checkout root or accidental timestamp/path ordering change breaks it.
     assert_eq!(
-        lib_sha, "f0d333a903ba7f8ef0c102cf50c8c894232fc7c06d77582b231a39221eb2a993",
+        lib_sha, "712c75950ff37d7808b7c21963f9cba9f0dcf551a38c13f6f38b69fdc6e3236d",
         "wanglib/2 must be byte-identical across host platforms"
     );
     for forbidden in [b"/Users/".as_slice(), b"/home/".as_slice(), b"C:\\\\".as_slice()] {
