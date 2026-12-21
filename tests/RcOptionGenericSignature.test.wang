@@ -1,0 +1,32 @@
+// Option<Rc<Class>> through a generic free-function signature.
+// The optional strong reference follows the ordinary free-function ownership
+// rules: it moves into the parameter scope and a returned optional moves out.
+// VM and native AOT dual-end round trip.
+
+class Node { n: int32; }
+
+fn generic_id<T>(x: Option<Rc<Node>>) -> Option<Rc<Node>> {
+    return x;
+}
+
+fn passthrough(x: Option<Rc<Node>>) -> Option<Rc<Node>> {
+    return x;
+}
+
+@Test
+fn generic_and_annotated_round_trip() {
+    let owner = Rc.New(new Node { n: 7 });
+    let strong = owner.Downgrade().Upgrade();
+    let a = generic_id(strong);
+    let b = passthrough(a);
+    let v = match (b) {
+        Option.Some(o) => o.Get().n,
+        Option.None() => -1,
+    };
+    AssertEq(v, 7);
+}
+
+fn main() {
+    generic_and_annotated_round_trip();
+    Io.Println("rcoption generic signature passed");
+}

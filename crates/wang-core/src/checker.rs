@@ -1676,7 +1676,7 @@ impl Checker {
             }
             if ty.owns_rc_handle() {
                 self.error_code(module, field.span, "E_OPTION_CONTEXT",
-                    "an optional reference cannot be stored in a class field; match it in a local or parameter");
+                    "an optional strong reference cannot be stored in a class field: the native AOT backend retains/releases only lexical ownership slots, so field overwrite and object retirement cannot balance the optional strong handle");
             }
             if ty.contains_payload_enum() {
                 self.error_code(module, field.span, "E_PAYLOAD_ENUM_CONTEXT",
@@ -1986,8 +1986,17 @@ impl Checker {
                 self.reject_sum(module, decl.span, family, "extern, entry, generic, annotated or async signatures");
             }
             if ret.owns_rc_handle() || params.iter().any(|(_, ty)| ty.owns_rc_handle()) {
-                self.error_code(module, decl.span, "E_OPTION_CONTEXT",
-                    "an optional class reference cannot cross extern, entry, generic, annotated or async signatures");
+                let crosses_host_boundary = is_extern || (module == self.entry && decl.name == "main");
+                if crosses_host_boundary {
+                    self.error_code(module, decl.span, "E_OPTION_CONTEXT",
+                        "an optional class reference cannot cross an extern or entry signature; the C ABI carries no ownership or GC rules, so a strong handle cannot cross the host boundary");
+                } else if decl.is_async {
+                    self.error_code(module, decl.span, "E_OPTION_CONTEXT",
+                        "an optional strong reference cannot cross an async signature; the native await frame does not retain/release the optional handle across suspension");
+                }
+                // Generic and annotated functions keep the ordinary free-function
+                // ownership rules: the optional strong reference moves into the
+                // parameter scope, and a returned optional moves out.
             }
         }
         if (decl.is_async || !decl.type_params.is_empty())
@@ -2146,7 +2155,7 @@ impl Checker {
             }
             if ty.owns_rc_handle() || g.ty.owns_rc_handle() {
                 self.error_code(g.module, g.span, "E_OPTION_CONTEXT",
-                    "an optional reference cannot be stored in global storage");
+                    "an optional strong reference cannot be stored in a global: the native AOT backend rejects global ownership handles and has no finalization for reassignment or exit");
             }
             if ty.contains_simd128() || g.ty.contains_simd128() {
                 self.error(g.module, g.span, "globals cannot contain SIMD vectors (`int32x4` or `float32x4`)");
