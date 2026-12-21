@@ -201,13 +201,15 @@ impl Pair {
     }
 }
 
-/// A stage is created atomically by this attempt. Cleanup names only the
-/// three files the in-tree linker and pack writer were asked to produce.
+/// A stage is created atomically by this attempt. Cleanup names the files the
+/// in-tree linker and pack writer were asked to produce: executable, object,
+/// hybrid `.whm` sidecar and manifest.
 struct Stage {
     path: PathBuf,
     image: PathBuf,
     object: PathBuf,
     manifest: PathBuf,
+    whm: PathBuf,
     cleanup_attempted: bool,
 }
 
@@ -218,7 +220,8 @@ impl Stage {
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self {
                     image: path.join(format!("{stem}.exe")), object: path.join(format!("{stem}.obj")),
-                    manifest: path.join(PACK), path, cleanup_attempted: false,
+                    manifest: path.join(PACK), whm: path.join(format!("{stem}.whm")), path,
+                    cleanup_attempted: false,
                 }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
@@ -232,7 +235,7 @@ impl Stage {
         if !plain_metadata(&self.path)?.is_some_and(|entry| entry.is_dir()) {
             return Err(io::Error::other("missing private rebuild stage"));
         }
-        for file in [&self.image, &self.object, &self.manifest] {
+        for file in [&self.image, &self.object, &self.manifest, &self.whm] {
             if let Some(entry) = plain_metadata(file)? {
                 if !entry.is_file() { return Err(io::Error::other("unexpected rebuild stage entry")); }
                 fs::remove_file(file)?;

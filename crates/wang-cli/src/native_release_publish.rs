@@ -90,7 +90,6 @@ fn publish(_: &Path, _: &Path, _: PublicationMode, usage: &str) -> Result<(), St
 
 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
 mod win64 {
-    use std::ffi::OsString;
     use std::fs::{self, File};
     use std::io::{self, Read, Seek, SeekFrom, Write};
     use std::os::windows::ffi::OsStrExt;
@@ -174,6 +173,7 @@ mod win64 {
         image: PathBuf,
         object: PathBuf,
         pack: PathBuf,
+        whm: PathBuf,
     }
 
     impl Stage {
@@ -192,6 +192,7 @@ mod win64 {
                         return Ok(Self {
                             directory, image: path.join(format!("{stem}.exe")),
                             object: path.join(format!("{stem}.obj")), pack: path.join(PACK),
+                            whm: path.join(format!("{stem}.whm")),
                         });
                     }
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -212,14 +213,15 @@ mod win64 {
             Ok(())
         }
 
-        fn expected_paths(&self) -> [&Path; 3] {
-            [&self.image, &self.object, &self.pack]
+        fn expected_paths(&self) -> [&Path; 4] {
+            [&self.image, &self.object, &self.pack, &self.whm]
         }
 
         fn inspect_files(&self, root: &Directory, complete: bool) -> io::Result<Vec<PathBuf>> {
             self.check(root)?;
             let expected = self.expected_paths();
             let mut files = Vec::new();
+            let mut required = 0usize;
             for entry in fs::read_dir(&self.directory.path)? {
                 let path = entry?.path();
                 if !expected.contains(&path.as_path()) {
@@ -237,9 +239,12 @@ mod win64 {
                 {
                     return Err(io::Error::other("unowned or incomplete native artifact"));
                 }
+                if path != self.whm {
+                    required += 1;
+                }
                 files.push(path);
             }
-            if complete && files.len() != expected.len() {
+            if complete && required != 3 {
                 return Err(io::Error::other("native generation does not have exactly image, object and pack"));
             }
             Ok(files)
