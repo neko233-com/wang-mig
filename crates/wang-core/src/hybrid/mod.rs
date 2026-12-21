@@ -16,6 +16,7 @@ pub mod bytecode;
 pub mod container;
 pub mod image;
 pub mod lower;
+pub mod program;
 pub mod stackmap;
 pub mod vm;
 mod wire;
@@ -27,7 +28,7 @@ pub use abi::{
 };
 pub use build::{build_lib2, BuildReport, UnloweredFunction};
 pub use bytecode::{CodeUnit, Instruction, MethodCode, MethodSig, Op, RegType, Value, VmError, VmHost};
-pub use container::{ArchiveVersion, Lib2Error, Lib2Image, WANGLIB2_MAGIC};
+pub use container::{ArchiveVersion, Lib2Error, Lib2Image, WANGLIB2_MAGIC, WBC_MAGIC, WBC_PRODUCT, WBC_RUNTIME};
 pub use image::{
     compute_struct_layout, layout_hash, ExportEntry, ExportKind, FieldDef, FieldLayoutInput,
     ImageError, InstantiationTable, MethodDef, MethodFlags, TypeDef, TypeInstKey, TypeKind,

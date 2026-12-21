@@ -1,23 +1,35 @@
-//! `wanglib/2` 容器：`wangmeta` 类型镜像 + WBC v1 字节码 + 栈图 + 可选诊断源码。
+//! WBC 容器（产品格式 `wanglib/1`，运行时 `wbc/1`）：`wangmeta` 类型镜像 +
+//! WBC 字节码 + 栈图 + 可选全语言程序段 + 可选诊断源码。
 //!
-//! 与 `wanglib/1`（`WANGLIB\x01`：源码 + 元数据，装载时重新检查编译）不同，v2 是
-//! 发行形态的二进制字节码；`decode` 在返回前完成镜像校验、段摘要校验与整体摘要校验，
-//! 调用方拿到的 `Lib2Image` 可以直接安装。源码段只用于诊断，不参与执行。
+//! `decode` 在返回前完成魔数 / 版本 / 段摘要 / 整体摘要 / 镜像 / 程序段校验，调用方
+//! 拿到的 [`Lib2Image`] 可以直接安装。源码段只用于诊断，不参与执行；旧
+//! `WANGLIB\x01` / `WANGLIB\x02` 迁移期魔数不再被接受。
 
 use sha2::{Digest, Sha256};
 
 use crate::hybrid::bytecode::{BytecodeError, CodeUnit};
 use crate::hybrid::image::{ImageError, WangImage};
+use crate::hybrid::program::{ProgramError, WbcProgram};
 use crate::hybrid::stackmap::{StackMap, StackMapError};
 use crate::hybrid::wire::{Reader, WireError, Writer};
 use crate::wanglib::ArchiveTarget;
 
+/// 最终 WBC 线格式魔数（`WANGWBC1`）。
+pub const WBC_MAGIC: &[u8; 8] = b"WANGWBC1";
+/// 产品格式名与运行时标识（写入 pack sidecar / 策略比对）。
+pub const WBC_PRODUCT: &str = "wanglib/1";
+pub const WBC_RUNTIME: &str = "wbc/1";
+/// 迁移期旧魔数别名，仅用于版本探测与错误报告，解码已拒绝。
 pub const WANGLIB2_MAGIC: &[u8; 8] = b"WANGLIB\x02";
 
 const SECTION_META: u8 = 1;
 const SECTION_CODE: u8 = 2;
 const SECTION_STACKMAP: u8 = 3;
 const SECTION_SOURCE: u8 = 4;
+const SECTION_PROGRAM: u8 = 6;
+/// 可选段：native-slab / assets；装载期可跳过。
+const SECTION_NATIVE_SLAB: u8 = 7;
+const SECTION_ASSETS: u8 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lib2Error {
@@ -38,6 +50,7 @@ pub enum Lib2Error {
     Image(ImageError),
     Code(BytecodeError),
     StackMap(StackMapError),
+    Program(ProgramError),
     Unit(crate::hybrid::bytecode::UnitError),
 }
 
@@ -52,6 +65,9 @@ impl From<BytecodeError> for Lib2Error {
 }
 impl From<StackMapError> for Lib2Error {
     fn from(e: StackMapError) -> Self { Lib2Error::StackMap(e) }
+}
+impl From<ProgramError> for Lib2Error {
+    fn from(e: ProgramError) -> Self { Lib2Error::Program(e) }
 }
 impl From<crate::hybrid::bytecode::UnitError> for Lib2Error {
     fn from(e: crate::hybrid::bytecode::UnitError) -> Self { Lib2Error::Unit(e) }
@@ -73,6 +89,8 @@ pub struct Lib2Image {
     /// 与 `code` 中方法一一对应的 safepoint 栈图按下标存放；纯标量无引用方法可用空栈图。
     pub stackmaps: Vec<StackMap>,
     pub source: Option<String>,
+    /// 可选全语言程序段（模块 / 类型 / 函数 / 常量池 / 导入 / 异常 / async / 调试）。
+    pub program: Option<WbcProgram>,
 }
 
 /// 探测归档版本：只读取前 8 字节魔数，不解析内容。
@@ -86,19 +104,20 @@ pub enum ArchiveVersion {
 pub fn peek_version(bytes: &[u8]) -> ArchiveVersion {
     match bytes.get(..8) {
         Some(b"WANGLIB\x01") => ArchiveVersion::V1,
-        Some(m) if m == WANGLIB2_MAGIC => ArchiveVersion::V2,
+        Some(m) if m == WANGLIB2_MAGIC || m == WBC_MAGIC => ArchiveVersion::V2,
         _ => ArchiveVersion::Unknown,
     }
 }
 
 impl Lib2Image {
-    /// 构造并校验。栈图数量必须等于字节码方法数量。
+    /// 构造并校验。栈图数量必须等于字节码方法数量；程序段按下标边界校验。
     pub fn new(
         target: ArchiveTarget,
         image: WangImage,
         code: CodeUnit,
         stackmaps: Vec<StackMap>,
         source: Option<String>,
+        program: Option<WbcProgram>,
     ) -> Result<Self, Lib2Error> {
         image.validate()?;
         for map in &stackmaps {
@@ -107,7 +126,10 @@ impl Lib2Image {
         if stackmaps.len() != code.methods.len() {
             return Err(Lib2Error::MissingStackMap);
         }
-        Ok(Self { target, image, code, stackmaps, source })
+        if let Some(program) = &program {
+            program.validate(code.methods.len() as u32)?;
+        }
+        Ok(Self { target, image, code, stackmaps, source, program })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Lib2Error> {
@@ -128,9 +150,12 @@ impl Lib2Image {
         if let Some(src) = &self.source {
             sections.push((SECTION_SOURCE, src.as_bytes().to_vec()));
         }
+        if let Some(program) = &self.program {
+            sections.push((SECTION_PROGRAM, program.encode()));
+        }
 
         let mut out = Vec::new();
-        out.extend_from_slice(WANGLIB2_MAGIC);
+        out.extend_from_slice(WBC_MAGIC);
         out.extend_from_slice(&self.image.abi_version.to_le_bytes());
         let target_tag = self.target.tag();
         let mut head = Writer::new();
@@ -152,7 +177,7 @@ impl Lib2Image {
     pub fn decode(bytes: &[u8]) -> Result<Self, Lib2Error> {
         // 1. 魔数与整体摘要。
         let magic = bytes.get(..8).ok_or(Lib2Error::Truncated)?;
-        if magic != WANGLIB2_MAGIC {
+        if magic != WBC_MAGIC {
             if magic.get(..7) == Some(b"WANGLIB") {
                 return Err(Lib2Error::UnsupportedVersion(magic[7]));
             }
@@ -184,7 +209,8 @@ impl Lib2Image {
         let mut code_bytes: Option<Vec<u8>> = None;
         let mut stack_bytes: Option<Vec<u8>> = None;
         let mut source: Option<String> = None;
-        let mut seen = [false; 5];
+        let mut program_bytes: Option<Vec<u8>> = None;
+        let mut seen = [false; 9];
         while r.remaining() > 0 {
             let id = r.u8()?;
             if id == 0 || id as usize >= seen.len() {
@@ -207,6 +233,9 @@ impl Lib2Image {
                 SECTION_SOURCE => {
                     source = Some(String::from_utf8(payload.to_vec()).map_err(|_| Lib2Error::Wire(WireError::BadUtf8))?)
                 }
+                SECTION_PROGRAM => program_bytes = Some(payload.to_vec()),
+                // 可选段：native-slab / assets 未识别时跳过，不参与校验。
+                SECTION_NATIVE_SLAB | SECTION_ASSETS => {}
                 _ => return Err(Lib2Error::UnknownSection(id)),
             }
         }
@@ -229,7 +258,11 @@ impl Lib2Image {
         if sr.remaining() != 0 {
             return Err(Lib2Error::TrailingBytes);
         }
-        Self::new(target, image, code, stackmaps, source)
+        let program = match program_bytes {
+            Some(bytes) => Some(WbcProgram::decode(&bytes, code.methods.len() as u32)?),
+            None => None,
+        };
+        Self::new(target, image, code, stackmaps, source, program)
     }
 }
 
@@ -292,7 +325,7 @@ mod tests {
             slots: vec![SlotKind::Scalar, SlotKind::Dead, SlotKind::Dead],
         }])
         .unwrap()];
-        Lib2Image::new(ArchiveTarget::Android, image, code, stackmaps, Some("fn Twice(x: int64) -> int64 { return x + x; }".into())).unwrap()
+        Lib2Image::new(ArchiveTarget::Android, image, code, stackmaps, Some("fn Twice(x: int64) -> int64 { return x + x; }".into()), None).unwrap()
     }
 
     #[test]
@@ -321,10 +354,13 @@ mod tests {
         let short = &bytes[..bytes.len() - 1];
         assert!(Lib2Image::decode(short).is_err());
 
-        // 仅改 v1 魔数 → 明确报告版本。
+        // 旧 WANGLIB 魔数（v1 源码归档 / v2 迁移期容器）一律拒绝，明确报告版本。
         let mut v1 = bytes.clone();
-        v1[7] = 1;
+        v1[..8].copy_from_slice(b"WANGLIB\x01");
         assert_eq!(Lib2Image::decode(&v1), Err(Lib2Error::UnsupportedVersion(1)));
+        let mut v2 = bytes.clone();
+        v2[..8].copy_from_slice(WANGLIB2_MAGIC);
+        assert_eq!(Lib2Image::decode(&v2), Err(Lib2Error::UnsupportedVersion(2)));
     }
 
     #[test]
@@ -332,5 +368,36 @@ mod tests {
         let mut lib = sample();
         lib.stackmaps.clear();
         assert_eq!(lib.encode(), Err(Lib2Error::MissingStackMap));
+    }
+
+    #[test]
+    fn program_section_roundtrips_through_container() {
+        use crate::hybrid::program::{FunctionEntry, ModuleEntry, WbcProgram};
+        let mut lib = sample();
+        let program = WbcProgram {
+            modules: vec![ModuleEntry {
+                id: 0,
+                name: "main.wang".into(),
+                is_entry: true,
+                imports: vec![],
+                policy_hash: [0u8; 32],
+            }],
+            functions: vec![FunctionEntry {
+                id: 0,
+                module: 0,
+                name: "Twice".into(),
+                param_regs: vec![0],
+                num_regs: 3,
+                code_index: 0,
+                exception_table: u32::MAX,
+                debug_index: u32::MAX,
+            }],
+            ..Default::default()
+        };
+        lib.program = Some(program);
+        let bytes = lib.encode().unwrap();
+        let back = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(lib, back);
+        assert!(back.program.is_some());
     }
 }

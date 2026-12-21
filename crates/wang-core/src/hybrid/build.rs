@@ -315,7 +315,7 @@ pub fn build_lib2(
         .map(|_| StackMap::new(Vec::new()).expect("empty stackmap is valid"))
         .collect();
     let code = CodeUnit { methods };
-    let lib = Lib2Image::new(target, image, code, stackmaps, None)
+    let lib = Lib2Image::new(target, image, code, stackmaps, None, None)
         .map_err(|e: Lib2Error| format!("E_HYBRID_IMAGE: {e}"))?;
     let bytes = lib.encode().map_err(|e| format!("E_HYBRID_ENCODE: {e}"))?;
     Ok((lib, bytes, report))
