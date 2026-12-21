@@ -108,12 +108,13 @@ typedef void (*WangErrorCb)(void* user, const WangError* err);
  *   names. A nonempty list restricts package imports through the checked
  *   module ceiling; zero count keeps the ordinary loader.
  * - allowed_paths / allowed_path_count: NUL-terminated virtual paths admitted
- *   under the sandbox root. Reserved for the FS capability lane; stored on
- *   the host and surfaced to tests/diagnostics.
+ *   under the sandbox root. A nonempty list restricts Fs.* builtins to those
+ *   relative paths; zero count attaches no path restriction. Absolute paths
+ *   and `..` escapes are refused.
  * - allow_ffi: 1 permits extern host callbacks and bound dynamic-library
  *   imports (Ffi token); 0 refuses registration and dispatch.
  * - allow_native_pointer: 1 permits Ptr.* / Lib.* raw native pointer surface
- *   (NativePointer token); 0 refuses it at the embed host boundary.
+ *   (NativePointer token); 0 refuses it at dispatch with E_MODULE_DENIED.
  */
 typedef struct {
     const char* sandbox_root;

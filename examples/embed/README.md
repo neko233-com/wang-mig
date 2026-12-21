@@ -76,7 +76,7 @@ pwsh -NoProfile -File ./tests/embed-dotnet-hot-reload.ps1
 
 - **真 Unity WebGL 构建** `[blocked]`：需要 wasm32 目标产物与 JS 宿主桥接；本仓库当前只在宿主模拟层验证了单线程降级语义（见 `crates/wang-embed/tests/embed_test.rs` 的 `single_thread_runs_channel_program_and_degrades_sleep`）。WebGL 下 `go`/`task.launch` 的协作调度队列要等 core 的 wasm32 路径补齐。
 - **容器值跨边界** `[partial]`：当前 ABI 只映射标量与字符串；array/list/map/object/json/fn 引用返回 `WANG_ERR_UNSUPPORTED_VALUE`，不做隐式扁平化。
-- **FS 沙箱** `[partial]`：`WangConfig.sandbox_root`、`allowed_modules`、`allowed_paths` 已落库存储；`allow_ffi` / `allow_native_pointer` 开关在宿主边界生效；`fs.*` 内置的真实路径 capability 校验由 FS 车道落地，当前嵌入层不做文件访问拦截。
+- **FS 沙箱** `[partial]`：`allowed_paths` 非空时 `Fs.*` 内建只放行相对根、命中名单的路径；未命中、绝对路径与 `..` 逃逸在打开文件前拒绝。`allow_ffi` / `allow_native_pointer` 在宿主边界与派发处生效；根目录内符号链接逃逸检测与归档准入期路径校验仍由后续车道落地。
 - **进程级共享注册表**：channel / task / logger 表是 core 层 OnceLock 进程级表；引擎实例自身的全局、函数表、宿主注册表、输出缓冲互不共享。
 
 完整 ABI 表、错误码与语义说明见 [`../../docs/embedding.md`](../../docs/embedding.md)。

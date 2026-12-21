@@ -284,11 +284,11 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 
 | 字段 | 类型 | 含义 | 状态 |
 |---|---|---|---|
-| `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]` 占位：已存储；`fs.*` 路径 capability 校验待 FS 车道落地 |
+| `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[partial]`：非空时 FS 内建相对该根解析；符号链接逃逸检测仍属后续车道 |
 | `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单启用受限内置包导入；零计数保持普通装载 | 名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out` |
-| `allowed_paths` / `allowed_path_count` | 字符串数组 | 宿主侧受控路径名单，当前存储于宿主供后续 FS 车道校验 | `[partial]` 占位 |
+| `allowed_paths` / `allowed_path_count` | 字符串数组 | 非空名单约束 `Fs.*` 内建可访问的相对虚拟路径；空名单 = 不附加路径限制 | `[implemented]`：路径须相对根、拒绝绝对路径与 `..` 逃逸，且命中名单（目录前缀可放行其子路径）；未命中返回 `Runtime` 诊断，不打开目标文件 |
 | `allow_ffi` | `int32` | 精确值 `1` 才开放 `extern fn` 注册与派发；其余值（含 0）在注册和派发两处拒绝 | `[implemented]` |
-| `allow_native_pointer` | `int32` | 精确值 `1` 开放原生指针能力；其余值关闭 | `[partial]`：当前仅存储，built-in 分派层强制门禁属后续车道 |
+| `allow_native_pointer` | `int32` | 精确值 `1` 开放 `Ptr.*` / `Lib.*` 原生指针与动态库能力；其余值关闭 | `[implemented]`：派发侧按 `NativePointer` 令牌拒绝，错误码 `E_MODULE_DENIED`；check/load 期的归档准入拒绝仍随归档政策车道落地 |
 | `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`Time.SleepMs`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
 | `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
 
@@ -298,7 +298,7 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 
 宿主提供的模块名单只在构造时生效；归档本身不携带可放宽该名单的模块策略，冷装载与热更都不能把授权范围扩大到名单之外。热更失败时保留旧程序、状态与名单；源码求值不重置名单，需要全新名单请新建引擎。
 
-**能力开关与后续车道。** `allow_ffi` 在注册（`register_host_fn`）和派发（`call_extern_checked`）两处强制拒绝；`allow_native_pointer` 与 `allowed_paths` 当前先在宿主侧存储，built-in 分派层的原生指针拦截与 `fs.*` 路径 capability 校验属后续车道，本节不承诺其已强制生效。
+**能力开关。** `allow_ffi` 在注册（`register_host_fn`）和派发（`call_extern_checked`）两处强制拒绝；`allow_native_pointer` 在 `Ptr.*` / `Lib.*` 派发处按 `NativePointer` 令牌拒绝；`allowed_paths` 在每个 `Fs.*` 内建打开/写入/列目录前解析并校验路径。剩余未落地：归档 check/load 期把这两个开关并入模块准入策略；根目录内的符号链接逃逸检测。
 
 ### 6.5 单线程 / WebGL 语义
 

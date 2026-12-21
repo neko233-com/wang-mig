@@ -106,6 +106,24 @@ impl EmbedHost {
     pub(crate) fn unbind(&mut self, name: &str) {
         self.registry.remove(name);
     }
+
+    /// Normalize a `/`-separated virtual path. A `..` that would pop above
+    /// the root is rejected; absolute separators are refused by the caller.
+    fn normalize_path(path: &str) -> Result<Vec<String>, String> {
+        let mut parts = Vec::new();
+        for part in path.replace('\\', "/").split('/') {
+            match part {
+                "" | "." => continue,
+                ".." => {
+                    if parts.pop().is_none() {
+                        return Err(format!("path `{path}` escapes the sandbox root"));
+                    }
+                }
+                other => parts.push(other.to_owned()),
+            }
+        }
+        Ok(parts)
+    }
 }
 
 impl Host for EmbedHost {
@@ -196,6 +214,36 @@ impl Host for EmbedHost {
         }
         callback_result(result, &out)
             .map_err(|reason| format!("host function `{name}` result expects {result}: {reason}"))
+    }
+
+    fn allow_native_pointer(&self) -> bool {
+        self.allow_native_pointer
+    }
+
+    fn resolve_fs_path(&self, path: &str) -> Result<String, String> {
+        if self.allowed_paths.is_empty() && self.sandbox_root.is_none() {
+            return Ok(path.to_string());
+        }
+        if path.starts_with('/') || path.contains('\\') {
+            return Err(format!("path `{path}` must be a sandbox-relative virtual path"));
+        }
+        let rel = Self::normalize_path(path)?;
+        let rel_str = rel.join("/");
+        if !self.allowed_paths.is_empty() {
+            let admitted = self.allowed_paths.iter().any(|entry| {
+                let Ok(allowed) = Self::normalize_path(entry) else { return false };
+                let allowed_str = allowed.join("/");
+                rel_str == allowed_str || rel_str.starts_with(&format!("{allowed_str}/"))
+            });
+            if !admitted {
+                return Err(format!("path `{path}` is not admitted by the embed host filesystem policy"));
+            }
+        }
+        let resolved = match &self.sandbox_root {
+            Some(root) => std::path::Path::new(root).join(&rel_str).display().to_string(),
+            None => rel_str,
+        };
+        Ok(resolved)
     }
 }
 

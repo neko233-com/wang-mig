@@ -2720,6 +2720,14 @@ pub fn call_builtin<H: Host>(
         | "Ptr.CallI32" | "Ptr.CallI64" | "Ptr.CallF64" | "Ptr.CallVoid" | "Ptr.Resolve"
         | "Ptr.ReadWide" | "Ptr.ReadCstr" | "Ptr.ToCstr" | "Ptr.CallPtr"
         | "Lib.Open" | "Lib.Sym" | "Lib.Close" => {
+            if !vm.host().allow_native_pointer() {
+                return Err(err(
+                    module,
+                    span,
+                    "native pointer / dynamic-library capability `NativePointer` is disabled by the embed host policy",
+                )
+                .with_code("E_MODULE_DENIED"));
+            }
             crate::ffi_ptr::ptr_call(name, &args, module, span)
         }
         "Io.Print" | "Io.Println" | "Io.Eprintln" => {
@@ -7172,7 +7180,7 @@ fn io_write_bytes<H: Host>(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn fs_call<H: Host>(
-    _vm: &mut Vm<H>,
+    vm: &mut Vm<H>,
     op: &str,
     args: &[Value],
     module: usize,
@@ -7186,44 +7194,56 @@ fn fs_call<H: Host>(
             .ok_or_else(|| err(module, span, "missing path argument"))?;
         as_str(&value, module, span)
     };
+    let mut resolve = |path: &str, module: usize, span: Span| -> R<String> {
+        vm.host().resolve_fs_path(path).map_err(|message| err(module, span, message))
+    };
     match op {
         "ReadToString" => {
-            let path = path_arg()?;
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
             std::fs::read_to_string(&path)
                 .map(Value::str)
-                .map_err(|e| err(module, span, format!("fs.read_to_string({}): {}", path, e))
+                .map_err(|e| err(module, span, format!("fs.read_to_string({}): {}", raw, e))
                     .with_code(crate::trap::IO_UNAVAILABLE))
         }
         "WriteString" => {
-            let path = path_arg()?;
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
             let text = as_str(&arg(args, 1, module, span)?, module, span)?;
             std::fs::write(&path, text)
-                .map_err(|e| err(module, span, format!("fs.write_string({}): {}", path, e)))?;
+                .map_err(|e| err(module, span, format!("fs.write_string({}): {}", raw, e)))?;
             Ok(Value::Void)
         }
-        "Exists" => Ok(Value::Bool(Path::new(&path_arg()?).exists())),
+        "Exists" => {
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
+            Ok(Value::Bool(Path::new(&path).exists()))
+        }
         "Remove" => {
-            let path = path_arg()?;
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
             let p = Path::new(&path);
             let result = if p.is_dir() {
                 std::fs::remove_dir_all(p)
             } else {
                 std::fs::remove_file(p)
             };
-            result.map_err(|e| err(module, span, format!("fs.remove({}): {}", path, e)))?;
+            result.map_err(|e| err(module, span, format!("fs.remove({}): {}", raw, e)))?;
             Ok(Value::Void)
         }
         "CreateDirAll" => {
-            let path = path_arg()?;
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
             std::fs::create_dir_all(&path)
-                .map_err(|e| err(module, span, format!("fs.create_dir_all({}): {}", path, e)))?;
+                .map_err(|e| err(module, span, format!("fs.create_dir_all({}): {}", raw, e)))?;
             Ok(Value::Void)
         }
         "ListDir" => {
-            let path = path_arg()?;
+            let raw = path_arg()?;
+            let path = resolve(&raw, module, span)?;
             let mut entries = Vec::new();
             let read = std::fs::read_dir(&path)
-                .map_err(|e| err(module, span, format!("fs.list_dir({}): {}", path, e)))?;
+                .map_err(|e| err(module, span, format!("fs.list_dir({}): {}", raw, e)))?;
             for entry in read.flatten() {
                 entries.push(entry.file_name().to_string_lossy().to_string());
             }

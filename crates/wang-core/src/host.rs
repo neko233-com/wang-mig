@@ -53,6 +53,21 @@ pub trait Host {
     fn call_extern(&mut self, name: &str, _args: &[Value]) -> Result<Value, String> {
         Err(format!("extern function `{}` is not bound by the host", name))
     }
+
+    /// Whether raw native pointer / dynamic-library builtins (`Ptr.*`,
+    /// `Lib.*`) are admitted. Default open; embed hosts override with the
+    /// configured NativePointer policy.
+    fn allow_native_pointer(&self) -> bool {
+        true
+    }
+
+    /// Resolve a filesystem path for a builtin open, write or list, applying
+    /// the host sandbox root and path allowlist. Returns the path `std::fs`
+    /// should use. Default returns the caller path unchanged; embed hosts
+    /// enforce containment and the allowlist.
+    fn resolve_fs_path(&self, path: &str) -> Result<String, String> {
+        Ok(path.to_string())
+    }
 }
 
 pub struct StdHost {

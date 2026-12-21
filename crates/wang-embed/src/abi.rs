@@ -156,16 +156,16 @@ pub struct WangConfig {
     /// the ordinary loader.
     pub allowed_modules: *const *const std::ffi::c_char,
     pub allowed_count: usize,
-    /// NUL-terminated virtual paths admitted under the sandbox root. Reserved
-    /// for the FS capability lane; stored on the host and surfaced to tests
-    /// and diagnostics.
+    /// NUL-terminated virtual paths admitted under the sandbox root. A
+    /// nonempty list restricts `Fs.*` builtins to those relative paths;
+    /// zero count attaches no path restriction.
     pub allowed_paths: *const *const std::ffi::c_char,
     pub allowed_path_count: usize,
     /// `1` permits `extern fn` host callbacks and bound dynamic-library imports
     /// (the `Ffi` capability token). `0` refuses registration and dispatch.
     pub allow_ffi: i32,
     /// `1` permits the raw native pointer surface (`Ptr.*`, `Lib.*`; the
-    /// `NativePointer` token). `0` refuses the surface at the embed host boundary.
+    /// `NativePointer` token). `0` refuses it at dispatch with `E_MODULE_DENIED`.
     pub allow_native_pointer: i32,
     /// Non-zero = WebGL / single-thread mode: no blocking host calls,
     /// cooperative degradation. OS-thread coroutine pool gating is core-side.
