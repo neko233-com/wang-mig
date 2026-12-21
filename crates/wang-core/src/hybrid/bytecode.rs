@@ -181,6 +181,28 @@ pub enum Op {
     TruncI64ToI32 = 51,
     /// `a: i64 <- b: i32 as i64`
     WidenI32ToI64 = 52,
+    /// `a = b ^ c`（i64 按位异或）。
+    XorI64 = 53,
+    /// `a = b << c`（i64 逻辑左移，c 取低 6 位）。
+    ShlI64 = 54,
+    /// `a = b >> c`（i64 算术右移）。
+    ShrSI64 = 55,
+    /// `a = b >> c`（i64 逻辑右移）。
+    ShrUI64 = 56,
+    /// `a = b ^ c`（i32 按位异或）。
+    XorI32 = 57,
+    /// `a = b << c`（i32 逻辑左移，c 取低 5 位）。
+    ShlI32 = 58,
+    /// `a = b >> c`（i32 算术右移）。
+    ShrSI32 = 59,
+    /// `a = b >> c`（i32 逻辑右移）。
+    ShrUI32 = 60,
+    /// `a = (b == c)` 引用相等（Ref，结果 i64 0/1）。
+    EqRef = 61,
+    /// `a = (b != c)` 引用不等（Ref，结果 i64 0/1）。
+    NeRef = 62,
+    /// 间接调用：`b` 寄存器持有函数值 Ref，`c` 为实参基址，`imm` 为实参数量。
+    CallIndirect = 63,
 }
 
 impl Op {
@@ -239,6 +261,17 @@ impl Op {
             50 => Op::WrapI32,
             51 => Op::TruncI64ToI32,
             52 => Op::WidenI32ToI64,
+            53 => Op::XorI64,
+            54 => Op::ShlI64,
+            55 => Op::ShrSI64,
+            56 => Op::ShrUI64,
+            57 => Op::XorI32,
+            58 => Op::ShlI32,
+            59 => Op::ShrSI32,
+            60 => Op::ShrUI32,
+            61 => Op::EqRef,
+            62 => Op::NeRef,
+            63 => Op::CallIndirect,
             _ => return None,
         })
     }
@@ -311,6 +344,19 @@ impl MethodSig {
     }
 }
 
+/// 单方法异常处理器：try 区间 → 处理器 PC；捕获类型 `u32::MAX` 为任意类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExceptionHandler {
+    pub catch_type: u32,
+    pub try_start: u32,
+    pub try_end: u32,
+    pub handler_pc: u32,
+    /// `finally` / 清理 PC；`u32::MAX` 表示无清理。
+    pub cleanup_pc: u32,
+    /// 异常值写入的寄存器。
+    pub exception_reg: u8,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct MethodCode {
     pub sig: MethodSig,
@@ -318,6 +364,8 @@ pub struct MethodCode {
     pub num_regs: u16,
     pub code: Vec<Instruction>,
     pub pool: Vec<PoolConst>,
+    /// 异常处理器表（按 try 区间升序，装载期校验）。
+    pub handlers: Vec<ExceptionHandler>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -342,6 +390,7 @@ pub enum BytecodeError {
     UnknownNative { method: usize, pc: usize, handle: u32 },
     UnknownField { method: usize, pc: usize, handle: u32 },
     ReturnTypeMismatch { method: usize, pc: usize },
+    HandlerOutOfRange { method: usize, pc: usize },
     BadRetFlag { method: usize, pc: usize },
     BadBoolByte(u8),
 }
@@ -486,6 +535,20 @@ fn verify_method(
                     return Err(BytecodeError::UnknownLocal { method, pc, target: ins.imm });
                 }
             }
+            Op::CallIndirect => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                if ins.imm as usize + ins.c as usize > regs {
+                    return Err(BytecodeError::ArgWindowOutOfRange { method, pc });
+                }
+            }
+            Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64
+            | Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32
+            | Op::EqRef | Op::NeRef => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                reg(ins.c, pc)?;
+            }
             Op::CallNative => {
                 reg(ins.a, pc)?;
                 check_arg_window(*ins, regs, method, pc)?;
@@ -530,6 +593,16 @@ fn verify_method(
     }
     if !mc.code[n - 1].op.is_terminator() {
         return Err(BytecodeError::NoTerminator { method, pc: n - 1 });
+    }
+    for h in &mc.handlers {
+        if h.handler_pc as usize >= n
+            || h.try_start as usize >= n
+            || h.try_end as usize > n
+            || h.try_start >= h.try_end
+            || h.exception_reg as usize >= regs
+        {
+            return Err(BytecodeError::HandlerOutOfRange { method, pc: h.handler_pc as usize });
+        }
     }
 
     // ---- 第一遍：类型格 ----
@@ -626,6 +699,28 @@ fn verify_method(
                 read(&state, ins.b, RegType::I32, pc)?;
                 read(&state, ins.c, RegType::I32, pc)?;
                 write(&mut out, ins.a, RegType::I64);
+            }
+            Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64 => {
+                read(&state, ins.b, RegType::I64, pc)?;
+                read(&state, ins.c, RegType::I64, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32 => {
+                read(&state, ins.b, RegType::I32, pc)?;
+                read(&state, ins.c, RegType::I32, pc)?;
+                write(&mut out, ins.a, RegType::I32);
+            }
+            Op::EqRef | Op::NeRef => {
+                read(&state, ins.b, RegType::Ref, pc)?;
+                read(&state, ins.c, RegType::Ref, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::CallIndirect => {
+                read_known(&state, ins.b, pc)?;
+                for r in ins.c as usize..ins.c as usize + ins.imm as usize {
+                    state[r].ok_or(BytecodeError::UninitializedRegister { method, pc, reg: r as u8 })?;
+                }
+                write(&mut out, ins.a, RegType::Ref);
             }
             Op::Jz | Op::Jnz => {
                 let t = read_known(&state, ins.a, pc)?;
@@ -762,6 +857,18 @@ fn verify_method(
                     check(r as u8)?;
                 }
             }
+            Op::CallIndirect => {
+                check(ins.b)?;
+                for r in ins.c as usize..ins.c as usize + ins.imm as usize {
+                    check(r as u8)?;
+                }
+            }
+            Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64
+            | Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32
+            | Op::EqRef | Op::NeRef => {
+                check(ins.b)?;
+                check(ins.c)?;
+            }
             Op::Ret => {
                 if ins.b == 1 {
                     check(ins.a)?;
@@ -833,7 +940,10 @@ fn writes_reg(ins: Instruction) -> Option<u8> {
         | Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64
         | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32
         | Op::NewObj | Op::GetField | Op::IsNull
-        | Op::CallLocal | Op::CallNative => Some(ins.a),
+        | Op::CallLocal | Op::CallNative | Op::CallIndirect
+        | Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64
+        | Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32
+        | Op::EqRef | Op::NeRef => Some(ins.a),
         // 读改写同一寄存器；槽位的确定赋值由读取检查覆盖。
         Op::IncI64 | Op::IncI32 => None,
         _ => None,
@@ -933,6 +1043,15 @@ impl CodeUnit {
                     }
                 }
             }
+            out.extend_from_slice(&(m.handlers.len() as u32).to_le_bytes());
+            for h in &m.handlers {
+                out.extend_from_slice(&h.catch_type.to_le_bytes());
+                out.extend_from_slice(&h.try_start.to_le_bytes());
+                out.extend_from_slice(&h.try_end.to_le_bytes());
+                out.extend_from_slice(&h.handler_pc.to_le_bytes());
+                out.extend_from_slice(&h.cleanup_pc.to_le_bytes());
+                out.push(h.exception_reg);
+            }
         }
         out
     }
@@ -982,11 +1101,27 @@ impl CodeUnit {
                     _ => return Err(UnitError::Bytecode(BytecodeError::BadTag(tag))),
                 });
             }
+            let handler_count = r.u32()? as usize;
+            if handler_count > MAX_INSTRUCTIONS_PER_METHOD {
+                return Err(UnitError::TooManyInstructions(handler_count));
+            }
+            let mut handlers = Vec::with_capacity(handler_count.min(32));
+            for _ in 0..handler_count {
+                handlers.push(ExceptionHandler {
+                    catch_type: r.u32()?,
+                    try_start: r.u32()?,
+                    try_end: r.u32()?,
+                    handler_pc: r.u32()?,
+                    cleanup_pc: r.u32()?,
+                    exception_reg: r.u8()?,
+                });
+            }
             methods.push(MethodCode {
                 sig: MethodSig::new(params, ret),
                 num_regs,
                 code,
                 pool,
+                handlers,
             });
         }
         if r.pos != bytes.len() {
@@ -1229,6 +1364,40 @@ fn run_body(
                 };
                 regs[a] = Value::I64(i64::from(held));
             }
+            Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64 => {
+                let (x, y) = (expect_i64(regs[b])?, expect_i64(regs[c])?);
+                let v = match ins.op {
+                    Op::XorI64 => x ^ y,
+                    Op::ShlI64 => x << (y & 63),
+                    Op::ShrSI64 => x >> (y & 63),
+                    Op::ShrUI64 => (x as u64 >> (y & 63)) as i64,
+                    _ => unreachable!(),
+                };
+                regs[a] = Value::I64(v);
+            }
+            Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32 => {
+                let (x, y) = (expect_i32(regs[b])?, expect_i32(regs[c])?);
+                let v = match ins.op {
+                    Op::XorI32 => x ^ y,
+                    Op::ShlI32 => x << (y & 31),
+                    Op::ShrSI32 => x >> (y & 31),
+                    Op::ShrUI32 => (x as u32 >> (y & 31)) as i32,
+                    _ => unreachable!(),
+                };
+                regs[a] = Value::I32(v);
+            }
+            Op::EqRef | Op::NeRef => {
+                let x = expect_ref_opt(regs[b])?;
+                let y = expect_ref_opt(regs[c])?;
+                let held = if ins.op == Op::EqRef { x == y } else { x != y };
+                regs[a] = Value::I64(i64::from(held));
+            }
+            Op::CallIndirect => {
+                let target = expect_ref_opt(regs[b])?;
+                let call_args = regs[c..c + ins.imm as usize].to_vec();
+                let value = host.call_native(MethodHandle(target as u32), &call_args)?;
+                regs[a] = value;
+            }
             Op::Jmp => {
                 pc = ins.imm as usize;
                 continue;
@@ -1285,7 +1454,20 @@ fn run_body(
                 })?;
                 regs[a] = Value::I64(i64::from(r == 0));
             }
-            Op::Throw => return Err(VmError::Thrown(regs[a])),
+            Op::Throw => {
+                let v = regs[a];
+                match mc.handlers.iter().find(|h| {
+                    (h.try_start as usize..h.try_end as usize).contains(&pc)
+                        && (h.catch_type == u32::MAX || matches!(v, Value::Ref(_)))
+                }) {
+                    Some(h) => {
+                        regs[h.exception_reg as usize] = v;
+                        pc = h.handler_pc as usize;
+                        continue;
+                    }
+                    None => return Err(VmError::Thrown(v)),
+                }
+            }
             Op::Halt => return Ok(Value::I64(0)),
         }
         pc += 1;
@@ -1308,6 +1490,9 @@ fn expect_ref(v: Value) -> Result<u64, VmError> {
         return Err(VmError::NullReference);
     }
     Ok(r)
+}
+fn expect_ref_opt(v: Value) -> Result<u64, VmError> {
+    v.as_ref().ok_or(VmError::TypeFault { expected: RegType::Ref, found: v.reg_type() })
 }
 
 // 防止未使用告警：保留 bool/ref 的便捷访问器供后续扩展。
@@ -1336,6 +1521,7 @@ mod tests {
                     Instruction::new(Op::Ret, 0, 1, 0, 0),
                 ],
                 pool: vec![PoolConst::I64(41), PoolConst::F64(1.5)],
+                handlers: Vec::new(),
             }],
         };
         let bytes = unit.encode();
@@ -1352,6 +1538,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I64], RegType::I64),
                 num_regs: 5,
                 pool: vec![PoolConst::I64(1)],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::Const64, 1, 0, 0, 0), // acc = 1? 用 0 常量另置
                     Instruction::new(Op::Const32, 1, 0, 0, 0),  // acc = 0 (I32!) -> 需要 I64
@@ -1416,6 +1603,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I32], RegType::I64),
                 num_regs: 3,
                 pool: vec![PoolConst::I64(1)],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::Const64, 1, 0, 0, 0),
                     Instruction::new(Op::AddI64, 2, 0, 1, 0),
@@ -1432,6 +1620,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I64], RegType::I64),
                 num_regs: 3,
                 pool: vec![],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::Mov, 1, 2, 0, 0),
                     Instruction::new(Op::Ret, 1, 1, 0, 0),
@@ -1449,6 +1638,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I32], RegType::I64),
                 num_regs: 4,
                 pool: vec![PoolConst::I64(1)],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::Const64, 1, 0, 0, 0), // r1 = 1
                     Instruction::new(Op::Jz, 0, 0, 0, 3),       // branch on param -> @3
@@ -1468,6 +1658,7 @@ mod tests {
                 sig: MethodSig::new(vec![], RegType::Void),
                 num_regs: 1,
                 pool: vec![],
+                handlers: Vec::new(),
                 code: vec![Instruction::new(Op::Jmp, 0, 0, 0, 9)],
             }],
         };
@@ -1485,6 +1676,7 @@ mod tests {
                 sig: MethodSig::new(vec![], RegType::Void),
                 num_regs: 1,
                 pool: vec![],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::CallNative, 0, 0, 0, 42),
                     Instruction::new(Op::Ret, 0, 0, 0, 0),
@@ -1506,6 +1698,7 @@ mod tests {
                     sig: MethodSig::new(vec![RegType::I64, RegType::I64], RegType::I64),
                     num_regs: 3,
                     pool: vec![],
+                    handlers: Vec::new(),
                     code: vec![
                         Instruction::new(Op::AddI64, 2, 0, 1, 0),
                         Instruction::new(Op::Ret, 2, 1, 0, 0),
@@ -1515,6 +1708,7 @@ mod tests {
                     sig: MethodSig::new(vec![RegType::I64], RegType::I64),
                     num_regs: 4,
                     pool: vec![],
+                    handlers: Vec::new(),
                     code: vec![
                         Instruction::new(Op::CallNative, 1, 0, 1, 7), // r1 = Twice(r0)
                         Instruction::new(Op::CallLocal, 2, 0, 2, 0),  // r2 = callee(r0, r1)
@@ -1577,6 +1771,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I64], RegType::I64),
                 num_regs: 4,
                 pool: vec![],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::NewObj, 1, 0, 0, 3),  // r1 = new Hero (TypeHandle 3)
                     Instruction::new(Op::IsNull, 2, 1, 0, 0),   // r2 = r1 == null
@@ -1597,5 +1792,122 @@ mod tests {
         let mut heap = Heap { objects: vec![] };
         assert_eq!(run(&unit, 0, &[Value::I64(99)], &mut heap, &ctx).unwrap(), Value::I64(99));
         assert_eq!(heap.objects.len(), 1);
+    }
+
+    #[test]
+    fn bitwise_shift_and_ref_compare_run() {
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+        let unit = CodeUnit {
+            methods: vec![
+                MethodCode {
+                    sig: MethodSig::new(vec![RegType::I64, RegType::I64], RegType::I64),
+                    num_regs: 4,
+                    pool: vec![],
+                    handlers: Vec::new(),
+                    code: vec![
+                        Instruction::new(Op::XorI64, 2, 0, 1, 0), // r2 = a ^ b
+                        Instruction::new(Op::Const32, 3, 0, 0, 1),
+                        Instruction::new(Op::WidenI32ToI64, 3, 3, 0, 0),
+                        Instruction::new(Op::ShlI64, 2, 2, 3, 0), // r2 = r2 << 1
+                        Instruction::new(Op::ShrSI64, 2, 2, 3, 0), // r2 = r2 >> 1
+                        Instruction::new(Op::Ret, 2, 1, 0, 0),
+                    ],
+                },
+                MethodCode {
+                    sig: MethodSig::new(vec![RegType::Ref, RegType::Ref], RegType::I64),
+                    num_regs: 3,
+                    pool: vec![],
+                    handlers: Vec::new(),
+                    code: vec![
+                        Instruction::new(Op::EqRef, 2, 0, 1, 0),
+                        Instruction::new(Op::Ret, 2, 1, 0, 0),
+                    ],
+                },
+            ],
+        };
+        let mut host = DummyHost;
+        // 7 ^ 3 = 4, <<1 = 8, >>1 = 4
+        assert_eq!(run(&unit, 0, &[Value::I64(7), Value::I64(3)], &mut host, &ctx).unwrap(), Value::I64(4));
+        assert_eq!(run(&unit, 1, &[Value::Ref(5), Value::Ref(5)], &mut host, &ctx).unwrap(), Value::I64(1));
+        assert_eq!(run(&unit, 1, &[Value::Ref(5), Value::Ref(6)], &mut host, &ctx).unwrap(), Value::I64(0));
+    }
+
+    #[test]
+    fn exception_handler_catches_and_propagates() {
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+        let unit = CodeUnit {
+            methods: vec![
+                MethodCode {
+                    sig: MethodSig::new(vec![], RegType::I32),
+                    num_regs: 2,
+                    pool: vec![],
+                    handlers: vec![ExceptionHandler {
+                        catch_type: u32::MAX,
+                        try_start: 0,
+                        try_end: 2,
+                        handler_pc: 3,
+                        cleanup_pc: u32::MAX,
+                        exception_reg: 0,
+                    }],
+                    code: vec![
+                        Instruction::new(Op::Const32, 0, 0, 0, 7), // pc0
+                        Instruction::new(Op::Throw, 0, 0, 0, 0),   // pc1
+                        Instruction::new(Op::Nop, 0, 0, 0, 0),     // pc2
+                        Instruction::new(Op::Mov, 1, 0, 0, 0),     // pc3 处理器：r1 = 异常
+                        Instruction::new(Op::Ret, 1, 1, 0, 0),     // pc4
+                    ],
+                },
+                MethodCode {
+                    sig: MethodSig::new(vec![], RegType::I32),
+                    num_regs: 1,
+                    pool: vec![],
+                    handlers: Vec::new(),
+                    code: vec![
+                        Instruction::new(Op::Const32, 0, 0, 0, 7),
+                        Instruction::new(Op::Throw, 0, 0, 0, 0),
+                    ],
+                },
+            ],
+        };
+        let mut host = DummyHost;
+        assert_eq!(run(&unit, 0, &[], &mut host, &ctx).unwrap(), Value::I32(7));
+        assert!(matches!(run(&unit, 1, &[], &mut host, &ctx), Err(VmError::Thrown(Value::I32(7)))));
+    }
+
+    #[test]
+    fn handlers_roundtrip_and_reject_bad_pc() {
+        let unit = CodeUnit {
+            methods: vec![MethodCode {
+                sig: MethodSig::new(vec![], RegType::Void),
+                num_regs: 2,
+                pool: vec![],
+                handlers: vec![ExceptionHandler {
+                    catch_type: 1,
+                    try_start: 0,
+                    try_end: 2,
+                    handler_pc: 2,
+                    cleanup_pc: u32::MAX,
+                    exception_reg: 1,
+                }],
+                code: vec![
+                    Instruction::new(Op::Nop, 0, 0, 0, 0),
+                    Instruction::new(Op::Nop, 0, 0, 0, 0),
+                    Instruction::new(Op::Ret, 0, 0, 0, 0),
+                ],
+            }],
+        };
+        let back = CodeUnit::decode(&unit.encode()).unwrap();
+        assert_eq!(unit, back);
+
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+        let mut bad = unit;
+        bad.methods[0].handlers[0].handler_pc = 99;
+        assert!(matches!(
+            verify_unit(&bad.methods, &ctx).unwrap_err(),
+            BytecodeError::HandlerOutOfRange { .. }
+        ));
     }
 }

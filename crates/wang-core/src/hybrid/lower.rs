@@ -383,6 +383,7 @@ pub fn lower_scalar_graph(
         num_regs: total_regs as u16,
         code,
         pool,
+        handlers: Vec::new(),
     })
 }
 

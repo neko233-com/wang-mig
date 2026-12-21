@@ -314,6 +314,7 @@ mod tests {
                 sig: MethodSig::new(vec![RegType::I64], RegType::I64),
                 num_regs: 3,
                 pool: vec![],
+                handlers: Vec::new(),
                 code: vec![
                     Instruction::new(Op::AddI64, 1, 0, 0, 0),
                     Instruction::new(Op::Ret, 1, 1, 0, 0),
