@@ -286,6 +286,29 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     assert_eq!(&lib_bytes[..8], b"WANGLIB\x02");
     let image = wang_core::hybrid::Lib2Image::decode(&lib_bytes).expect("wanglib/2 decodes");
     assert_eq!(image.target.tag(), "server");
+    assert!(
+        image.image.types.iter().any(|ty| ty.name == "Hello.wang"),
+        "WANGMETA module names must be project-relative"
+    );
+    let lib_sha = {
+        let mut out = String::new();
+        for byte in sha2::Sha256::digest(&lib_bytes) {
+            out.push_str(&format!("{byte:02x}"));
+        }
+        out
+    };
+    // Golden byte-level hash shared by macOS and Linux hosts. Any leaked host
+    // checkout root or accidental timestamp/path ordering change breaks it.
+    assert_eq!(
+        lib_sha, "f0d333a903ba7f8ef0c102cf50c8c894232fc7c06d77582b231a39221eb2a993",
+        "wanglib/2 must be byte-identical across host platforms"
+    );
+    for forbidden in [b"/Users/".as_slice(), b"/home/".as_slice(), b"C:\\\\".as_slice()] {
+        assert!(
+            !lib_bytes.windows(forbidden.len()).any(|window| window == forbidden),
+            "wanglib/2 leaked a host absolute path"
+        );
+    }
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(out_lib.join("Hello.pack.json")).unwrap()).unwrap();
     assert_eq!(manifest["archive"], "wanglib/2");

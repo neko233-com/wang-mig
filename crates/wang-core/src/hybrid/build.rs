@@ -7,6 +7,7 @@
 //! - 导出 = `is_pub` 且已降到字节码的方法（公共 API 即热更边界）。
 
 use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::checker::{CheckedProject, FnDef};
@@ -95,6 +96,47 @@ fn is_candidate(f: &FnDef) -> bool {
     top_level_key(f)
 }
 
+/// Lexical path of `path` relative to `base`, without touching the filesystem.
+fn lexical_relative(base: &Path, path: &Path) -> Option<PathBuf> {
+    if base.is_absolute() != path.is_absolute() {
+        return None;
+    }
+    let base: Vec<Component> = base
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect();
+    let path: Vec<Component> = path
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .collect();
+    let common = base.iter().zip(path.iter()).take_while(|(a, b)| a == b).count();
+    let mut relative = PathBuf::new();
+    for _ in common..base.len() {
+        relative.push("..");
+    }
+    for component in &path[common..] {
+        relative.push(component.as_os_str());
+    }
+    Some(relative)
+}
+
+/// WANGMETA module names are logical project-relative paths. They never embed
+/// a host checkout root, so the same project produces identical wanglib/2
+/// bytes on macOS, Linux and Windows.
+fn logical_module_path(build: &Build, module: &crate::checker::CheckedModule) -> String {
+    let raw = Path::new(&module.path);
+    let root = Path::new(&build.root);
+    let relative = match (root.canonicalize(), raw.canonicalize()) {
+        (Ok(canonical_root), Ok(canonical_path)) => {
+            lexical_relative(&canonical_root, &canonical_path)
+        }
+        _ => lexical_relative(root, raw),
+    }
+    .or_else(|| raw.file_name().map(PathBuf::from))
+    .unwrap_or_else(|| raw.to_path_buf());
+    relative.to_string_lossy().replace('\\', "/")
+}
+
 pub fn build_lib2(
     build: &Build,
     target: ArchiveTarget,
@@ -106,7 +148,7 @@ pub fn build_lib2(
     for module in &project.modules {
         let layout = compute_struct_layout(&[]).map_err(|e| e.to_string())?;
         let fields: Vec<FieldDef> = Vec::new();
-        let name = module.path.clone();
+        let name = logical_module_path(build, module);
         let hash = layout_hash(&name, TypeKind::Interface, &layout, &fields);
         image.types.push(TypeDef {
             id: crate::hybrid::abi::TypeHandle(module.id as u32),
@@ -260,8 +302,9 @@ pub fn build_lib2(
             continue;
         }
         if let Some(m) = image.methods.iter().find(|m| m.owner.0 == f.module as u32 && m.name == f.name) {
+            let module_name = logical_module_path(build, &project.modules[f.module]);
             image.exports.push(ExportEntry {
-                name: format!("{}.{}", project.modules[f.module].path, f.name),
+                name: format!("{}.{}", module_name, f.name),
                 kind: ExportKind::Method,
                 handle: m.handle.0,
             });
