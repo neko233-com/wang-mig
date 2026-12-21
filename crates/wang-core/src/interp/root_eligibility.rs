@@ -316,6 +316,10 @@ impl<'p> Pass<'p> {
                 }
                 self.function(target, inline, depth)
             }
+            CallTarget::ResultCombinator { callback_module, callback_name, .. } => {
+                let target = self.named(callback_module, callback_name, 1)?;
+                self.function(target, inline, depth)
+            }
             CallTarget::Builtin(name) => self.builtin(name, source, call.arguments(), mode, depth),
             CallTarget::BuiltinMethod { name, receiver } => {
                 let ty = self.project.types.get(receiver.id as usize).ok_or(Declined::Identity)?;
