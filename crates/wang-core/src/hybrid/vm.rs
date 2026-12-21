@@ -240,6 +240,8 @@ pub struct HostHandleTable {
     slots: Vec<HostSlot>,
     free: Vec<u32>,
     live: usize,
+    /// 字符串常量驻留缓存；句柄失效后惰性重建。
+    strings: HashMap<String, u64>,
 }
 
 impl HostHandleTable {
@@ -266,6 +268,18 @@ impl HostHandleTable {
             ty,
         });
         pack_handle(index, 1)
+    }
+
+    /// 驻留不可变字符串常量，命中有效句柄时不重复分配。
+    pub fn intern_string(&mut self, value: &str) -> u64 {
+        if let Some(handle) = self.strings.get(value).copied() {
+            if self.resolve(handle).is_some() {
+                return handle;
+            }
+        }
+        let handle = self.insert(HostValue::str(value), TypeHandle(0));
+        self.strings.insert(value.to_owned(), handle);
+        handle
     }
 
     pub fn resolve(&self, handle: u64) -> Option<&HostValue> {
@@ -681,6 +695,10 @@ impl VmHost for HybridHost<'_> {
         }
         Ok(())
     }
+
+    fn intern_string(&mut self, value: &str) -> Result<u64, VmError> {
+        Ok(self.handles.intern_string(value))
+    }
 }
 
 // ------------------------- 注册表 / 热更改绑 -------------------------
@@ -1091,6 +1109,19 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
         assert_eq!(table.live(), 2);
         assert!(table.remove(b));
         assert_eq!(table.live(), 1);
+    }
+
+    #[test]
+    fn string_constants_are_interned_until_handle_removed() {
+        let mut table = HostHandleTable::new();
+        let a = table.intern_string("王/WBC");
+        let b = table.intern_string("王/WBC");
+        assert_eq!(a, b);
+        assert!(matches!(table.resolve(a), Some(HostValue::Str(s)) if &**s == "王/WBC"));
+
+        assert!(table.remove(a));
+        let c = table.intern_string("王/WBC");
+        assert_ne!(a, c);
     }
 
     #[test]

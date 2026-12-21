@@ -17,6 +17,7 @@ pub const MAX_REGS: usize = 256;
 pub const MAX_INSTRUCTIONS_PER_METHOD: usize = 1 << 20;
 pub const MAX_METHODS_PER_UNIT: usize = 1 << 16;
 pub const MAX_CALL_DEPTH: usize = 64;
+pub const MAX_STRING_CONST_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegType {
@@ -317,17 +318,20 @@ impl Instruction {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PoolConst {
     I64(i64),
     F64(f64),
+    /// UTF-8 字符串字面量；解释执行时由宿主驻留为对象句柄。
+    Str(String),
 }
 
 impl PoolConst {
-    fn reg_type(self) -> RegType {
+    fn reg_type(&self) -> RegType {
         match self {
             PoolConst::I64(_) => RegType::I64,
             PoolConst::F64(_) => RegType::F64,
+            PoolConst::Str(_) => RegType::Ref,
         }
     }
 }
@@ -430,6 +434,13 @@ pub trait VmHost {
     fn new_object(&mut self, ty: TypeHandle) -> Result<u64, VmError>;
     fn get_field(&mut self, object: u64, field: FieldHandle) -> Result<Value, VmError>;
     fn set_field(&mut self, object: u64, field: FieldHandle, value: Value) -> Result<(), VmError>;
+
+    /// 驻留字符串常量。生产宿主应按模块/常量索引缓存句柄，避免重复分配。
+    fn intern_string(&mut self, _value: &str) -> Result<u64, VmError> {
+        Err(VmError::Native(
+            "string constants are not supported by this WBC host".into(),
+        ))
+    }
 }
 
 /// 验证上下文：本单元被调方法、外部方法签名、字段静态类型。
@@ -999,6 +1010,8 @@ pub enum UnitError {
     Truncated,
     TooManyMethods(usize),
     TooManyInstructions(usize),
+    StringTooLarge(u32),
+    InvalidUtf8,
 }
 
 impl From<BytecodeError> for UnitError {
@@ -1040,6 +1053,12 @@ impl CodeUnit {
                     PoolConst::F64(v) => {
                         out.push(1);
                         out.extend_from_slice(&v.to_bits().to_le_bytes());
+                    }
+                    PoolConst::Str(v) => {
+                        let bytes = v.as_bytes();
+                        out.push(2);
+                        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                        out.extend_from_slice(bytes);
                     }
                 }
             }
@@ -1094,12 +1113,26 @@ impl CodeUnit {
             let mut pool = Vec::with_capacity(pool_len.min(64));
             for _ in 0..pool_len {
                 let tag = r.u8()?;
-                let bits = r.u64()?;
-                pool.push(match tag {
-                    0 => PoolConst::I64(bits as i64),
-                    1 => PoolConst::F64(f64::from_bits(bits)),
+                let constant = match tag {
+                    0 | 1 => {
+                        let bits = r.u64()?;
+                        match tag {
+                            0 => PoolConst::I64(bits as i64),
+                            _ => PoolConst::F64(f64::from_bits(bits)),
+                        }
+                    }
+                    2 => {
+                        let len = r.u32()?;
+                        if len as usize > MAX_STRING_CONST_BYTES {
+                            return Err(UnitError::StringTooLarge(len));
+                        }
+                        let bytes = r.take(len as usize)?;
+                        let text = std::str::from_utf8(bytes).map_err(|_| UnitError::InvalidUtf8)?;
+                        PoolConst::Str(text.to_owned())
+                    }
                     _ => return Err(UnitError::Bytecode(BytecodeError::BadTag(tag))),
-                });
+                };
+                pool.push(constant);
             }
             let handler_count = r.u32()? as usize;
             if handler_count > MAX_INSTRUCTIONS_PER_METHOD {
@@ -1231,9 +1264,10 @@ fn run_body(
             Op::Mov => regs[a] = regs[b],
             Op::Const32 => regs[a] = Value::I32(ins.imm as i32),
             Op::Const64 => {
-                regs[a] = match mc.pool[ins.imm as usize] {
-                    PoolConst::I64(v) => Value::I64(v),
-                    PoolConst::F64(v) => Value::F64(v),
+                regs[a] = match &mc.pool[ins.imm as usize] {
+                    PoolConst::I64(v) => Value::I64(*v),
+                    PoolConst::F64(v) => Value::F64(*v),
+                    PoolConst::Str(v) => Value::Ref(host.intern_string(v)?),
                 };
             }
             Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32 => {
@@ -1575,6 +1609,31 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn string_constant_roundtrips_and_interns_as_ref() {
+        let text = "王/WBC 🚀";
+        let unit = CodeUnit {
+            methods: vec![MethodCode {
+                sig: MethodSig::new(vec![], RegType::Ref),
+                num_regs: 1,
+                code: vec![
+                    Instruction::new(Op::Const64, 0, 0, 0, 0),
+                    Instruction::new(Op::Ret, 0, 1, 0, 0),
+                ],
+                pool: vec![PoolConst::Str(text.to_owned())],
+                handlers: Vec::new(),
+            }],
+        };
+        let decoded = CodeUnit::decode(&unit.encode()).expect("string pool decode");
+        assert_eq!(decoded, unit);
+
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+        let mut host = StringHost { seen: None };
+        assert_eq!(run(&unit, 0, &[], &mut host, &ctx).unwrap(), Value::Ref(42));
+        assert_eq!(host.seen.as_deref(), Some(text));
+    }
+
     struct DummyHost;
     impl VmHost for DummyHost {
         fn call_native(&mut self, _m: MethodHandle, _args: &[Value]) -> Result<Value, VmError> {
@@ -1588,6 +1647,29 @@ mod tests {
         }
         fn set_field(&mut self, _o: u64, _f: FieldHandle, _v: Value) -> Result<(), VmError> {
             Err(VmError::Native("no heap".into()))
+        }
+    }
+
+    struct StringHost {
+        seen: Option<String>,
+    }
+
+    impl VmHost for StringHost {
+        fn call_native(&mut self, _m: MethodHandle, _args: &[Value]) -> Result<Value, VmError> {
+            Err(VmError::Native("unexpected native call".into()))
+        }
+        fn new_object(&mut self, _ty: TypeHandle) -> Result<u64, VmError> {
+            Err(VmError::Native("no heap".into()))
+        }
+        fn get_field(&mut self, _o: u64, _f: FieldHandle) -> Result<Value, VmError> {
+            Err(VmError::Native("no heap".into()))
+        }
+        fn set_field(&mut self, _o: u64, _f: FieldHandle, _v: Value) -> Result<(), VmError> {
+            Err(VmError::Native("no heap".into()))
+        }
+        fn intern_string(&mut self, value: &str) -> Result<u64, VmError> {
+            self.seen = Some(value.to_owned());
+            Ok(42)
         }
     }
 
