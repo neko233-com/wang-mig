@@ -64,7 +64,6 @@ pub fn publish_native_session_report(
 }
 
 const MAGIC: &[u8] = b"WANGLIB\x01";
-pub(crate) const HYBRID_V2_SOURCE_HOST_UNSUPPORTED: &str = "wanglib/2 image has no embedded VM archive; rebuild with the current CLI or use a scalar hybrid export";
 pub const ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -337,34 +336,7 @@ pub fn open_bytes_for_consumer(
     bytes: &[u8],
     consumer: ArchiveConsumer,
 ) -> Result<LibPackage, String> {
-    if let Some(package) = open_hybrid_v2_vm_archive(bytes, consumer)? {
-        return Ok(package);
-    }
     decode(bytes, consumer)
-}
-
-fn open_hybrid_v2_vm_archive(
-    bytes: &[u8],
-    consumer: ArchiveConsumer,
-) -> Result<Option<LibPackage>, String> {
-    use crate::hybrid::container::{peek_version, ArchiveVersion, Lib2Image};
-
-    if peek_version(bytes) != ArchiveVersion::V2 {
-        return Ok(None);
-    }
-    let image = Lib2Image::decode(bytes).map_err(|error| format!("invalid wanglib/2 image: {error}"))?;
-    let Some(vm_archive) = image.vm_archive.as_deref() else {
-        return Err(HYBRID_V2_SOURCE_HOST_UNSUPPORTED.to_string());
-    };
-    let package = open_bytes_for_consumer(vm_archive, consumer)?;
-    if package.target != image.target.tag() {
-        return Err(format!(
-            "wanglib/2 target `{}` does not match embedded VM archive target `{}`",
-            image.target.tag(),
-            package.target
-        ));
-    }
-    Ok(Some(package))
 }
 
 /// Decode an archive and admit it against the host's active module policy.
@@ -668,9 +640,6 @@ impl LibPackage {
 }
 
 fn read_header(bytes: &[u8]) -> Result<LibHeader, String> {
-    if bytes.len() >= 8 && &bytes[..8] == b"WANGLIB\x02" {
-        return Err(HYBRID_V2_SOURCE_HOST_UNSUPPORTED.to_string());
-    }
     if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
         return Err("not a Wang library (bad WANGLIB magic)".to_string());
     }
@@ -987,22 +956,5 @@ fn main() {
         assert!(got[0] < 12);
         assert_eq!(got, vec![got[0]; 1024 * 256 + usize::from(got[0])]);
         assert_eq!(case.names(), ["artifact.wanglib"]);
-    }
-}
-
-#[cfg(test)]
-mod format_dispatch_tests {
-    use super::*;
-
-    #[test]
-    fn hybrid_v2_is_dispatched_before_the_v1_json_parser() {
-        let Err(error) = open_bytes_for_consumer(
-            b"WANGLIB\x02binary-hybrid-payload",
-            ArchiveConsumer::NativePlugin,
-        ) else {
-            panic!("hybrid v2 must not enter the v1 source archive parser");
-        };
-
-        assert!(error.contains("invalid wanglib/2 image"), "{error}");
     }
 }

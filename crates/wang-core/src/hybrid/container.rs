@@ -2,8 +2,7 @@
 //!
 //! 与 `wanglib/1`（`WANGLIB\x01`：源码 + 元数据，装载时重新检查编译）不同，v2 是
 //! 发行形态的二进制字节码；`decode` 在返回前完成镜像校验、段摘要校验与整体摘要校验，
-//! 调用方拿到的 `Lib2Image` 可以直接安装。源码段只用于诊断；VM 归档段承载尚未完成
-//! WBC 全语言降级时的完整解释执行载荷。
+//! 调用方拿到的 `Lib2Image` 可以直接安装。源码段只用于诊断，不参与执行。
 
 use sha2::{Digest, Sha256};
 
@@ -19,7 +18,6 @@ const SECTION_META: u8 = 1;
 const SECTION_CODE: u8 = 2;
 const SECTION_STACKMAP: u8 = 3;
 const SECTION_SOURCE: u8 = 4;
-const SECTION_VM_ARCHIVE: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lib2Error {
@@ -75,8 +73,6 @@ pub struct Lib2Image {
     /// 与 `code` 中方法一一对应的 safepoint 栈图按下标存放；纯标量无引用方法可用空栈图。
     pub stackmaps: Vec<StackMap>,
     pub source: Option<String>,
-    /// Complete wanglib/1 VM payload for constructs not lowered to WBC yet.
-    pub vm_archive: Option<Vec<u8>>,
 }
 
 /// 探测归档版本：只读取前 8 字节魔数，不解析内容。
@@ -111,7 +107,7 @@ impl Lib2Image {
         if stackmaps.len() != code.methods.len() {
             return Err(Lib2Error::MissingStackMap);
         }
-        Ok(Self { target, image, code, stackmaps, source, vm_archive: None })
+        Ok(Self { target, image, code, stackmaps, source })
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Lib2Error> {
@@ -131,9 +127,6 @@ impl Lib2Image {
         sections.push((SECTION_STACKMAP, sm.buf));
         if let Some(src) = &self.source {
             sections.push((SECTION_SOURCE, src.as_bytes().to_vec()));
-        }
-        if let Some(vm_archive) = &self.vm_archive {
-            sections.push((SECTION_VM_ARCHIVE, vm_archive.clone()));
         }
 
         let mut out = Vec::new();
@@ -191,8 +184,7 @@ impl Lib2Image {
         let mut code_bytes: Option<Vec<u8>> = None;
         let mut stack_bytes: Option<Vec<u8>> = None;
         let mut source: Option<String> = None;
-        let mut vm_archive: Option<Vec<u8>> = None;
-        let mut seen = [false; 6];
+        let mut seen = [false; 5];
         while r.remaining() > 0 {
             let id = r.u8()?;
             if id == 0 || id as usize >= seen.len() {
@@ -215,7 +207,6 @@ impl Lib2Image {
                 SECTION_SOURCE => {
                     source = Some(String::from_utf8(payload.to_vec()).map_err(|_| Lib2Error::Wire(WireError::BadUtf8))?)
                 }
-                SECTION_VM_ARCHIVE => vm_archive = Some(payload.to_vec()),
                 _ => return Err(Lib2Error::UnknownSection(id)),
             }
         }
@@ -238,9 +229,7 @@ impl Lib2Image {
         if sr.remaining() != 0 {
             return Err(Lib2Error::TrailingBytes);
         }
-        let mut image = Self::new(target, image, code, stackmaps, source)?;
-        image.vm_archive = vm_archive;
-        Ok(image)
+        Self::new(target, image, code, stackmaps, source)
     }
 }
 
@@ -317,17 +306,6 @@ mod tests {
         assert_eq!(lib, back);
         assert_eq!(back.image.generation, 5);
         assert_eq!(back.target, ArchiveTarget::Android);
-    }
-
-    #[test]
-    fn vm_archive_roundtrips_as_an_optional_section() {
-        let mut lib = sample();
-        lib.vm_archive = Some(b"WANGLIB\x01 embedded-vm-payload".to_vec());
-
-        let bytes = lib.encode().unwrap();
-        let back = Lib2Image::decode(&bytes).unwrap();
-
-        assert_eq!(back.vm_archive.as_deref(), Some(b"WANGLIB\x01 embedded-vm-payload".as_slice()));
     }
 
     #[test]

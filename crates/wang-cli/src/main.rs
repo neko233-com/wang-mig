@@ -1276,30 +1276,6 @@ fn cmd_run_lib(
         .ok()
         .filter(|project| !project.manifest.modules.is_default())
         .map(|project| project.manifest.modules);
-    let raw_archive = std::fs::read(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    if wang_core::hybrid::peek_version(&raw_archive) == wang_core::hybrid::ArchiveVersion::V2 {
-        let package = wang_core::wanglib::open_bytes_for_consumer(
-            &raw_archive,
-            wang_core::wanglib::ArchiveConsumer::Interpreter,
-        )?;
-        eprintln!(
-            "[wanglib] installed {} v{} ({} module(s), entry {})",
-            package.name,
-            package.display_version(),
-            package.program.modules.len(),
-            package.entry
-        );
-        let mut vm = Vm::new(StdHost::with_args(args));
-        vm.load_owned_archive_package_with_host(
-            package,
-            host_policy.as_ref(),
-            module_profile,
-        )
-        .map_err(|error| format!("load rejected: {error:?}"))?;
-        return run_vm_once(&mut vm, true);
-    }
-
     if !watch {
         let packet = open_fresh_cli_run_archive(path, module_profile, host_policy.as_ref())?;
         eprintln!("{}", packet.banner());
@@ -1517,20 +1493,8 @@ fn cmd_build_lib_lib2(
             return Err("build failed".into());
         }
     };
-    let (mut image, mut bytes, report) = wang_core::hybrid::build_lib2(&build, target)
+    let (_image, bytes, report) = wang_core::hybrid::build_lib2(&build, target)
         .map_err(|e| format!("wanglib/2 build failed: {e}"))?;
-    match wang_core::wanglib::encode_for(&build, target.tag()) {
-        Ok(vm_archive) => {
-            image.vm_archive = Some(vm_archive);
-            bytes = image
-                .encode()
-                .map_err(|e| format!("wanglib/2 VM archive embedding failed: {e}"))?;
-        }
-        Err(error) if target.requires_mobile_checks() => {
-            return Err(format!("wanglib/2 mobile VM archive build failed: {error}"));
-        }
-        Err(_) => {}
-    }
     let out_path = lib_output_path(out, &build);
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)

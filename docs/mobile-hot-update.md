@@ -10,15 +10,6 @@ wang build-lib . --target android -o build/android/game.wanglib
 wang build-lib . --target ios     -o build/ios/game.wanglib
 ```
 
-The default `wanglib/2` mobile archive carries both the hybrid scalar image and
-an embedded checked VM archive. The path-based `wang_host_run` /
-`wang_host_run_watch` ABI validates the outer container and executes the
-embedded VM payload, so complete applications such as `Tour.wang` do not need
-to wait for every language construct to receive native WBC lowering. A `wanglib/2`
-image without that payload remains a scalar export image and is rejected by the
-run ABI with an actionable error. Explicit `--format 1` archives remain supported
-for the same source-archive host path.
-
 ## Archive contract
 
 `wanglib/1` headers carry a `target` field:
