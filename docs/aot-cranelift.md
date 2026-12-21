@@ -4,6 +4,8 @@
 
 > **Windows x64 开发机更新：** `wang_hex_decode` 由 FS 移至 types。拉取后先在同一检出执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1`，整条命令成功后再 `cargo build --locked -p wang-cli`。脚本不加 `-Force` 也会逐个重建，失败时不要复用中间对象。构建会检查实际选中的 FS／types 各自定义了正确的十六进制函数；缺少伴随对象时的警告仍表示产物不完整。这个检查不能证明同一 ABI 的所有内容都是最新的。已生成的 PE 须重新构建。
 
+> **macOS/Linux 交叉宿主：** 四个 Win64 freestanding COFF 运行时对象已入库；执行 `scripts/build-aot-runtime-cross.sh` 可用 clang 逐字节复现并刷新（当前资产 SHA256 已核对）。无需 Windows SDK；`wang build[-bin] ... --target windows|windows-gnu --no-plugins` 直接生成 PE。
+
 > **只更新 types 时：** 若 FS、sync、log 已与本检出匹配，执行 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly` 再构建 CLI，无需重编另外三件。与 `-Force` 互斥。构建会核对实际选中的 types 对象与 [本地输入清单](../crates/wang-aot/build_support/windows_types.inputs) 的源码标识；旧手工对象缺少标识时也必须刷新。切分支、回退或改变输入文件换行后按目标检出刷新。暂存文件已被占用时不覆盖；先确认没有在编译，才处理上次中断留下的 `.runtime-types-x64-windows.stage`。不据此证明其他对象、编译选项或工具链版本一致。
 
 > 当前 Windows x64 测试口径见 [测试运行器](testing.md) 和 [稳定计划](../PLAN.md)。以下各日期普查保留作历史快照，不代表当前可用命令。
@@ -20,7 +22,7 @@
 |---|---|---|
 | 产物 | 单文件原生可执行文件 | 当前 `wang` 运行时副本 + 尾部 `.wanglib` 载荷 + 固定 trailer |
 | 执行方式 | 机器码直跑，无解释器 | 启动时读 trailer，负载交给内置 VM 解释执行 |
-| 工具链依赖 | Windows x64 自链接 PE 可用内置目标文件；其余平台依赖目标工具链（MSVC、`cc` / `$CC` 或 `TARGET_CC`） | **零工具链**：不调用编译器、链接器，不依赖同目录运行时文件；读取 `current_exe()` |
+| 工具链依赖 | Windows x64（MSVC/GNU）本机与跨宿主自链接 PE 均用内置目标文件与 in-tree 链接器；其余平台依赖目标工具链（MSVC、`cc` / `$CC` 或 `TARGET_CC`） | **零工具链**：不调用编译器、链接器，不依赖同目录运行时文件；读取 `current_exe()` |
 | 语言覆盖 | 本文 3.1 子集；3.2 特性构建期报错 | 完整语言面（与解释器一致） |
 | 性能定位 | 接近原生；无解释器分派与堆值装箱成本 | 解释器级别；启动与内存成本等于运行时本身 |
 | 产物体积（本机 debug，hello，见 §7） | 0.14 MB（`--no-plugins`）/ 8.91 MB（内嵌宿主） | 25.48 MB（内嵌整个 debug 运行时） |
@@ -388,12 +390,12 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 当前限制：
 
 - 交叉构建必须加 `--no-plugins`，因为 `wang_host` 是平台相关的；
-- Windows x64 MSVC 本机自链接不负责跨目标链接；交叉构建请提供 `TARGET_CC`；
+- Windows x64 MSVC/GNU 跨宿主默认走仓库内 in-tree PE 链接器 + 内嵌四个 freestanding Win64 COFF 运行时对象，不需要 `TARGET_CC`（显式设置 `WANG_AOT_CC` 才切到宿主工具链）；
 - macOS 目标需要 macOS SDK 与对应 clang。
 
 ## 7. 构建缓存与体积
 
-本机 Windows x64 MSVC 目标默认用内置链接器把 COFF 链成 PE32+，不走下述宿主 C 运行时编译缓存。设置 `WANG_AOT_CC`（例如 `WANG_AOT_CC=1`）会改走 MSVC 托管链接。判断依据是变量是否存在，恢复默认时须取消该变量。链接失败直接报错，不切换后端。
+Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内置链接器把 COFF 链成 PE32+，不走下述宿主 C 运行时编译缓存。设置 `WANG_AOT_CC`（例如 `WANG_AOT_CC=1`）会改走托管链接。判断依据是变量是否存在，恢复默认时须取消该变量。链接失败直接报错，不切换后端。
 
 以下为宿主工具链的运行时缓存路径，目录为 `<out>/.wang-aot/`：
 
@@ -418,14 +420,15 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 目标：在没有 MSVC/`cl` 的机器上也能链接出 native 产物。三条路径均已评估，结论如下。
 
-### 8.1 发布期预编译 `runtime_<target>.o`，`include_bytes!` 内嵌，运行时只链接 —— `[blocked]`
+### 8.1 发布期预编译 `runtime_<target>.o`，`include_bytes!` 内嵌，运行时只链接 —— `[留待后续]`
 
 - 思路：CI 发布时按目标三元组把 `runtime.c` 预编译成 `.obj/.o`，CLI 内嵌字节；用户机器省掉 C 编译，只剩链接。
 - 实测基础运行时目标文件仅 0.05 MB（53.94 KB），体积可行。
 - 阻塞点：
   1. 任务 thunk 是**每程序生成的 C 胶水**（`wang_task_thunk_N(void *raw)` 调 extern Cranelift 符号），签名随程序变，无法预编译；只要程序用 `Task.Launch`，仍需 C 编译器编 thunk，或把 thunk 改由 Cranelift 直接发射成第二个目标文件（较大重构）。
-  2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库纪律禁止把二进制资产直接提交主仓库。
+  2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库只入库 Windows x64 四个 freestanding 对象并附可重复生成脚本，不再沿用“禁止二进制资产入库”的旧约束。
 - 降级方案：保持现状（用户机 C 编译器编 runtime，缓存复用）；无工具链时走 vm bundle。
+- **现状更新（交叉编译）**：Windows x64 的四个 freestanding 运行时对象（fs/types/sync/log）已入库并由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 可重复生成，`include_bytes!` 内嵌进 CLI；macOS/Linux/Windows 宿主交叉 `--target windows` / `windows-gnu` 都直接生成 PE。任务 thunk 的每程序 C 胶水限制仍适用于需要它的程序；其余目标仍走目标 C 工具链。
 
 ### 8.2 自带 `lld-link` —— `[blocked]`
 
@@ -439,13 +442,13 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 ### 8.4 链接路径结论
 
-§8.1–8.3 是早期方案的历史评估。当前只有 **Windows x64 的本机默认构建**使用内置 COFF → PE32+ 链接器；它从编译器预置的运行时对象链接，不调用宿主 MSVC。Windows x64 可显式设 `WANG_AOT_CC=1` 改走 MSVC 托管链路。Linux 和 macOS 的正式原生构建保留宿主工具链，交叉构建使用目标 C 工具链。链接错误就报错，不切换到 VM。
+§8.1–8.3 是早期方案的历史评估。当前 **Windows x64（MSVC 与 GNU）的本机及 macOS/Linux 交叉构建**都默认使用内置 COFF → PE32+ 链接器；它从编译器内嵌的四个运行时对象链接，不调用宿主 MSVC/目标 C 编译器。Windows x64 可显式设 `WANG_AOT_CC=1` 改走托管链路。Linux 和 macOS 的正式原生构建保留宿主工具链，其他交叉目标使用目标 C 工具链。链接错误就报错，不切换到 VM。
 
 ### 8.5 内置 Windows PE 与托管平台的实际边界
 
 | 目标 | Cranelift 目标文件 | 正式链接路径与验收边界 |
 |---|---|---|
-| Windows x64 | COFF | 本机默认内置 PE32+ 链接器，显式 `WANG_AOT_CC=1` 使用 MSVC。交叉构建仍走目标工具链。 |
+| Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证，未在 Windows/Wine/Kiri 实跑。 |
 | Windows ARM64 | COFF | 不使用内置链接器；所需 ARM64 工具链和实机验证另计。 |
 | Linux x86_64-musl | ELF64 | 托管 C 工具链静态链接，由 [Kiri 本地 CI](local-ci.md) 检查静态属性与真实执行。 |
 | Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要目标工具链和独立运行证据。 |
@@ -459,7 +462,7 @@ cargo test --locked --offline -p wang-aot --lib hosted_targets_emit_real_relocat
 
 Windows x64 内置路径由 `crates/wang-aot/src/linker/{mod,coff}.rs` 实现：合并 COFF 对象、去重 COMDAT、应用重定位、按 DLL 生成导入。它固定镜像基址 `0x400000`，设置 `RELOCS_STRIPPED`，不启用 `DYNAMIC_BASE`。默认按实际大小写入 `.reloc` 目录；其中的 DIR64 记录不包含 ADDR32，不代表可移动基址。`WANG_AOT_RELOC=off` 仅用于调试目录生成。
 
-开发机更改 freestanding C 运行时后，用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成对象，再构建 CLI。仅重建 Rust 不能替换旧的内嵌运行时。运行时对象缺失或解析失败归类为 `LinkerInternal`，不回退 `link.exe` 或 VM。
+开发机更改 freestanding C 运行时后，Windows 上用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1` 重新生成对象；macOS/Linux 上用 `scripts/build-aot-runtime-cross.sh` 交叉生成四个 COFF（TimeDateStamp 清零，SHA256 可复现）。再构建 CLI。仅重建 Rust 不能替换旧的内嵌运行时。运行时对象缺失或解析失败归类为 `LinkerInternal`，不回退 `link.exe` 或 VM。
 
 #### Windows x64 大型 COFF 输入节
 

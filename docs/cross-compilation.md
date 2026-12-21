@@ -83,9 +83,13 @@ file dist/wang
 
 | 通道 | 命令 | 中间产物 | 链接 |
 |---|---|---|---|
-| Cranelift（默认） | `wang build-bin --target <t>` | Cranelift 目标 `.obj`/`.o` + 用交叉 cc 编译的 `runtime.c`/`runtime_types.c` | 目标平台 `cc` |
+| Cranelift（默认） | `wang build-bin --target <t>` / `wang build --target <t>` | Cranelift 目标 `.obj`/`.o` + 目标运行时 | Win64 x64 MSVC/GNU 任意宿主走仓库内自研 PE 链接器；其余交叉目标用目标平台 `cc` |
 
-Windows x64 在 Windows 本机是零外部工具链目标：Cranelift 产物由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`。跨主机交叉构建（已在 Kiri `linux/amd64` 容器用 MinGW-w64 + Wine 实测）需要目标 C 编译器；链接会编译 `sync_runtime.c` 并静态链接 `kernel32` 与 `ws2_32`，产物不依赖 MinGW 运行时 DLL。
+Windows x64（`x86_64-pc-windows-msvc` 与 `x86_64-pc-windows-gnu`，短名 `windows` / `windows-gnu`）在任意宿主上都是零外部工具链目标：Cranelift 产物 + 内嵌的 4 个 freestanding Win64 COFF 运行时对象（`runtime-{fs,types,sync,log}-x64-windows.obj`）由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`/`clang`。macOS ARM64 与 Linux x86_64 宿主交叉构建均已在 `crates/wang-cli/tests/cross_windows.rs` 实跑结构断言（PE32+ 头/子系统/节/导入表/重定位/无 overlay、COFF 符号与重定位、WHM1 嵌入、逐字节可重复），不依赖本机是 Windows；未替代 Windows 真机执行与 Wine/Kiri 实跑。交叉构建必须带 `--no-plugins`；链接静态导入 `kernel32`（网络符号按调用裁剪），产物不依赖 MinGW 运行时 DLL。
+
+运行时对象由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 交叉生成（零 TimeDateStamp，可逐字节复现；脚本 SHA256 与仓库内资产一致）。
+
+交叉打包（BlackEngine 消费布局）：`scripts/package-windows-cross.sh examples/Hello.wang build/windows-cross [windows-gnu]` 生成 `bin/Hello.exe`、`.obj`、`.whm`、`wang.pack.json`、`wanglib/Hello.wanglib`（`wanglib/2`，target-neutral）、sidecar 与 `windows-cross.json`、`SHA256SUMS`，可用 `sha256sum -c SHA256SUMS` 校验。
 
 ### 7.2 目标短名
 
@@ -93,12 +97,17 @@ Windows x64 在 Windows 本机是零外部工具链目标：Cranelift 产物由�
 
 ```
 wang targets --json
-wang build-bin examples\Hello.wang --target linux --no-plugins -o build\linux
+wang build-bin examples/Hello.wang --target windows --no-plugins -o build/windows
+wang build-bin examples/Hello.wang --target x86_64-pc-windows-gnu --no-plugins -o build/windows-gnu
+wang build examples/Hello.wang --target windows --mode app --no-plugins -o build/app
+wang build examples/Hello.wang --mode lib --target windows -o build/lib
 ```
 
-短名：`windows` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组；可解析不代表该目标受支持或已验证。当前原生目录只列 Windows、macOS、Linux、iOS、Android。游戏主机保留，不提供目标、SDK 或验证；Wasm 是独立实验后端。
+短名：`windows` / `windows-gnu` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组（`x86_64-pc-windows-msvc`、`x86_64-pc-windows-gnu`）；可解析不代表该目标受支持或已验证。当前原生目录只列 Windows、macOS、Linux、iOS、Android。游戏主机保留，不提供目标、SDK 或验证；Wasm 是独立实验后端。`wang build --target windows` 默认 CUI 控制台子系统，`--mode app` 生成 Windows GUI 子系统 PE。`wang build --mode lib --target <windows|windows-gnu>` 产出 `wanglib/2`（little-endian target-neutral）及 sidecar 的 `native_target` / `target_layout`，供 BlackEngine 跨宿主打包；`--format 1` 跨目标显式拒绝，`build-lib --target` 仍是部署标签而非 native 目标。
 
-### 7.3 指定交叉 C 编译器
+### 7.3 指定交叉 C 编译器（非 Win64 目标）
+
+Win64 MSVC/GNU 跨宿主默认不读 `TARGET_CC`，使用内嵌运行时对象与 in-tree PE 链接器；显式设置 `WANG_AOT_CC` 才切回宿主工具链。其余交叉目标查找顺序如下。
 
 查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
 
@@ -117,6 +126,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 
 - Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 已在本机实跑 `verify-aot.ps1`（27 samples / 32 workers 通过）与 Kiri Wine 交叉验证的 Windows x86_64 PE。不得推断 Android/iOS 或 WebSocket/TLS 支持。
 - `ws.*` 在 Cranelift 上不支持；不要把解释器的 WebSocket 结果算作原生通过。
+- Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkA`）；尚未在 Windows 真机或 Wine/Kiri 执行该交叉 PE，junction/install.ps1 未在 Windows 实跑。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。
 - 交叉产物不含宿主插件、不含 profiler 插桩。
 
