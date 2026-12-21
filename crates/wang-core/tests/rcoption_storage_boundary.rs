@@ -52,6 +52,24 @@ fn option_class_in_entry_signature_is_rejected() {
 }
 
 #[test]
+fn option_class_in_extern_return_is_rejected() {
+    rejects_option_class(
+        "class A { n: int32; }
+         extern fn f() -> Option<Rc<A>>;
+         fn main() {}",
+    );
+}
+
+#[test]
+fn option_class_in_extern_parameter_and_return_both_rejected() {
+    rejects_option_class(
+        "class A { n: int32; }
+         extern fn f(x: Option<Rc<A>>) -> Option<Rc<A>>;
+         fn main() {}",
+    );
+}
+
+#[test]
 fn option_class_in_fixed_array_is_rejected() {
     rejects_option_class(
         "class A { n: int32; }

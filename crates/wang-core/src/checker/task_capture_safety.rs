@@ -18,14 +18,28 @@
 //! A declaration annotated `@ThreadSafe` opts into the cross-thread shareable
 //! subset. The checker admits `Arc<T>` over such a declaration only when:
 //!
-//!   * the declaration is concrete (no generic parameters or instantiation);
 //!   * every field type is itself send-safe under the same capture allowlist;
 //!   * no method mutates a `self` field: the record is treated as frozen
 //!     after construction, so the shared snapshot races by construction.
 //!
-//! Shared accesses that need interior mutability stay out of this policy: use
-//! a channel, an atomic/`Arc`-wrapped scalar, or an `@Synchronized` worker,
-//! and keep the mutable owner on one side of the boundary.
+//! A concrete declaration is checked directly. A generic template stays
+//! inert: its unconstrained type parameters cannot be proven send-safe, so the
+//! template itself never crosses a task boundary. A checked generic instance
+//! (materialized from a constructor with concrete type arguments) is
+//! re-checked field by field against the concrete substitution; an unsafe
+//! concrete field rejects the instance.
+//!
+//! Field-level and method-level `@ThreadSafe` are documentation markers that
+//! are only admitted inside a `@ThreadSafe` declaration. They cannot widen
+//! the field allowlist or certify an unannotated class; the effect contract
+//! pass reports a member-level annotation on an ordinary declaration.
+//!
+//! Shared accesses that need interior mutability stay out of this policy: the
+//! frozen record exposes no mutable container. Coordinate through a channel,
+//! a task handle, a cancellation token, an `Arc` over a send-safe scalar, or
+//! a dedicated synchronization worker; keep the mutable owner on one side of
+//! the boundary. Atomic/shared-lock payloads do not exist as checked types
+//! yet; when they land they join this allowlist explicitly.
 
 use super::*;
 
@@ -80,13 +94,10 @@ impl Checker {
     }
 
     fn validate_thread_safe_def(&mut self, def: &StructDef) {
-        if !def.type_params.is_empty() || def.generic_instance.is_some() {
-            self.error_code(
-                def.module,
-                def.span,
-                E_TASK_CAPTURE_UNSAFE,
-                format!("`@ThreadSafe` requires a concrete non-generic declaration `{}`", def.name),
-            );
+        // The bare generic template keeps unconstrained type-parameter slots;
+        // it cannot be shared and is left inert. Each checked generic
+        // instance is re-validated against its concrete substitution below.
+        if def.generic_instance.is_none() && !def.type_params.is_empty() {
             return;
         }
         for (field, ty, _) in &def.fields {
@@ -161,8 +172,7 @@ impl Checker {
             Type::Struct(key) => match self.structs.get(key) {
                 Some(def) => {
                     self.is_thread_safe(def)
-                        && def.type_params.is_empty()
-                        && def.generic_instance.is_none()
+                        && (def.generic_instance.is_some() || def.type_params.is_empty())
                         && def.fields.iter().all(|(_, t, _)| self.field_send_safe(t))
                 }
                 None => false,
@@ -195,8 +205,7 @@ impl Checker {
             Type::Struct(key) => match self.structs.get(key) {
                 Some(def) => {
                     self.is_thread_safe(def)
-                        && def.type_params.is_empty()
-                        && def.generic_instance.is_none()
+                        && (def.generic_instance.is_some() || def.type_params.is_empty())
                         && def.fields.iter().all(|(_, t, _)| self.field_send_safe(t))
                 }
                 None => false,

@@ -103,8 +103,10 @@ pub(crate) fn unexecutable_class_member_contracts(
 ) -> Vec<Diagnostic> {
     decl.annotations.iter()
         .filter(|a| a.name != THREAD_SAFE_ANNOTATION)
-        .chain(decl.fields.iter().flat_map(|field| &field.annotations))
-        .chain(decl.methods.iter().flat_map(|method| &method.annotations))
+        .chain(decl.fields.iter().flat_map(|field| &field.annotations)
+            .filter(|a| a.name != THREAD_SAFE_ANNOTATION))
+        .chain(decl.methods.iter().flat_map(|method| &method.annotations)
+            .filter(|a| a.name != THREAD_SAFE_ANNOTATION))
         .filter_map(|annotation| Contract::named(&annotation.name)
             .map(|contract| contract.target_problem(source, annotation)))
         .collect()
@@ -118,24 +120,16 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
         proven: HashMap::new(),
         diagnostics: Vec::new(),
     };
-    for f in project.functions.values() {
-        if f.annotations.is_empty() {
-            continue;
-        }
-        let direct = !f.is_async
-            && !f.is_extern
-            && f.body.is_some()
-            && f.type_params.is_empty()
-            && f.key == format!("m{}::{}", f.module, f.name);
-        pass.annotations(f.module, &f.annotations, direct.then_some(f));
-    }
     for global in project.globals.values() {
         pass.annotations(global.module, &global.annotations, None);
     }
     for def in project.structs.values() {
         // `@ThreadSafe` on a record/class declaration is owned by the task
         // capture-safety pass (frozen send-safe record), not the effect
-        // contract checker. Method/field-level `@ThreadSafe` stays unsupported.
+        // contract checker. A member-level `@ThreadSafe` is only a marker
+        // inside such a declaration; on an ordinary declaration it cannot
+        // widen the allowlist or certify cross-thread sharing.
+        let owner_thread_safe = def.annotations.iter().any(|a| a.name == THREAD_SAFE_ANNOTATION);
         let decl: Vec<Annotation> = def
             .annotations
             .iter()
@@ -144,8 +138,63 @@ pub fn check(project: &CheckedProject) -> Vec<Diagnostic> {
             .collect();
         pass.annotations(def.module, &decl, None);
         for (_, _, annotations) in &def.fields {
-            pass.annotations(def.module, annotations, None);
+            let member: Vec<Annotation> = annotations
+                .iter()
+                .filter(|a| a.name != THREAD_SAFE_ANNOTATION)
+                .cloned()
+                .collect();
+            if !owner_thread_safe {
+                for annotation in annotations.iter().filter(|a| a.name == THREAD_SAFE_ANNOTATION) {
+                    pass.diagnostics.push(Diagnostic::error_code(
+                        Some(project.modules[def.module].source.clone()),
+                        annotation.span,
+                        "E_EFFECT_UNSUPPORTED",
+                        "@ThreadSafe on a field only applies inside a @ThreadSafe declaration; \
+                         it cannot make an ordinary field or container shareable",
+                    ));
+                }
+            }
+            pass.annotations(def.module, &member, None);
         }
+    }
+    for f in project.functions.values() {
+        let owner_key = f.key.rsplit_once("::").map(|(namespace, _)| namespace);
+        let owner_def = owner_key.and_then(|key| project.structs.get(key));
+        let owner_safe = owner_def.is_some_and(|def| {
+            def.annotations.iter().any(|a| a.name == THREAD_SAFE_ANNOTATION)
+        });
+        let member: Vec<Annotation> = f
+            .annotations
+            .iter()
+            .filter(|a| a.name != THREAD_SAFE_ANNOTATION)
+            .cloned()
+            .collect();
+        if !owner_safe {
+            for annotation in f.annotations.iter().filter(|a| a.name == THREAD_SAFE_ANNOTATION) {
+                let reason = if owner_def.is_some() {
+                    "@ThreadSafe on a method only applies inside a @ThreadSafe declaration; \
+                     it cannot certify an unannotated class for cross-thread sharing"
+                } else {
+                    "@ThreadSafe on a free function has no class snapshot to freeze; declare a \
+                     @ThreadSafe record/class and share an Arc over it"
+                };
+                pass.diagnostics.push(Diagnostic::error_code(
+                    Some(project.modules[f.module].source.clone()),
+                    annotation.span,
+                    "E_EFFECT_UNSUPPORTED",
+                    reason,
+                ));
+            }
+        }
+        if member.is_empty() {
+            continue;
+        }
+        let direct = !f.is_async
+            && !f.is_extern
+            && f.body.is_some()
+            && f.type_params.is_empty()
+            && f.key == format!("m{}::{}", f.module, f.name);
+        pass.annotations(f.module, &member, direct.then_some(f));
     }
     for def in project.enums.values() {
         pass.annotations(def.module, &def.annotations, None);

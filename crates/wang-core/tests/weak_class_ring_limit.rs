@@ -122,17 +122,11 @@ fn non_class_weak_upgrade_is_still_rejected() {
 }
 
 #[test]
-fn option_class_handle_in_class_field_is_rejected() {
-    let errors = errors_for(
+fn option_class_handle_in_class_field_is_admitted() {
+    checked(
         "class A { n: int32; }
          class Holder { child: Option<Rc<A>>; }
          fn main() {}",
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|d| d.code.as_deref() == Some("E_OPTION_CONTEXT")),
-        "{errors:?}"
     );
 }
 

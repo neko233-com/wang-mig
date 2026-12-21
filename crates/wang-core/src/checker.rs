@@ -1992,7 +1992,10 @@ impl Checker {
                 let crosses_host_boundary = is_extern || (module == self.entry && decl.name == "main");
                 if crosses_host_boundary {
                     self.error_code(module, decl.span, "E_OPTION_CONTEXT",
-                        "an optional class reference cannot cross an extern or entry signature; the C ABI carries no ownership or GC rules, so a strong handle cannot cross the host boundary");
+                        "an optional class reference cannot cross an extern or entry signature: \
+                         the C/host ABI carries no retain/release or ownership rules, so a strong \
+                         handle crossing would leak or dangle; keep the optional owner inside Wang \
+                         frames, class fields, globals or lists");
                 }
                 // Generic, annotated and async functions keep the ordinary free-function
                 // ownership rules: the optional strong reference moves into the frame
@@ -2473,7 +2476,8 @@ impl Checker {
                 let inner_ty = self.resolve_slot_type(inner, module);
                 if inner_ty.owns_rc_handle() {
                     self.error_code(module, tr.span, "E_OPTION_CONTEXT",
-                        "a fixed array stores inline scalar slots; keep an optional strong reference in a List, class field or global instead");
+                        "a fixed array stores inline scalar slots without retain/release on overwrite; \
+                         keep an optional strong reference in a List, class field or global instead");
                     return Type::Error;
                 }
                 if let Some(family) = inner_ty.inline_sum() {

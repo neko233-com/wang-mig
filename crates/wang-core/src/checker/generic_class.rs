@@ -50,8 +50,13 @@ struct ClassField {
 fn prove_template(decl: &StructDecl) -> Option<ClassTemplate> {
     let arity = decl.type_params.len();
     if !(1..=2).contains(&arity) || decl.fields.len() != arity
-        || decl.methods.len() > arity || !decl.annotations.is_empty() || !decl.implements.is_empty()
+        || decl.methods.len() > arity || !decl.implements.is_empty()
     {
+        return None;
+    }
+    // `@ThreadSafe` is the only member-admitted annotation on an inferred
+    // generic class; the capture-safety pass re-checks each concrete instance.
+    if decl.annotations.iter().any(|a| a.name != super::task_capture_safety::THREAD_SAFE_ANNOTATION) {
         return None;
     }
     let mut fields: Vec<ClassField> = Vec::with_capacity(arity);

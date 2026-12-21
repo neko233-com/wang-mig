@@ -662,7 +662,7 @@ fn score(n: int32) -> int32 { return twice(n) + 1; }
 
 这些无参注解只用于普通同步非泛型函数，分别检查 Wang 层的分配、阻塞、外部状态依赖、确定性与可能失败的操作。检查器沿直接调用链分析函数体，包括未标注的 `twice`。即使 `score` 没有被入口调用，也要满足契约。
 
-检查范围是保守子集。例如 `@NoPanic` 拒绝未证明安全的整数除法和取模，`@NoBlock` 拒绝循环，`@Deterministic` 拒绝浮点。仅 `@Deterministic` 允许构造、读取和返回受检的扁平全 `int32` 值结构（不作形参），并允许受检的 `int32` 与 `int64` 显式互转。不接受动态分派、递归或 FFI；不能证明时报 `E_EFFECT_UNPROVEN`。`@MainThread`、`@ThreadSafe`、`@HotReloadable` 会被明确拒绝。完整边界与诊断见[编译期效果契约](effects.md)。
+检查范围是保守子集。例如 `@NoPanic` 拒绝未证明安全的整数除法和取模，`@NoBlock` 拒绝循环，`@Deterministic` 拒绝浮点。仅 `@Deterministic` 允许构造、读取和返回受检的扁平全 `int32` 值结构（不作形参），并允许受检的 `int32` 与 `int64` 显式互转。不接受动态分派、递归或 FFI；不能证明时报 `E_EFFECT_UNPROVEN`。`@MainThread`、`@HotReloadable` 会被明确拒绝；`@ThreadSafe` 由任务捕获安全通行证按冻结 send-safe 记录处理，普通声明上的字段/方法级 `@ThreadSafe` 标注拒绝。完整边界与诊断见[编译期效果契约](effects.md)。
 
 ## 6. 语句
 

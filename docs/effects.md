@@ -48,6 +48,6 @@ Windows [位置积分用例](../tests/NoallocFloat32x4HotLoop.wang)通过源 VM�
 | `E_EFFECT_UNPROVEN` | 函数或其传递调用不在证明范围内 |
 | `E_EFFECT_TARGET` | 标在类型、字段、方法、全局、extern、泛型或异步函数等不支持的位置 |
 | `E_EFFECT_ARGUMENTS` | 传入了位置参数或命名参数 |
-| `E_EFFECT_UNSUPPORTED` | `@MainThread`、`@ThreadSafe`、`@HotReloadable` 目前无法保证，明确拒绝 |
+| `E_EFFECT_UNSUPPORTED` | `@MainThread`、`@HotReloadable` 目前无法保证，明确拒绝；`@ThreadSafe` 由任务捕获安全通行证管理（冻结 send-safe 记录），字段/方法级 `@ThreadSafe` 仅在 `@ThreadSafe` 声明内作为标记接受，普通声明上的字段/方法级标注仍报本码 |
 
 保存上例为 `score.wang` 后可用 `wang check score.wang` 检查。正反例见 [effect_contracts.rs](../crates/wang-core/tests/effect_contracts.rs)，固定种子整数序列的 VM/原生对照见 [`p0-deterministic-seed.test.wang`](../tests/P0DeterministicSeed.test.wang)。规格见 [effect-contracts](../openspec/specs/effect-contracts/spec.md)。
