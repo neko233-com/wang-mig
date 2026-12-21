@@ -376,6 +376,8 @@ pub struct LoadedLib {
     stackmaps: Vec<StackMap>,
     source: Option<String>,
     symbols: LoadedSymbols,
+    /// 可选全语言程序段（模块/类型/函数/导入/异常/async/调试）。
+    program: Option<crate::hybrid::program::WbcProgram>,
     /// 导出名 → (句柄, 导出种类)。
     exports: HashMap<String, (MethodHandle, ExportKind)>,
 }
@@ -423,8 +425,13 @@ impl LoadedLib {
             stackmaps: lib.stackmaps,
             source: lib.source,
             symbols,
+            program: lib.program,
             exports,
         })
+    }
+
+    pub fn program(&self) -> Option<&crate::hybrid::program::WbcProgram> {
+        self.program.as_ref()
     }
 
     pub fn image(&self) -> &WangImage {
@@ -802,27 +809,39 @@ impl HybridRegistry {
         }
 
         let mut rebound = 0usize;
-        for m in &lib.image.methods {
-            let key = MethodKey::new(
-                ImageId(image_id),
-                m.owner,
-                &m.name,
-                &m.abi,
-            );
-            let handle = self.table.declare(key);
-            let Some(code) = m.code else { continue };
-            let imp = MethodImpl::Interpreted {
-                unit: code.unit,
-                method: code.method,
-            };
-            let entry = self.table.get(handle)?;
-            if entry.imp == MethodImpl::Unresolved {
-                self.table.bind(handle, imp)?;
-            } else {
-                let next_generation = entry.generation + 1;
-                self.table.rebind(handle, next_generation, imp)?;
-                rebound += 1;
+        let mut snapshots: Vec<(MethodHandle, crate::hybrid::abi::MethodEntry)> = Vec::new();
+        let bind_result = (|| -> Result<(), VmModuleError> {
+            for m in &lib.image.methods {
+                let key = MethodKey::new(
+                    ImageId(image_id),
+                    m.owner,
+                    &m.name,
+                    &m.abi,
+                );
+                let handle = self.table.declare(key);
+                let Some(code) = m.code else { continue };
+                let imp = MethodImpl::Interpreted {
+                    unit: code.unit,
+                    method: code.method,
+                };
+                let entry = self.table.get(handle)?;
+                snapshots.push((handle, entry));
+                if entry.imp == MethodImpl::Unresolved {
+                    self.table.bind(handle, imp)?;
+                } else {
+                    let next_generation = entry.generation + 1;
+                    self.table.rebind(handle, next_generation, imp)?;
+                    rebound += 1;
+                }
             }
+            Ok(())
+        })();
+        if let Err(err) = bind_result {
+            // 回滚：已改绑的槽位恢复旧代实现与代际；旧代库不归档、句柄表不动。
+            for (handle, entry) in snapshots {
+                self.table.restore(handle, entry);
+            }
+            return Err(err);
         }
 
         // 归档被替换的旧代库。在途帧退出前保留；句柄表不清空，旧句柄继续有效。

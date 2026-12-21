@@ -403,6 +403,25 @@ impl MethodTable {
             .ok_or(AbiError::InvalidHandle)
     }
 
+    /// 改绑前快照槽位；装载失败时用于回滚到旧代实现。
+    pub fn snapshot(&self, handle: MethodHandle) -> Option<(MethodHandle, MethodEntry)> {
+        self.entries
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(handle.0 as usize)
+            .copied()
+            .map(|entry| (handle, entry))
+    }
+
+    /// 按快照恢复槽位实现与代际（回滚路径）。
+    pub fn restore(&self, handle: MethodHandle, entry: MethodEntry) {
+        let mut entries = self.entries.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = entries.get_mut(handle.0 as usize) {
+            slot.generation = entry.generation;
+            slot.imp = entry.imp;
+        }
+    }
+
     /// 首次绑定：只接受 `Unresolved` 槽，写入 generation 1。
     pub fn bind(&self, handle: MethodHandle, imp: MethodImpl) -> Result<MethodEntry, AbiError> {
         if imp == MethodImpl::Unresolved {
@@ -682,6 +701,24 @@ mod tests {
             table.rebind(h, 1, MethodImpl::Native { entry: 1 }),
             Err(AbiError::StaleGeneration { current: 2, offered: 1 })
         );
+    }
+
+    #[test]
+    fn snapshot_and_restore_rolls_back_rebind() {
+        let table = MethodTable::new();
+        let sig = AbiSignature::new(vec![AbiType::Scalar(AbiScalar::I64)], AbiType::Void);
+        let key = MethodKey::new(ImageId(1), TypeHandle(2), "Add", &sig);
+        let h = table.declare(key);
+        table.bind(h, MethodImpl::Native { entry: 0x1000 }).unwrap();
+        let snap = table.snapshot(h).unwrap();
+
+        table.rebind(h, 2, MethodImpl::Interpreted { unit: 0, method: 3 }).unwrap();
+        assert_eq!(table.get(h).unwrap().generation, 2);
+
+        table.restore(snap.0, snap.1);
+        let after = table.get(h).unwrap();
+        assert_eq!(after.generation, 1);
+        assert_eq!(after.imp, MethodImpl::Native { entry: 0x1000 });
     }
 
     #[test]
