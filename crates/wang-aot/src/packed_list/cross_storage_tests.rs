@@ -117,7 +117,7 @@ fn win64_cross_object_keeps_packed_header_bounds_guards_and_consecutive_lane_slo
     assert!(lane_word_accesses >= 2, "consecutive 4-byte lane word access: {lane_word_accesses}");
     assert!(stores >= 1, "committed lane store: {stores}");
 
-    let (bytes, _, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), object::Architecture::X86_64);

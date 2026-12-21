@@ -353,8 +353,7 @@ mod selflink_test {
         use object::{Architecture, LittleEndian, Object, ObjectKind};
         let build = crate::tests::in_memory_build("fn main() { Io.Println(17); }");
         let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (code, thunks, _, _) = compiler.compile().unwrap();
-        assert!(thunks.is_empty());
+        let (code, _, _) = compiler.compile().unwrap();
         let label = Path::new("diagnostic label only: never an input object");
         for (subsystem, expected) in [
             (WindowsSubsystem::Console, object::pe::IMAGE_SUBSYSTEM_WINDOWS_CUI),
@@ -569,8 +568,7 @@ mod selflink_test {
                 s.is_undefined() && s.name().ok() == Some(symbol)
             }));
         }
-        let (code, thunks, _, _) = compiler.compile().unwrap();
-        assert!(thunks.is_empty());
+        let (code, _, _) = compiler.compile().unwrap();
         let images = [&code[..], &probe[..], &stack[..], types_obj, sync, log];
         for (_, symbol, _, _) in functions {
             one_owner(&images, symbol, 0);

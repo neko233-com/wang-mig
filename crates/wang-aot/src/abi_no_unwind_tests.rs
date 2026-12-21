@@ -74,7 +74,7 @@ fn build_harness(main_c: &str, tag: &str) -> (PathBuf, PathBuf) {
     let main_obj = dir.join("main.o");
     let exe = dir.join(tag);
 
-    fs::write(&runtime_src, hosted_runtime_source(&host, "")).unwrap();
+    fs::write(&runtime_src, hosted_runtime_source(&host)).unwrap();
     fs::write(&types_src, hosted_runtime_types()).unwrap();
     fs::write(&main_src, main_c).unwrap();
 
@@ -167,7 +167,7 @@ fn runtime_objects_and_sources_reference_no_unwind_or_longjmp() {
     let dir = scratch_dir("unwind-audit");
     let runtime_src = dir.join("runtime.c");
     let runtime_obj = dir.join("runtime.o");
-    fs::write(&runtime_src, hosted_runtime_source(&host, "")).unwrap();
+    fs::write(&runtime_src, hosted_runtime_source(&host)).unwrap();
 
     let mut cc = Command::new(std::env::var("CC").unwrap_or_else(|_| "cc".into()));
     cc.args(HOSTED_C_OPTIONS)

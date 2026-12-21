@@ -760,7 +760,7 @@ mod tests {
 
         // The real checked object also retains each by-value kernel.
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let coff = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(coff.architecture(), Architecture::X86_64);
         for (name, _, _) in cases {
@@ -897,7 +897,7 @@ mod tests {
         }
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bin, _, _, _) = compiler.compile().unwrap();
+        let (bin, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bin.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
         for (name, _, _, _, _) in cases {
@@ -1035,10 +1035,10 @@ mod tests {
         }
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
-        for (name, _, _, _) in cases {
+        for (name, _, _) in cases {
             let label = symbol_for(&format!("m{}::{name}", build.program.entry));
             assert!(object.symbols().any(|s| s.is_definition() && s.name().ok() == Some(label.as_str())));
         }
@@ -1122,7 +1122,7 @@ mod tests {
         }
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
         for (name, _, _) in cases {
@@ -1314,7 +1314,7 @@ mod tests {
             ).count(), 1, "{listing}");
         }
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
         for (name, _, _) in cases {
@@ -1469,7 +1469,7 @@ mod tests {
         }
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
         for name in ["read_tail", "write_tail"] {
@@ -1548,7 +1548,7 @@ mod tests {
         // Compile a fresh object from the same checked kernel, not a
         // synthetic object based on the expected shape above.
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let coff = object::File::parse(bytes.as_slice()).unwrap();
         assert_eq!(coff.architecture(), Architecture::X86_64);
         let name = symbol_for(&key);
@@ -1606,7 +1606,7 @@ mod tests {
             assert!(sig.params.iter().all(|p| p.value_type == ty));
             assert_eq!(sig.returns[0].value_type, ty);
         }
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         assert!(!object.is_empty());
     }
 
@@ -1633,7 +1633,7 @@ mod tests {
         assert_eq!(sig.params.len(), 2);
         assert!(sig.params.iter().all(|p| p.value_type == types::I32X4));
         assert_eq!(sig.returns[0].value_type, types::I32X4);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         assert!(!object.is_empty());
     }
 
@@ -1671,7 +1671,7 @@ mod tests {
             RetainedBy::Caller(build.program.main_key().unwrap()),
         );
         assert_eq!(compiler.retained_by.len(), 2);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         let prefix = b"wang_simd";
         assert!(!object.windows(prefix.len()).any(|s| s == prefix));
     }

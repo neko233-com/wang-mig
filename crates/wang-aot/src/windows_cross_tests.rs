@@ -24,7 +24,7 @@ fn win64_object(source: &str) -> Vec<u8> {
         compiler.self_link_win64,
         "Win64 cross builds now share the host-independent in-tree PE linker"
     );
-    let (bytes, _, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _) = compiler.compile().unwrap();
     let coff = object::File::parse(bytes.as_slice()).unwrap();
     assert_eq!(coff.format(), object::BinaryFormat::Coff);
     assert_eq!(coff.architecture(), object::Architecture::X86_64);

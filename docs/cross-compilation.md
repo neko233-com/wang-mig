@@ -118,7 +118,9 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 # iOS 用可执行的 clang 包装器，内含 xcrun --sdk iphoneos clang。
 ```
 
-编译器路径含 `clang` 时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux `-no-pie -lm -ldl -lpthread`，Android `-no-pie`。
+编译器路径含 `clang` 时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux 常规目标 `-no-pie -lm -ldl -lpthread`，Linux musl 目标再加 `-static`；Android `-no-pie`；Windows 交叉 `-static -lkernel32 -lws2_32`。macOS 目标必须在搭载 Darwin SDK 的 macOS 宿主上链接，clang 默认架构标志由 `--target=<三元组>` 推断。
+
+交叉架构（`linux-arm64`、`android`、`ios`、`windows-arm64`）需要已安装的对应交叉工具链；宿主默认 `cc` 是本机编译器时，交叉链接会在目标文件格式/重定位阶段失败。按上面的 `TARGET_CC` / `CC_<triple>` 指定交叉编译器包装器，否则该方向只保证 Cranelift 目标文件可发射，不承诺链接出可执行文件。
 
 交叉构建必须带 `--no-plugins`，跨架构复用宿主插件 ABI 会被显式拒绝，不会静默降级。
 
@@ -129,6 +131,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 - Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkA`）；尚未在 Windows 真机或 Wine/Kiri 执行该交叉 PE，junction/install.ps1 未在 Windows 实跑。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。
 - 交叉产物不含宿主插件、不含 profiler 插桩。
+- `Task.Launch` / `Task.LaunchScoped` / `Task.LaunchDetached` 等任务入口的 trampoline（`wang_task_thunk_N`）由 Cranelift 在同一目标文件内直接发射为本地符号，不再生成每程序 C 胶水；旧的把 thunk C 文本拼进 runtime 翻译单元、导致自研链接器出现未解析导入 `wang_task_thunk_N` 的路径已移除。resumable task 的 `wang_resume_thunk_N` 同理在模块内发射。
 
 ### 7.5 常见报错
 

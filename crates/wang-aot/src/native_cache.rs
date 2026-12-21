@@ -60,7 +60,7 @@ impl NativeObjectCache {
     }
 }
 
-pub(super) type Product = (Vec<u8>, String, MetadataEvidence);
+pub(super) type Product = (Vec<u8>, MetadataEvidence);
 pub(super) type Key = [u8; 32];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +233,7 @@ fn decode(key: &EntryKey, data: &[u8]) -> Option<Product> {
         return None;
     }
     let metadata = serde_json::from_slice(record.evidence).ok()?;
-    Some((record.object.to_vec(), String::new(), metadata))
+    Some((record.object.to_vec(), metadata))
 }
 
 trait Protector {

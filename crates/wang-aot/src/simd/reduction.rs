@@ -173,7 +173,7 @@ fn main() { Io.Println(tile_total(Simd.Int32x4(-2147483648, -1, 2147483647, 7)))
         assert_eq!(selector, 0x4e, "the two 64-bit pairs must swap");
 
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(object.as_slice()).unwrap();
         assert_eq!(object.architecture(), Architecture::X86_64);
         let label = symbol_for(&key);

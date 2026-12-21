@@ -256,7 +256,7 @@ import "value.wang" as local;
                 "module `pkg:Wire` is pruned from the product; constructor `m{module}::Packet`"
             )), "{error}");
         } else {
-            let (object, _, _, _) = result.unwrap();
+            let (object, _, _) = result.unwrap();
             assert!(!object.is_empty(), "same short name from retained module compiles");
         }
     }
@@ -279,13 +279,12 @@ fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     let compiler = plan(&origin, false);
     let input = key(&store, &origin, &compiler);
     let calls = Cell::new(0);
-    let ((cold, thunks, metadata), hit) = get_or_codegen(Some((&store, &input)), || {
+    let ((cold, metadata), hit) = get_or_codegen(Some((&store, &input)), || {
         calls.set(calls.get() + 1);
-        compiler.compile().map(|(o, t, m, _)| (o, t, m))
+        compiler.compile().map(|(o, m, _)| (o, m))
     }).unwrap();
     assert!(!hit);
     assert_eq!(calls.get(), 1);
-    assert!(thunks.is_empty());
     assert!(metadata.folded_calls > 0);
     assert!(metadata.dynamic_calls > 0 && metadata.table_bytes > 0);
     assert_eq!(plan(&origin, false).compile().unwrap().0, cold);
@@ -295,7 +294,7 @@ fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     let reader = fixture.store(1, 10);
     let next_input = key(&reader, &fresh_origin, &plan(&fresh_origin, false));
     assert_eq!(next_input, input);
-    let ((warm, _, warm_evidence), hit) = get_or_codegen(Some((&reader, &next_input)), || {
+    let ((warm, warm_evidence), hit) = get_or_codegen(Some((&reader, &next_input)), || {
         panic!("warm Wang object ran codegen");
     }).unwrap();
     assert!(hit);
@@ -311,9 +310,9 @@ fn persisted_coff_hit_reuses_exact_object_and_never_calls_codegen() {
     let mut broken = fs::read(&path).unwrap();
     broken[0] ^= 1;
     fs::write(&path, broken).unwrap();
-    let ((replacement, _, evidence), hit) = get_or_codegen(Some((&reader, &input)), || {
+    let ((replacement, evidence), hit) = get_or_codegen(Some((&reader, &input)), || {
         calls.set(calls.get() + 1);
-        plan(&fresh_origin, false).compile().map(|(o, t, m, _)| (o, t, m))
+        plan(&fresh_origin, false).compile().map(|(o, m, _)| (o, m))
     }).unwrap();
     assert!(!hit);
     assert_eq!(calls.get(), 2);
@@ -349,7 +348,7 @@ deny = ["Io"]
     let store = fixture.store(1, 10);
     let baseline = build_native_source(&fixture.0, Some("alpha")).unwrap();
     let initial = key(&store, &baseline, &plan(&baseline, false));
-    let (object, _, evidence, _) = plan(&baseline, false).compile().unwrap();
+    let (object, evidence, _) = plan(&baseline, false).compile().unwrap();
     store.save(&initial, &object, &evidence);
 
     let lookup = |origin: &CheckedNativeSource, reader: &dyn Store, fast| {
@@ -484,8 +483,8 @@ deny = ["Task", "Json"]
     let baseline = build_native_source(&fixture.0, Some("dev")).unwrap();
     let first = plan(&baseline, false);
     let old_key = key(&store, &baseline, &first);
-    let ((object, _, evidence), hit) = get_or_codegen(Some((&store, &old_key)), || {
-        first.compile().map(|(o, t, m, _)| (o, t, m))
+    let ((object, evidence), hit) = get_or_codegen(Some((&store, &old_key)), || {
+        first.compile().map(|(o, m, _)| (o, m))
     }).unwrap();
     assert!(!hit, "fresh store must take cold codegen");
     store.save(&old_key, &object, &evidence);
@@ -499,7 +498,7 @@ deny = ["Task", "Json"]
     assert_eq!(plan(&equivalent, false).compile().unwrap().0, object, "fresh COFF matches cold");
     let reader = fixture.store(1, 10);
     let new_key = key(&reader, &equivalent, &plan(&equivalent, false));
-    let ((reused, _, _), hit) = get_or_codegen(Some((&reader, &new_key)), || {
+    let ((reused, _), hit) = get_or_codegen(Some((&reader, &new_key)), || {
         panic!("equivalent effective policy regenerated code");
     }).unwrap();
     assert!(hit);
@@ -587,9 +586,9 @@ fn native_root_cache_reuses_unrelated_coff_after_declared_dependency_edit() {
         let key = key(store, &origin, &compiler);
         let (product, hit) = get_or_codegen(Some((store, &key)), || {
             calls.set(calls.get() + 1);
-            compiler.compile().map(|(o, t, m, _)| (o, t, m))
+            compiler.compile().map(|(o, m, _)| (o, m))
         }).unwrap();
-        if !hit { store.save(&key, &product.0, &product.2); }
+        if !hit { store.save(&key, &product.0, &product.1); }
         (key, product, hit)
     };
 
@@ -629,7 +628,7 @@ fn native_root_cache_reuses_unrelated_coff_after_declared_dependency_edit() {
     assert_eq!(calls.get(), 3, "unchanged root did not regenerate any object");
     assert_eq!(new_tools, old_tools);
     assert_eq!(reused.0, tools.0);
-    assert_eq!(serde_json::to_value(&reused.2).unwrap(), serde_json::to_value(&tools.2).unwrap());
+    assert_eq!(serde_json::to_value(&reused.1).unwrap(), serde_json::to_value(&tools.1).unwrap());
     assert_eq!(fs::read(&tool_path).unwrap(), tool_file, "client update did not replace tools way");
 
     fs::write(fixture.client.join("vendor/lib.wang"),
@@ -647,7 +646,7 @@ fn native_root_cache_full_stages_leave_existing_entries_unchanged() {
     let writer = fixture.store(1, 12);
     let same_bucket = |byte| EntryKey { scope: [byte; 32], exact: [byte; 32] };
     let keys = [same_bucket(0), same_bucket(2), same_bucket(4)];
-    let (object, _, evidence, _) = plan(&source, false).compile().unwrap();
+    let (object, evidence, _) = plan(&source, false).compile().unwrap();
     for key in &keys[..2] { writer.save(key, &object, &evidence); }
     for key in &keys[..2] { assert!(writer.load(key).is_some()); }
     let bucket = bucket(&keys[2].scope);

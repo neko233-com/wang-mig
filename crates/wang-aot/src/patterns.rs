@@ -225,7 +225,7 @@ mod tests {
             assert_eq!(signature.returns[0].value_type, types::I64);
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_rt_alloc", "wang_obj_new", "wang_list_new"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }
@@ -254,7 +254,7 @@ mod tests {
             assert_eq!(signature.params[0].value_type, types::I64);
             assert_eq!(signature.returns[0].value_type, types::I64);
         }
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         // The class object itself legitimately allocates via `wang_obj_new`;
         // the assertion only guards against an extra option-carrier wrapper.
         for name in ["malloc", "wang_rt_alloc", "wang_list_new"] {
@@ -302,7 +302,7 @@ mod tests {
             assert_eq!(signature.returns[0].value_type, output);
             assert_eq!(compiler.module.declarations().get_function_decl(*id).linkage, Linkage::Local);
         }
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_rt_alloc", "wang_obj_new", "wang_list_new", "wang_ownership"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(signature.returns.len(), 1);
         assert_eq!(signature.returns[0].value_type, types::I32X4);
         assert_eq!(compiler.module.declarations().get_function_decl(*relay).linkage, Linkage::Local);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_rt_alloc", "wang_obj_new", "wang_list_new", "wang_ownership"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(sig.returns.len(), 1);
         assert_eq!(sig.returns[0].value_type, types::I64);
         assert_eq!(compiler.module.declarations().get_function_decl(*function).linkage, Linkage::Local);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_obj_new", "wang_obj_set", "wang_list_new", "wang_ownership"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }
@@ -398,7 +398,7 @@ mod tests {
         assert_eq!(signature.params[0].value_type, types::I64);
         assert_eq!(signature.returns[0].value_type, types::I64);
         assert_eq!(compiler.module.declarations().get_function_decl(*func).linkage, Linkage::Local);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_obj_new", "wang_obj_set", "wang_list_new", "wang_ownership"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(signature.params[0].value_type, types::I64);
         assert_eq!(signature.returns[0].value_type, types::I64);
         assert_eq!(compiler.module.declarations().get_function_decl(*func).linkage, Linkage::Local);
-        let (object, _, _, _) = compiler.compile().unwrap();
+        let (object, _, _) = compiler.compile().unwrap();
         for name in ["malloc", "wang_obj_new", "wang_obj_set", "wang_list_new", "wang_ownership"] {
             assert!(!object.windows(name.len()).any(|part| part == name.as_bytes()), "{name}");
         }

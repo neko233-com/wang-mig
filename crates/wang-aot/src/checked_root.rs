@@ -339,7 +339,7 @@ mod tests {
         assert_eq!(identity[3], [1]);
         assert_eq!(identity[4..].len(), 10);
         assert_eq!(build.program.continuation(&plan.worker).unwrap().sites[0].await_id, plan.wait);
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let file = object::File::parse(bytes.as_slice()).unwrap();
         let mut imports = std::collections::HashSet::new();
         for symbol in file.symbols().filter(|symbol| symbol.is_undefined()) {

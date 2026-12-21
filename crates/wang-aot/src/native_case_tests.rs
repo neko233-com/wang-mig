@@ -386,7 +386,7 @@ fn owned_record_failure_releases_current_locals_only() {
 fn standalone_image_never_imports_test_polling_or_setup() {
     let build = crate::tests::in_memory_build("fn fail() { Assert(false); } fn main() { fail(); }");
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (bytes, _, _, _) = compiler.compile().unwrap();
+    let (bytes, _, _) = compiler.compile().unwrap();
     let prefix = b"wang_test_";
     assert!(!bytes.windows(prefix.len()).any(|s| s == prefix));
 }

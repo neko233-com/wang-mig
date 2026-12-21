@@ -39,7 +39,7 @@ fn symbol_data<'a>(file: &'a object::File<'a>, sym: &object::Symbol<'a, 'a>) -> 
 fn whm1_meta_is_embedded_in_object_and_roundtrips() {
     let build = sample_build();
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (object, _, _, whm) = compiler.compile().unwrap();
+    let (object, _, whm) = compiler.compile().unwrap();
     assert!(!whm.is_empty(), "WHM1 段不应为空表");
 
     // 返回的元数据段可独立解码。
@@ -70,7 +70,7 @@ fn whm1_meta_is_embedded_in_object_and_roundtrips() {
 fn native_entries_carry_abi_signature_and_call_plan() {
     let build = sample_build();
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (_, _, _, whm) = compiler.compile().unwrap();
+    let (_, _, whm) = compiler.compile().unwrap();
     let meta = AotHybridMeta::decode(&whm).unwrap();
 
     // add(int, int) -> int：两个 I64 标量参数 + I64 返回。
@@ -106,7 +106,7 @@ fn native_entries_carry_abi_signature_and_call_plan() {
 fn stackmap_describes_frame_slots_and_scans_ref_roots() {
     let build = sample_build();
     let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-    let (_, _, _, whm) = compiler.compile().unwrap();
+    let (_, _, whm) = compiler.compile().unwrap();
     let meta = AotHybridMeta::decode(&whm).unwrap();
 
     let greet = meta

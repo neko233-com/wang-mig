@@ -302,7 +302,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 |---|---|---|
 | `crates/wang-core/stdlib/tests/fs.test.wang` | 8 passed / 1 AV | `streaming_eight_megabytes_roundtrips` 崩在 `fs.open_writer` 的 Writer 类封装上（`Sys.FsOpenWriter` 直接调用正常，返回句柄 1） |
 | `crates/wang-core/stdlib/tests/os.test.wang` | 5 passed / 1 AV | 剩余一项同样是包装层而非 opcode |
-| `examples/Tests.test.wang` | 0 passed / 1 次 `0xC0000139` | 该文件用 `task.*` 启动协程：`wang_task_thunk_N` 只存在于拼进 runtime 翻译单元的 C 文本里，自研链接器没有 C 编译步骤，于是变成未解析导入 |
+| `examples/Tests.test.wang` | 历史记录：0 passed / 1 次 `0xC0000139` | 旧版 thunk 作为 C 文本拼进 runtime 翻译单元，自研链接器没有 C 编译步骤，`wang_task_thunk_N` 变成未解析导入；现在 trampoline 由 Cranelift 在模块内直接发射，该未解析导入路径已移除 |
 
 本轮同时修掉的运行时/链接器缺陷：
 
@@ -318,7 +318,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 已知边界（未完成，别写成已支持）：
 
-- 自研链接器路径不支持 `task.spawn`（需把 thunk 改成 Cranelift 直接生成，或让自研路径也落 C 编译）。
+- 任务 trampoline（`Task.Launch` / Scoped / Detached 与 resumable `wang_resume_thunk_N`）由 Cranelift 在同一目标文件内发射为 `Linkage::Local` 符号，不再经过每程序 C 胶水；自研链接器与托管链路都不再为 thunk 编译 C 翻译单元。
 - Writer / Reader 这类把句柄包进类实例的 stdlib 封装在 native 下仍 AV，`sys.*` 裸调用正常。
 - 当时 `test_orm.test.wang` 受阻于 `Net.TcpConnect`。当前 Windows x64、Linux x86_64 已有 TCP 实现；数据库客户端仍须单独验证。
 - 密集 `switch` 的 32 位跳转表仍不可用（链接器不重定位该表），新写 C 一律用 if 链。
@@ -385,7 +385,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 2. `CC_<sanitized-triple>`，例如 `CC_x86_64_unknown_linux_gnu`；
 3. 默认 `cc`。
 
-如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标追加 `-no-pie -lm -ldl -lpthread`，Windows 目标追加 `-lkernel32`。
+如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标追加 `-no-pie -lm -ldl -lpthread`（musl 再加 `-static`），Windows 目标追加 `-static -lkernel32 -lws2_32`。
 
 当前限制：
 
@@ -399,7 +399,7 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 
 以下为宿主工具链的运行时缓存路径，目录为 `<out>/.wang-aot/`：
 
-- 运行时 C 源按 `runtime_<hash>.c` 写一次；hash 同时覆盖 `runtime.c` 与任务 thunk，改运行时或改签名会自动失效；
+- 运行时 C 源按 `runtime_<hash>.c` 写一次；hash 覆盖 `runtime.c`、`runtime_types.c` 与日志运行时，改运行时或改签名会自动失效；任务 thunk 不在 C 源内，不参与该 hash。
 - 运行时目标文件按 `runtime_<triple>_<plugins|noplugins>[_appended]_<hash>.<obj|o>` 缓存，不会每次重编；
 - 宿主以尾部载荷追加，不生成 `host_blob.c` / 巨型目标文件，`.wang-aot` 缓存保持很小；
 - 用户程序每次重新发射 `.obj` / `.o`，再由链接器生成可执行文件；
@@ -425,10 +425,10 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 - 思路：CI 发布时按目标三元组把 `runtime.c` 预编译成 `.obj/.o`，CLI 内嵌字节；用户机器省掉 C 编译，只剩链接。
 - 实测基础运行时目标文件仅 0.05 MB（53.94 KB），体积可行。
 - 阻塞点：
-  1. 任务 thunk 是**每程序生成的 C 胶水**（`wang_task_thunk_N(void *raw)` 调 extern Cranelift 符号），签名随程序变，无法预编译；只要程序用 `Task.Launch`，仍需 C 编译器编 thunk，或把 thunk 改由 Cranelift 直接发射成第二个目标文件（较大重构）。
+  1. ~~任务 thunk 是每程序生成的 C 胶水~~ 已解决：任务 trampoline 由 Cranelift 在同一目标文件内直接发射为本地符号，没有随程序变化的 C 翻译单元，不需要预编译 thunk。
   2. 需要为每个发布目标（Windows x64/ARM64、Linux musl x64/aarch64、macOS arm64/x64）在产物中携带预编译对象，ABI 对齐与二进制资产入库责任增加；当前仓库只入库 Windows x64 四个 freestanding 对象并附可重复生成脚本，不再沿用“禁止二进制资产入库”的旧约束。
 - 降级方案：保持现状（用户机 C 编译器编 runtime，缓存复用）；无工具链时走 vm bundle。
-- **现状更新（交叉编译）**：Windows x64 的四个 freestanding 运行时对象（fs/types/sync/log）已入库并由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 可重复生成，`include_bytes!` 内嵌进 CLI；macOS/Linux/Windows 宿主交叉 `--target windows` / `windows-gnu` 都直接生成 PE。任务 thunk 的每程序 C 胶水限制仍适用于需要它的程序；其余目标仍走目标 C 工具链。
+- **现状更新（交叉编译）**：Windows x64 的四个 freestanding 运行时对象（fs/types/sync/log）已入库并由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 可重复生成，`include_bytes!` 内嵌进 CLI；macOS/Linux/Windows 宿主交叉 `--target windows` / `windows-gnu` 都直接生成 PE。任务 thunk 不再有每程序 C 胶水；Linux/macOS 原生与交叉目标仍走目标 C 工具链链接托管运行时。
 
 ### 8.2 自带 `lld-link` —— `[blocked]`
 
@@ -450,9 +450,10 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 |---|---|---|
 | Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证，未在 Windows/Wine/Kiri 实跑。 |
 | Windows ARM64 | COFF | 不使用内置链接器；所需 ARM64 工具链和实机验证另计。 |
-| Linux x86_64-musl | ELF64 | 托管 C 工具链静态链接，由 [Kiri 本地 CI](local-ci.md) 检查静态属性与真实执行。 |
-| Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要目标工具链和独立运行证据。 |
-| macOS x64 / ARM64 | Mach-O 64 | 托管 Darwin 工具链；目标文件生成不代表已在各架构实机链接运行。 |
+| Linux x86_64 gnu / musl | ELF64 | 托管 C 工具链链接；`cross_posix` 集成测试在 Linux 宿主构建并执行 gnu/musl 产物，Kiri 本地 CI 另查静态属性与真实执行。 |
+| Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要 aarch64 交叉工具链和独立运行证据，当前宿主未配置。 |
+| macOS ARM64 | Mach-O 64 | 托管 Darwin 工具链；macOS 宿主原生 arm64 产物本机执行。 |
+| macOS x64 | Mach-O 64 | 托管 Darwin 工具链；arm64 宿主经 `--target x86_64-apple-darwin` 产出 x64 Mach-O，头/架构已校验，x64 镜像执行依赖 Rosetta 2，不承诺所有宿主可运行。 |
 
 早期 ELF syscall 和 Mach-O 头部示例没有链接过 Wang 程序，已删除。生产 ELF/Mach-O 目标文件由 Cranelift 发射，后续调用各自工具链，不经过这些示例。用真实可重定位对象、运行时符号和重定位检查生成路径：
 

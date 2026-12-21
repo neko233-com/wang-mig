@@ -97,6 +97,6 @@ fn main() {
         assert_eq!(body.signature.returns[0].value_type, types::F64);
     }
 
-    let (object, _, _, _) = compiler.compile().unwrap();
+    let (object, _, _) = compiler.compile().unwrap();
     assert!(!object.is_empty());
 }

@@ -69,7 +69,7 @@ mod tests {
     fn module_task_cancellation_uses_existing_native_receipts_only() {
         let build = crate::tests::in_memory_build(FIXTURE);
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let coff = object::File::parse(bytes.as_slice()).unwrap();
         let mut actual = BTreeMap::new();
         for section in coff.sections() {

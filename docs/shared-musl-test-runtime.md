@@ -12,7 +12,7 @@ The objects are only used within their owning command, in a fresh mode-0700
 directory under the sticky local temporary root. No repository cache,
 prior process or user-supplied object is trusted. The shared stage is
 removed when the test command exits normally. Custom compilers, compiler
-changes, C thunks and unsupported platforms retain the ordinary path.
+changes and unsupported platforms retain the ordinary path.
 
 Every test file still checks and compiles Wang code, links and runs its
 own static ELF, and gets the same pruning and strictness checks. This

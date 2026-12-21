@@ -316,7 +316,7 @@ fn build_and_run(scalar_only: bool) {
     let types_obj = dir.join("types.o");
     let exe = dir.join("contracts");
 
-    fs::write(&runtime_src, hosted_runtime_source(&host, "")).unwrap();
+    fs::write(&runtime_src, hosted_runtime_source(&host)).unwrap();
     let mut types = hosted_runtime_types();
     types.push_str(HARNESS);
     fs::write(&types_src, types).unwrap();

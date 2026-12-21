@@ -118,7 +118,7 @@ mod tests {
             "../../../tests/CheckedBinary32Fma.test.wang"
         ));
         let compiler = AotCompiler::new(&build, false, None, Vec::new(), false).unwrap();
-        let (bytes, _, _, _) = compiler.compile().unwrap();
+        let (bytes, _, _) = compiler.compile().unwrap();
         let object = object::File::parse(bytes.as_slice()).unwrap();
         let helpers: Vec<_> = object.symbols().filter(|symbol| {
             symbol.name().ok() == Some("wang_local_fma32_exact_v1")
