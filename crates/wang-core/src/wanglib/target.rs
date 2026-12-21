@@ -42,7 +42,7 @@ impl ArchiveTarget {
         ))
     }
 
-    pub(crate) const fn requires_mobile_checks(self) -> bool {
+    pub const fn requires_mobile_checks(self) -> bool {
         matches!(self, Self::Android | Self::Ios)
     }
 }

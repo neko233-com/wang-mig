@@ -7,7 +7,7 @@ rollback storage, and the dedicated VM thread. See the
 
 ## Android
 
-1. Build an Android source archive with `wang build-lib --format 1 --target android`.
+1. Build an Android archive with `wang build-lib --target android` (default `wanglib/2` includes the VM run payload; `--format 1` also works).
 2. Build the host cdylib for the app ABI, e.g. `cargo ndk -t arm64-v8a build -p wang-host --release`.
 3. Build `mobile/android/wang_host_jni.c` with the NDK and link `libwang_host.so`.
 4. Add `mobile/android/WangHost.kt` to the app, then call `WangHost.run(path)`
@@ -34,7 +34,7 @@ If `target\debug\wang.exe` is missing, the script reuses the committed
 
 ## iOS
 
-1. Build an iOS source archive with `wang build-lib --format 1 --target ios`.
+1. Build an iOS archive with `wang build-lib --target ios` (default `wanglib/2` includes the VM run payload; `--format 1` also works).
 2. Build `wang-host` as a static library for `aarch64-apple-ios` and
    `aarch64-apple-ios-sim`.
 3. Add `mobile/ios/WangHost.swift` and set
@@ -46,10 +46,9 @@ If `target\debug\wang.exe` is missing, the script reuses the committed
 
 ## Boundary
 
-The bridge exposes run/watch of a `wanglib/1` source archive, not arbitrary
-function calls yet. The default `wanglib/2` hybrid container is rejected with
-an actionable error by this path host until full WBC entry execution lands;
-build mobile packages with explicit `--format 1`. A TypeScript-style
-`call(function, args)` surface needs value marshalling and is not part of ABI 1.
-iOS/Android store policy still applies; Wang does not bypass platform signing
-or JIT restrictions.
+The bridge exposes run/watch of a complete path-host archive, not arbitrary
+function calls yet. Runnable `wanglib/2` packages embed the checked VM payload;
+scalar-only `wanglib/2` export images without that payload are rejected with an
+actionable error. A TypeScript-style `call(function, args)` surface needs value
+marshalling and is not part of ABI 1. iOS/Android store policy still applies;
+Wang does not bypass platform signing or JIT restrictions.

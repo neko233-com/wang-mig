@@ -94,6 +94,22 @@ fn format_two_accepts_mobile_target() {
     let bytes = fs::read(scratch.0.join("android.wanglib")).unwrap();
     let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
     assert_eq!(image.target, ArchiveTarget::Android);
+    assert!(image.vm_archive.is_some(), "mobile format2 must carry a runnable VM payload");
+}
+
+#[test]
+fn format_two_embeds_and_runs_vm_archive() {
+    let scratch = Scratch::new("lib2-vm-run");
+    let build = scratch.run(&["build-lib", "main.wang", "--format", "2", "-o", "lib2.wanglib"]);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    let bytes = fs::read(scratch.0.join("lib2.wanglib")).unwrap();
+    let image = Lib2Image::decode(&bytes).expect("decodable wanglib/2");
+    let vm_archive = image.vm_archive.expect("runnable VM payload");
+    assert_eq!(&vm_archive[..8], b"WANGLIB\x01");
+
+    let run = scratch.run(&["run", "lib2.wanglib"]);
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
 }
 
 #[test]
