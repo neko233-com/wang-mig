@@ -453,7 +453,7 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 | Linux x86_64 gnu / musl | ELF64 | 托管 C 工具链链接；`cross_posix` 集成测试在 Linux 宿主构建并执行 gnu/musl 产物，Kiri 本地 CI 另查静态属性与真实执行。 |
 | Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要 aarch64 交叉工具链和独立运行证据，当前宿主未配置。 |
 | macOS ARM64 | Mach-O 64 | 托管 Darwin 工具链；macOS 宿主原生 arm64 产物本机执行。 |
-| macOS x64 | Mach-O 64 | 托管 Darwin 工具链；arm64 宿主经 `--target x86_64-apple-darwin` 产出 x64 Mach-O，头/架构已校验，x64 镜像执行依赖 Rosetta 2，不承诺所有宿主可运行。 |
+| macOS x64 | Mach-O 64 | 托管 Darwin 工具链；arm64 宿主经 `--target=x86_64-apple-darwin` 产出 x64 Mach-O，头/架构已校验；本机装 Rosetta 2 时可直接执行 x64 镜像，未装 Rosetta 的宿主只保证产物生成。 |
 
 早期 ELF syscall 和 Mach-O 头部示例没有链接过 Wang 程序，已删除。生产 ELF/Mach-O 目标文件由 Cranelift 发射，后续调用各自工具链，不经过这些示例。用真实可重定位对象、运行时符号和重定位检查生成路径：
 

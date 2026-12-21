@@ -118,7 +118,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 # iOS 用可执行的 clang 包装器，内含 xcrun --sdk iphoneos clang。
 ```
 
-编译器路径含 `clang` 时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux 常规目标 `-no-pie -lm -ldl -lpthread`，Linux musl 目标再加 `-static`；Android `-no-pie`；Windows 交叉 `-static -lkernel32 -lws2_32`。macOS 目标必须在搭载 Darwin SDK 的 macOS 宿主上链接，clang 默认架构标志由 `--target=<三元组>` 推断。
+编译器为 clang 族（路径含 `clang`，或 macOS 默认的 `cc` 包装器）时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `aarch64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux 常规目标 `-no-pie -lm -ldl -lpthread`，Linux musl 目标再加 `-static`；Android `-no-pie`；Windows 交叉 `-static -lkernel32 -lws2_32`。macOS 目标必须在搭载 Darwin SDK 的 macOS 宿主上链接，clang 默认架构标志由 `--target=<三元组>` 推断。
 
 交叉架构（`linux-arm64`、`android`、`ios`、`windows-arm64`）需要已安装的对应交叉工具链；宿主默认 `cc` 是本机编译器时，交叉链接会在目标文件格式/重定位阶段失败。按上面的 `TARGET_CC` / `CC_<triple>` 指定交叉编译器包装器，否则该方向只保证 Cranelift 目标文件可发射，不承诺链接出可执行文件。
 

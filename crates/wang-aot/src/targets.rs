@@ -1,3 +1,4 @@
+use std::path::Path;
 use target_lexicon::{Architecture, Environment, OperatingSystem, Triple};
 
 /// Known short names for the five active native deployment platforms. A
@@ -129,6 +130,17 @@ pub(crate) fn target_cc(target: &Triple) -> String {
     compiler_from(target, |name| std::env::var(name).ok())
         .map(|(_, value)| value)
         .unwrap_or_else(|| "cc".to_string())
+}
+
+/// Whether the selected C driver is a clang-family compiler. Apple Command
+/// Line Tools expose `cc` and `clang` as sibling wrappers; treat the macOS
+/// default `cc` as clang so `--target` cross-arch selection applies.
+pub(crate) fn is_clang_family(cc: &str) -> bool {
+    if cc.contains("clang") {
+        return true;
+    }
+    let base = Path::new(cc).file_stem().and_then(|s| s.to_str()).unwrap_or(cc);
+    cfg!(target_os = "macos") && (base == "cc" || base == "clang")
 }
 
 /// Read only the selection used by the actual native linker. Never run a C

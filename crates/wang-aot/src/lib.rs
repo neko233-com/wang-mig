@@ -26,7 +26,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
-use targets::{is_win64_msvc, parse_target, target_cc, target_label};
+use targets::{is_clang_family, is_win64_msvc, parse_target, target_cc, target_label};
 pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
 use wang_core::source::Span;
@@ -8677,7 +8677,7 @@ fn cross_link(
 ) -> Result<(), AotError> {
     let cc = target_cc(target);
     let mut command = Command::new(&cc);
-    if cc.contains("clang") {
+    if is_clang_family(&cc) {
         command.arg(format!("--target={}", target));
     }
     command
@@ -8754,7 +8754,7 @@ fn compile_c(
     if cross {
         let cc = target_cc(target);
         let mut command = Command::new(&cc);
-        if cc.contains("clang") {
+        if is_clang_family(&cc) {
             command.arg(format!("--target={}", target));
         }
         command.arg("-O2").arg("-DNDEBUG").args(runtime_c_flags(target));
