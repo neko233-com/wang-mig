@@ -1,0 +1,21 @@
+import fs;
+import "DeepPaths.wang" as paths;
+
+@Test
+fn DeepPathRoundTripBinaryAndEmpty() {
+    let folder = paths.Folder();
+    let full = folder + "/色板和索引.bin";
+    let empty = folder + "/空白.bin";
+    let raw = Crypto.HexDecodeBytes("00ff80c328fef09fa6800001");
+    fs.write_byte_buf(full, raw);
+    fs.write_byte_buf(empty, Bytes.New(0));
+    AssertEq(fs.read_byte_buf(full), raw);
+    AssertEq(fs.read_bytes(full), Crypto.HexEncode(raw));
+    AssertEq(fs.read_byte_buf(empty).Len(), 0);
+    AssertEq(Json.AsI64(Json.Get(fs.lstat(full), "size")), raw.Len());
+    AssertEq(fs.walk(folder).Len(), 2);
+    AssertEq(fs.resolve_virtual(folder, "色板和索引.bin").value, full);
+    Assert(!fs.resolve_virtual(folder, "../出界.bin").ok);
+    Assert(!fs.resolve_virtual(folder, "COM1.bin").ok);
+    Io.Println("relative chars=" + ToString(full.Len()) + " utf8=" + ToString(full.AsBytes().Len()));
+}

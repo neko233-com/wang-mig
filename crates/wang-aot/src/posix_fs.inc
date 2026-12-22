@@ -172,6 +172,69 @@ static int px_read_all(PXPath p, char **data, size_t *n) {
     return 0;
 }
 
+/* Reject special files before opening them, then check the actual descriptor.
+ * O_NONBLOCK also covers a FIFO substituted between those two checks. */
+static slot_t px_read_hex_limited(PXPath p, const char *path, size_t limit) {
+    struct stat before, held;
+    int rc;
+    do { rc = fstatat(p.parent, p.leaf, &before, AT_SYMLINK_NOFOLLOW); } while (rc && errno == EINTR);
+    if (rc) return px_error(errno, path);
+    if (S_ISLNK(before.st_mode)) return px_error(ELOOP, path);
+    if (!S_ISREG(before.st_mode)) return px_error(EINVAL, path);
+
+    int fd;
+    do {
+        fd = openat(p.parent, p.leaf, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return px_error(errno, path);
+    do { rc = fstat(fd, &held); } while (rc && errno == EINTR);
+    int err = 0;
+    if (rc) err = errno;
+    else if (!S_ISREG(held.st_mode)) err = EINVAL;
+    else if (before.st_dev != held.st_dev || before.st_ino != held.st_ino) err = ELOOP;
+    unsigned char scratch[4096];
+    char *hex = NULL;
+    size_t used = 0, capacity = 0;
+    int exceeded = 0;
+    while (!err) {
+        /* At the limit (including zero), probe EOF without retaining the byte. */
+        size_t want = used == limit ? 1 : limit - used;
+        if (want > sizeof(scratch)) want = sizeof(scratch);
+        ssize_t got = read(fd, scratch, want);
+        if (got < 0 && errno == EINTR) continue;
+        if (got < 0) { err = errno; break; }
+        if (!got) break;
+        if ((size_t)got > want) { err = EIO; break; }
+        if (used == limit) { exceeded = 1; break; }
+        /* Capacity counts input bytes. The caller checked limit <= 1 MiB.
+         * Allocate only for data actually read, never from st_size. */
+        size_t need = used + (size_t)got;
+        if (need > capacity) {
+            size_t grow = capacity * 2;
+            if (grow < need) grow = need;
+            if (grow > limit) grow = limit;
+            char *next = realloc(hex, grow * 2);
+            if (!next) { err = ENOMEM; break; }
+            hex = next;
+            capacity = grow;
+        }
+        for (size_t i = 0; i < (size_t)got; ++i) {
+            hex[2 * used] = t_hex_digits[scratch[i] >> 4];
+            hex[2 * used + 1] = t_hex_digits[scratch[i] & 15];
+            ++used;
+        }
+    }
+    if (close(fd) && !err && !exceeded) err = errno;
+    slot_t value = 0;
+    if (!err && !exceeded) {
+        value = t_sys_str(hex ? hex : "", (int64_t)(used * 2));
+        if (!value) err = ENOMEM;
+    }
+    free(hex);
+    if (exceeded) return t_sys_err("LimitExceeded", "file exceeds the byte limit", path);
+    return err ? px_error(err, path) : t_sys_ok(value);
+}
+
 /* A handle is a generation-independent token, never the reusable OS fd. */
 typedef struct PXStream {
     int64_t id;
@@ -402,6 +465,7 @@ static slot_t px_policy(int op, slot_t a) {
 
 static int px_required(int op) {
     switch (op) {
+        case T_SYS_FS_READ_HEX_LIMITED:
         case T_SYS_FS_READ_TEXT: case T_SYS_FS_READ_BYTES: case T_SYS_FS_OPEN_READER:
         case T_SYS_FS_STAT: case T_SYS_FS_EXISTS: case T_FS_EXISTS: case 63: return PX_READ;
         case T_SYS_FS_WALK: return PX_WALK;
@@ -526,10 +590,16 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
     if (err) return px_error(err, "");
     if (op == T_SYS_FS_ROOT) return t_sys_ok(px_string(px_root));
     const char *path = px_text(op == T_SYS_FS_SYMLINK ? b : a);
-    if (!path) return px_error(EINVAL, "");
+    if (!path && op != T_SYS_FS_READ_HEX_LIMITED) return px_error(EINVAL, "");
     if (op == T_SYS_FS_IS_ABS) return t_sys_ok(t_json_bool(*path == '/'));
     int need = px_required(op);
-    if ((px_caps & need) != need) return px_error(EACCES, path);
+    if ((px_caps & need) != need) return px_error(EACCES, path ? path : "");
+    if (op == T_SYS_FS_READ_HEX_LIMITED) {
+        if (b < 0 || b > 1048576)
+            return t_sys_err("InvalidLimit", "file byte limit must be 0..1048576", path ? path : "");
+        if (!path) return px_error(EINVAL, "");
+        if (!(px_caps & PX_WALK)) return px_error(EACCES, path);
+    }
     slot_t result = 0;
     if (op == T_SYS_FS_TEMP_DIR || op == T_SYS_FS_CREATE_TEMP) {
         err = px_temp(path, op == T_SYS_FS_TEMP_DIR, &result);
@@ -548,11 +618,18 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
     }
     err = px_normalize(path, full);
     if (err) return px_error(err, path);
+    if (op == T_SYS_FS_READ_HEX_LIMITED && !strcmp(full, px_root)) return px_error(ELOOP, path);
     PXPath p;
     int allow_link = (op == T_SYS_FS_STAT && !b) || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL;
     int mkdirs = op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_WRITE_TEXT_ATOMIC;
-    err = px_parent(full, &p, mkdirs, allow_link);
+    do { err = px_parent(full, &p, mkdirs, allow_link); }
+    while (op == T_SYS_FS_READ_HEX_LIMITED && err == EINTR);
     if (!err) {
+        if (op == T_SYS_FS_READ_HEX_LIMITED) {
+            slot_t envelope = px_read_hex_limited(p, path, (size_t)b);
+            close(p.parent);
+            return envelope;
+        }
         err = px_operate(op, p, full, a, b, &result);
         close(p.parent);
     } else if (err == ENOENT) {

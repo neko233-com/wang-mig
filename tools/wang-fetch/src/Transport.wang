@@ -1,0 +1,427 @@
+// A single bounded binary request. No redirects, cookies, proxies or identity.
+import os;
+@Version("1")
+
+pub class Response {
+    ok:bool;
+    status:int32;
+    error:string;
+    media:string;
+    body:bytes;
+}
+
+fn Failed(code:string)->Response {
+    return new Response{ok:false,status:0,error:code,media:"",body:Bytes.New(0)};
+}
+
+fn ValidText(text:string,maximum:int32,header:bool)->bool {
+    let data=text.AsBytes();
+    if(data.Len()>maximum){return false;}
+    var i:int32=0;
+    while(i<data.Len()){
+        let c=data[i];
+        if(c<32 || c>126 || (!header && (c==32 || c==35 || c==92))){return false;}
+        i+=1;
+    }
+    return true;
+}
+
+fn Payload(data:ptr,n:int64,status:int32,media:string)->Response {
+    if(status<100 || status>599){return Failed("invalid_status");}
+    if(!ValidText(media,255,true)){return Failed("invalid_media");}
+    let bytesOut=Bytes.New(n);
+    var i:int64=0;
+    while(i<n){
+        bytesOut[i]=Ptr.LoadU8(Ptr.Add(data,i)) as int32;
+        i+=1;
+    }
+    return new Response{ok:true,status:status,error:"",media:media,body:bytesOut};
+}
+
+fn Upload(body:bytes)->ptr {
+    let size=body.Len() as int64;
+    // Last write occupies four bytes. Unaligned stores are avoided.
+    let p=Ptr.Alloc(size+4);
+    var i:int64=0;
+    while(i<size){
+        var word=body[i] as int64;
+        if(i+1<size){word+=(body[i+1] as int64)*256;}
+        if(i+2<size){word+=(body[i+2] as int64)*65536;}
+        if(i+3<size){word+=(body[i+3] as int64)*16777216;}
+        Ptr.StoreI32(Ptr.Add(p,i),word);
+        i+=4;
+    }
+    return p;
+}
+
+// Check a literal with the OS parser, without DNS, credentials or a zone identifier.
+fn IPv6(text:string)->bool {
+    if(text.Len()<2 || text.Len()>45 || text.Contains("%")){return false;}
+    var library="libc.so.6";
+    var symbol="inet_pton";
+    var af:int64=10;
+    if(os.platform()=="macos"){library="libSystem.B.dylib";af=30;}
+    else if(os.platform()=="windows"){library="ws2_32.dll";symbol="InetPtonA";af=23;}
+    else if(os.platform()!="linux"){return false;}
+    let address=Ptr.ToCstr(text);
+    let buffer=Ptr.Alloc(16);
+    let valid=Ptr.CallI32(Ptr.Resolve(library,symbol),af,address,buffer)==1;
+    Ptr.Free(address);
+    Ptr.Free(buffer);
+    return valid;
+}
+
+pub fn Send(method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
+    if((method!="POST" && method!="GET") || (method=="GET" && body.Len()!=0) ||
+       body.Len()>33554432 || limit<1 || limit>33554432 ||
+       !ValidText(media,255,true) || !ValidText(accept,255,true)){
+        return Failed("invalid_request");
+    }
+    let secure=url.StartsWith("https://");
+    if(!ValidText(url,8192,false) || (!secure && !url.StartsWith("http://"))){return Failed("invalid_url");}
+    var prefix:int32=7;
+    var port:int32=80;
+    if(secure){prefix=8;port=443;}
+    let route=url.Substr(prefix,url.Len()-prefix);
+    let slash=route.IndexOf("/");
+    if(slash<1){return Failed("invalid_host");}
+    let host=route.Substr(0,slash);
+    var name=host;
+    let literal=host.StartsWith("[");
+    var colon=host.IndexOf(":");
+    if(literal){
+        let end=host.IndexOf("]");
+        if(end<3 || !IPv6(host.Substr(1,end-1))){return Failed("invalid_host");}
+        colon=-1;
+        if(end+1<host.Len()){
+            if(host.Substr(end+1,1)!=":"){return Failed("invalid_host");}
+            colon=end+1;
+        }
+    }
+    if(colon>=0){
+        name=host.Substr(0,colon);
+        if(host.Len()-colon>6){return Failed("invalid_port");}
+        port=0;
+        let address=host.AsBytes();
+        var k=colon+1;
+        while(k<address.Len()){
+            let b=address[k] as int32;
+            if(b<48 || b>57){return Failed("invalid_port");}
+            port=port*10+b-48;
+            k+=1;
+        }
+        if(port<1 || port>65535){return Failed("invalid_port");}
+    }
+    let domain=name.AsBytes();
+    if(domain.Len()<1 || domain.Len()>253 || name.StartsWith(".") || name.EndsWith(".") || name.Contains("..")){
+        return Failed("invalid_host");
+    }
+    var j:int32=0;
+    while(!literal && j<domain.Len()){
+        let c=domain[j];
+        if(!((c>=48 && c<=57) || (c>=65 && c<=90) || (c>=97 && c<=122) || c==45 || c==46)){
+            return Failed("invalid_host");
+        }
+        j+=1;
+    }
+    if(os.platform()=="macos" || os.platform()=="linux"){
+        return Posix(method,url,media,accept,body,limit);
+    }
+    if(os.platform()=="windows"){
+        return Windows(method,name,port,route.Substr(slash,route.Len()-slash),secure,media,accept,body,limit);
+    }
+    return Failed("unsupported_host");
+}
+
+// Darwin arm64 places the first vararg in the first stack slot. SysV x64
+// and Linux arm64 use the third integer argument register instead.
+fn OptionI(fnptr:ptr,easy:ptr,key:int64,value:int64)->bool {
+    return Ptr.CallI32(fnptr,easy,key,value,0,0,0,0,0,value)==0;
+}
+fn OptionP(fnptr:ptr,easy:ptr,key:int64,value:ptr)->bool {
+    return Ptr.CallI32(fnptr,easy,key,value,0,0,0,0,0,value)==0;
+}
+fn Symbol(lookup:ptr,library:ptr,name:string)->ptr {
+    let c=Ptr.ToCstr(name);
+    let p=Ptr.CallPtr(lookup,library,c);
+    Ptr.Free(c);
+    return p;
+}
+
+class Curl {
+    init:ptr;
+    release:ptr;
+    setopt:ptr;
+    perform:ptr;
+    info:ptr;
+    append:ptr;
+    clear:ptr;
+    headers:ptr;
+
+    fn Header(line:string)->bool {
+        let s=Ptr.ToCstr(line);
+        let h=Ptr.CallPtr(self.append,self.headers,s);
+        Ptr.Free(s);
+        if(Ptr.IsNull(h)){return false;}
+        self.headers=h;
+        return true;
+    }
+
+    fn Run(lib:string,method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
+        if(Ptr.IsNull(self.init) || Ptr.IsNull(self.release) || Ptr.IsNull(self.setopt) ||
+           Ptr.IsNull(self.perform) || Ptr.IsNull(self.info) || Ptr.IsNull(self.append) ||
+           Ptr.IsNull(self.clear)){return Failed("libcurl_unavailable");}
+        let easy=Ptr.CallPtr(self.init);
+        if(Ptr.IsNull(easy)){return Failed("curl_init");}
+        let capacity=(limit as int64)+1;
+        let buffer=Ptr.Alloc(capacity);
+        let mode=Ptr.ToCstr("wb");
+        let fp=Ptr.CallPtr(Ptr.Resolve(lib,"fmemopen"),buffer,capacity,mode);
+        Ptr.Free(mode);
+        if(Ptr.IsNull(fp)){
+            Ptr.CallVoid(self.release,easy);
+            Ptr.Free(buffer);
+            return Failed("memory_stream");
+        }
+        let address=Ptr.ToCstr(url);
+        let agent=Ptr.ToCstr("git/wang-fetch-1");
+        let none=Ptr.ToCstr("");
+        let post=Upload(body);
+        let set=self.setopt;
+        var ready=OptionP(set,easy,10001,fp) && OptionP(set,easy,10002,address) &&
+            OptionP(set,easy,10004,none) && OptionP(set,easy,10018,agent) &&
+            OptionI(set,easy,52,0) && OptionI(set,easy,64,1) && OptionI(set,easy,81,2) &&
+            OptionI(set,easy,99,1) && OptionI(set,easy,155,45000) && OptionI(set,easy,156,10000) &&
+            OptionI(set,easy,30117,limit as int64);
+        if(accept!=""){ready=ready && self.Header("Accept: "+accept);}
+        if(media!=""){ready=ready && self.Header("Content-Type: "+media);}
+        if(method=="POST"){
+            let length=body.Len() as int64;
+            ready=ready && self.Header("Expect:") &&
+                OptionI(set,easy,60,length) && OptionP(set,easy,10015,post);
+        }
+        if(!Ptr.IsNull(self.headers)){ready=ready && OptionP(set,easy,10023,self.headers);}
+        var response=Failed("curl_options");
+        if(ready){
+            let code=Ptr.CallI32(self.perform,easy);
+            let flushed=Ptr.CallI32(Ptr.Resolve(lib,"fflush"),fp)==0 && Ptr.CallI32(Ptr.Resolve(lib,"ferror"),fp)==0;
+            let size=Ptr.CallI64(Ptr.Resolve(lib,"ftell"),fp);
+            if(code==63 || !flushed || size>=capacity){
+                response=Failed("response_limit");
+            }else if(code!=0 || size<0){
+                response=Failed("curl_"+ToString(code));
+            }else{
+                let status=Ptr.Alloc(8);
+                let content=Ptr.Alloc(8);
+                if(OptionP(self.info,easy,2097154,status) && OptionP(self.info,easy,1048594,content)){
+                    let text=Ptr.LoadPtr(content);
+                    var kind="";
+                    if(!Ptr.IsNull(text)){kind=Ptr.ReadCstr(text);}
+                    response=Payload(buffer,size,Ptr.LoadI32(status) as int32,kind);
+                }else{
+                    response=Failed("curl_response");
+                }
+                Ptr.Free(status);
+                Ptr.Free(content);
+            }
+        }
+        Ptr.CallVoid(self.release,easy);
+        if(!Ptr.IsNull(self.headers)){Ptr.CallVoid(self.clear,self.headers);self.headers=Ptr.Null();}
+        Ptr.CallI32(Ptr.Resolve(lib,"fclose"),fp);
+        Ptr.Free(address);
+        Ptr.Free(agent);
+        Ptr.Free(none);
+        Ptr.Free(post);
+        Ptr.Free(buffer);
+        return response;
+    }
+}
+
+fn Dynamic()->string {
+    if(os.platform()=="macos"){return "libSystem.B.dylib";}
+    return "libdl.so.2";
+}
+fn OpenCurl()->ptr {
+    var library="libcurl.so.4";
+    // RTLD_NOW | RTLD_NODELETE: resolver threads can outlive global cleanup.
+    var flags:int64=4098;
+    if(os.platform()=="macos"){
+        library="/usr/lib/libcurl.4.dylib";
+        flags=130;
+    }
+    let path=Ptr.ToCstr(library);
+    let h=Ptr.CallPtr(Ptr.Resolve(Dynamic(),"dlopen"),path,flags);
+    Ptr.Free(path);
+    return h;
+}
+
+// Owned by the dispatcher. Start once before Task.Launch, close after every
+// task has joined. Task-local easy handles never mutate global curl state.
+pub class Runtime {
+    ok:bool;
+    error:string;
+    library:ptr;
+    cleanup:ptr;
+    pub fn Close(){
+        if(!self.ok){return;}
+        self.ok=false;
+        if(!Ptr.IsNull(self.library)){
+            Ptr.CallVoid(self.cleanup);
+            Ptr.CallI32(Ptr.Resolve(Dynamic(),"dlclose"),self.library);
+            self.library=Ptr.Null();
+            self.cleanup=Ptr.Null();
+        }
+    }
+}
+
+pub fn Startup()->Runtime {
+    if(os.platform()=="windows"){return new Runtime{ok:true,error:"",library:Ptr.Null(),cleanup:Ptr.Null()};}
+    let failed=new Runtime{ok:false,error:"libcurl_unavailable",library:Ptr.Null(),cleanup:Ptr.Null()};
+    if(os.platform()!="linux" && os.platform()!="macos"){return failed;}
+    let h=OpenCurl();
+    if(Ptr.IsNull(h)){return failed;}
+    let sym=Ptr.Resolve(Dynamic(),"dlsym");
+    let setup=Symbol(sym,h,"curl_global_init");
+    let finish=Symbol(sym,h,"curl_global_cleanup");
+    if(Ptr.IsNull(setup) || Ptr.IsNull(finish) || Ptr.CallI32(setup,3)!=0){
+        Ptr.CallI32(Ptr.Resolve(Dynamic(),"dlclose"),h);
+        return failed;
+    }
+    return new Runtime{ok:true,error:"",library:h,cleanup:finish};
+}
+
+fn Posix(method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
+    var lib="libc.so.6";
+    if(os.platform()=="macos"){lib="libSystem.B.dylib";}
+    let h=OpenCurl();
+    if(Ptr.IsNull(h)){return Failed("libcurl_unavailable");}
+    let sym=Ptr.Resolve(Dynamic(),"dlsym");
+    let curl=new Curl{
+        init:Symbol(sym,h,"curl_easy_init"), release:Symbol(sym,h,"curl_easy_cleanup"),
+        setopt:Symbol(sym,h,"curl_easy_setopt"), perform:Symbol(sym,h,"curl_easy_perform"),
+        info:Symbol(sym,h,"curl_easy_getinfo"), append:Symbol(sym,h,"curl_slist_append"),
+        clear:Symbol(sym,h,"curl_slist_free_all"), headers:Ptr.Null()
+    };
+    let result=curl.Run(lib,method,url,media,accept,body,limit);
+    Ptr.CallI32(Ptr.Resolve(Dynamic(),"dlclose"),h);
+    return result;
+}
+
+// All outbound components were verified printable ASCII. UTF-16 conversion is
+// independent of the machine code page. The extra word stays zero terminated.
+fn Wide(text:string)->ptr {
+    let raw=text.AsBytes();
+    let size=raw.Len() as int64;
+    let data=Ptr.Alloc(size*2+4);
+    var i:int64=0;
+    while(i<size){
+        var word=raw[i] as int64;
+        if(i+1<size){word+=(raw[i+1] as int64)*65536;}
+        Ptr.StoreI32(Ptr.Add(data,i*2),word);
+        i+=2;
+    }
+    return data;
+}
+
+fn WinReceive(request:ptr,limit:int32,started:int64)->Response {
+    let query=Ptr.Resolve("winhttp.dll","WinHttpQueryHeaders");
+    let read=Ptr.Resolve("winhttp.dll","WinHttpReadData");
+    let count=Ptr.Alloc(4);
+    let field=Ptr.Alloc(516);
+    Ptr.StoreI32(count,4);
+    // WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER
+    if(Ptr.CallI32(query,request,536870931,0,field,count,0)==0){
+        Ptr.Free(count);
+        Ptr.Free(field);
+        return Failed("winhttp_status");
+    }
+    let status=Ptr.LoadI32(field) as int32;
+    var media="";
+    Ptr.StoreI32(count,512);
+    if(Ptr.CallI32(query,request,1,0,field,count,0)!=0){
+        media=Ptr.ReadWide(field);
+    }else if(Ptr.LoadI32(count)>512){
+        Ptr.Free(count);
+        Ptr.Free(field);
+        return Failed("invalid_media");
+    }
+    Ptr.Free(field);
+    let capacity=(limit as int64)+1;
+    let buffer=Ptr.Alloc(capacity);
+    var size:int64=0;
+    var result=Failed("response_limit");
+    while(size<capacity){
+        var chunk=capacity-size;
+        if(chunk>65536){chunk=65536;}
+        if(Time.NowMs()-started>45000){result=Failed("timeout");break;}
+        if(Ptr.CallI32(read,request,Ptr.Add(buffer,size),chunk,count)==0){
+            result=Failed("winhttp_read");
+            break;
+        }
+        let n=Ptr.LoadI32(count);
+        if(n<0 || n>chunk){result=Failed("winhttp_count");break;}
+        if(n==0){result=Payload(buffer,size,status,media);break;}
+        size+=n;
+    }
+    Ptr.Free(count);
+    Ptr.Free(buffer);
+    return result;
+}
+
+fn WinExchange(request:ptr,media:string,accept:string,body:bytes,limit:int32,started:int64)->Response {
+    let flags=Ptr.Alloc(4);
+    // WINHTTP_OPTION_DISABLE_FEATURE: cookies, redirects, authentication.
+    Ptr.StoreI32(flags,7);
+    let disabled=Ptr.CallI32(Ptr.Resolve("winhttp.dll","WinHttpSetOption"),request,63,flags,4);
+    Ptr.Free(flags);
+    if(disabled==0){return Failed("winhttp_options");}
+    var lines="";
+    if(media!=""){lines="Content-Type: "+media+"\r\n";}
+    if(accept!=""){lines+="Accept: "+accept+"\r\n";}
+    let headers=Wide(lines);
+    let data=Upload(body);
+    let n=body.Len() as int64;
+    let sent=Ptr.CallI32(Ptr.Resolve("winhttp.dll","WinHttpSendRequest"),request,headers,lines.Len(),data,n,n,0);
+    var response=Failed("winhttp_transfer");
+    if(sent!=0 && Ptr.CallI32(Ptr.Resolve("winhttp.dll","WinHttpReceiveResponse"),request,0)!=0){
+        response=WinReceive(request,limit,started);
+    }
+    Ptr.Free(headers);
+    Ptr.Free(data);
+    return response;
+}
+
+fn Windows(method:string,host:string,port:int32,path:string,secure:bool,media:string,accept:string,body:bytes,limit:int32)->Response {
+    let started=Time.NowMs();
+    let close=Ptr.Resolve("winhttp.dll","WinHttpCloseHandle");
+    let agent=Wide("git/wang-fetch-1");
+    let session=Ptr.CallPtr(Ptr.Resolve("winhttp.dll","WinHttpOpen"),agent,1,0,0,0);
+    Ptr.Free(agent);
+    if(Ptr.IsNull(session)){return Failed("winhttp_open");}
+    if(Ptr.CallI32(Ptr.Resolve("winhttp.dll","WinHttpSetTimeouts"),session,5000,10000,10000,15000)==0){
+        Ptr.CallI32(close,session);
+        return Failed("winhttp_timeout");
+    }
+    let server=Wide(host);
+    let connection=Ptr.CallPtr(Ptr.Resolve("winhttp.dll","WinHttpConnect"),session,server,port,0);
+    Ptr.Free(server);
+    if(Ptr.IsNull(connection)){
+        Ptr.CallI32(close,session);
+        return Failed("winhttp_connect");
+    }
+    let verb=Wide(method);
+    let resource=Wide(path);
+    var flags:int64=0;
+    if(secure){flags=8388608;}
+    let request=Ptr.CallPtr(Ptr.Resolve("winhttp.dll","WinHttpOpenRequest"),connection,verb,resource,0,0,0,flags);
+    Ptr.Free(verb);
+    Ptr.Free(resource);
+    var result=Failed("winhttp_request");
+    if(!Ptr.IsNull(request)){
+        result=WinExchange(request,media,accept,body,limit,started);
+        Ptr.CallI32(close,request);
+    }
+    Ptr.CallI32(close,connection);
+    Ptr.CallI32(close,session);
+    return result;
+}

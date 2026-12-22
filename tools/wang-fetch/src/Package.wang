@@ -1,0 +1,253 @@
+// Only the standalone Wang package profile is materialised. No hooks,
+// submodules, external manifest references, test discovery or evaluation.
+import fs;
+import utf8;
+import "Tree.wang" as tree;
+import "Pack.wang" as pack;
+@Version("1")
+
+let ManifestBytes: int32 = 65536;
+let ModuleBytes: int32 = 4194304;
+
+pub fn SourceBudget() -> int64 { return 33554432; }
+
+pub class Projection {
+    ok:bool;error:string;name:string;version:string;entry:string;
+    files:List<string>;indices:List<int32>;
+
+    fn Error(reason:string)->bool{self.error=reason;return false;}
+
+    fn Manifest(text:string)->bool{
+        if(text=="" || text.Len()>65536){return self.Error("invalid manifest");}
+        let seen:Map<string,bool> = Map.New();
+        var section="";
+        let lines=text.Split("\n");
+        for i in 0..lines.Len(){
+            let line=lines.Get(i).Trim();
+            if(line=="" || line.StartsWith("#")){continue;}
+            if(line=="[package]" || line=="[dependencies]"){
+                if(seen.Has(line)){return self.Error("duplicate manifest section");}
+                section=line;seen.Set(line,true);continue;
+            }
+            let at=line.IndexOf("=");
+            if(section!="[package]" || at<1){return self.Error("expected a standalone package without external dependencies");}
+            let key=line.Substr(0,at).Trim();
+            if(seen.Has(key) || (key!="name" && key!="version" && key!="entry" &&
+                key!="description" && key!="license" && key!="repository" && key!="homepage")){
+                return self.Error("unknown or repeated package key");
+            }
+            seen.Set(key,true);
+            let raw=line.Substr(at+1,line.Len()-at-1).Trim().AsBytes();
+            if(raw.Len()<3 || (raw[0]!=34 && raw[0]!=39) || raw[raw.Len()-1]!=raw[0]){
+                return self.Error("expected a quoted package value");
+            }
+            var j:int32=1;
+            while(j<raw.Len()-1){
+                if(raw[j]==raw[0] || raw[j]==92 || raw[j]<32){return self.Error("ambiguous package value");}
+                j+=1;
+            }
+            let value=Bytes.SnapshotUtf8Window(raw,1,raw.Len()-1);
+            if(key=="entry"){self.entry=value;}
+            if(key=="name"){self.name=value;}
+            if(key=="version"){self.version=value;}
+        }
+        if(!Identifier(self.name) || !Identifier(self.version) || !Production(self.entry)){
+            return self.Error("require name, version and a production src/ entry");
+        }
+        return true;
+    }
+
+    fn Append(path:string,index:int32){
+        self.files.Push(path);
+        self.indices.Push(index);
+    }
+}
+
+fn Identifier(s:string)->bool{
+    let b=s.AsBytes();
+    if(b.Len()<1 || b.Len()>128 || b[0]==46 || s.Contains("..")){return false;}
+    var i:int32=0;
+    while(i<b.Len()){
+        let c=b[i];
+        if(!((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==45 || c==95 || c==43 || c==46)){
+            return false;
+        }
+        i+=1;
+    }
+    return true;
+}
+
+fn Production(file:string)->bool{
+    if(!file.StartsWith("src/") || !file.EndsWith(".wang") || file.Len()>1024){return false;}
+    let normalized=fs.virtual_path(file);
+    if(!normalized.ok || normalized.value!=file){return false;}
+    let parts=file.ToLower().Split("/");
+    for i in 0..parts.Len(){
+        let part=parts.Get(i);
+        if(part.StartsWith(".") || part.Contains("|")){return false;}
+        let names=part.Split(".");
+        for j in 0..names.Len(){
+            if("|test|tests|testing|example|examples|demo|demos|sample|samples|fixture|fixtures|bench|benches|benchmark|benchmarks|".Contains("|"+names.Get(j)+"|")){return false;}
+        }
+    }
+    return true;
+}
+
+fn Text(data:bytes,limit:int32)->string{
+    if(data.Len()<1 || data.Len()>limit){return "";}
+    let check=utf8.validator();
+    if(!check.feed_window(data,0,data.Len()) || !check.finish()){return "";}
+    return Bytes.SnapshotUtf8Window(data,0,data.Len());
+}
+
+fn Annotation(data:bytes)->bool{
+    var i:int32=0;
+    while(i<data.Len()){
+        let c=data[i];i+=1;
+        if(c==0){return true;}
+        if(c!=64){continue;}
+        while(i<data.Len() && data[i]<=32){i+=1;}
+        if(i>=data.Len() || data[i]==47 || data[i]>=128){return true;}
+        if(i<=data.Len()-4 && (data[i]==84 || data[i]==116) &&
+            (data[i+1]==69 || data[i+1]==101) && (data[i+2]==83 || data[i+2]==115) &&
+            (data[i+3]==84 || data[i+3]==116)){return true;}
+    }
+    return false;
+}
+
+fn Notice(s:string)->bool{
+    return s=="LICENSE" || s=="LICENSE.md" || s=="LICENSE.txt" ||
+        s=="NOTICE" || s=="NOTICE.md" || s=="NOTICE.txt";
+}
+
+// The offline receipt must not introduce a file the projection would
+// have discarded, or ask the verifier to read it above its role's budget.
+pub fn FileLimit(path: string) -> int64 {
+    if (path == "wang.toml") { return ManifestBytes as int64; }
+    if (Production(path)) { return ModuleBytes as int64; }
+    if (Notice(path)) { return 16777216; }
+    return -1;
+}
+
+// A narrow reader for the Wang import preamble. Skip comments outside
+// quoted paths and resolve relative names against the declaring module.
+class Header {
+    at:int32;data:bytes;refs:List<string>;
+
+    fn Skip()->bool{
+        let b=self.data;
+        while(self.at<b.Len()){
+            let i=self.at;
+            if(b[i]<=32){self.at+=1;continue;}
+            if(b[i]!=47 || i+1>=b.Len()){return true;}
+            if(b[i+1]==47){
+                self.at+=2;
+                while(self.at<b.Len() && b[self.at]!=10){self.at+=1;}
+                continue;
+            }
+            if(b[i+1]!=42){return false;}
+            self.at+=2;
+            while(self.at+1<b.Len() && !(b[self.at]==42 && b[self.at+1]==47)){self.at+=1;}
+            if(self.at+1>=b.Len()){return false;}
+            self.at+=2;
+        }
+        return true;
+    }
+
+    fn Word()->string{
+        let start=self.at;let b=self.data;
+        while(self.at<b.Len()){
+            let c=b[self.at];
+            if(!((c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==95)){break;}
+            self.at+=1;
+        }
+        if(self.at==start){return "";}
+        return Bytes.SnapshotUtf8Window(b,start,self.at);
+    }
+
+    fn Imports(parent:string)->bool{
+        let b=self.data;
+        while(self.at<b.Len()){
+            if(!self.Skip()){return false;}
+            if(self.Word()!="import"){return true;}
+            if(!self.Skip() || self.at>=b.Len()){return false;}
+            if(b[self.at]==34){
+                self.at+=1;let start=self.at;
+                while(self.at<b.Len() && b[self.at]!=34){
+                    if(b[self.at]==92 || b[self.at]<32){return false;}
+                    self.at+=1;
+                }
+                if(self.at>=b.Len() || self.at-start>1024 || self.at==start || b[start]==47){return false;}
+                let name=Bytes.SnapshotUtf8Window(b,start,self.at);
+                self.at+=1;
+                let target=fs.virtual_path(parent+name);
+                if(!target.ok || !Production(target.value) || self.refs.Len()>=2048){return false;}
+                self.refs.Push(target.value);
+            }else if(self.Word()==""){return false;}
+            if(!self.Skip()){return false;}
+            let alias=self.Word();
+            if(alias!="" && (alias!="as" || !self.Skip() || self.Word()=="")){return false;}
+            if(!self.Skip() || self.at>=b.Len() || b[self.at]!=59){return false;}
+            self.at+=1;
+        }
+        return true;
+    }
+}
+
+pub fn Parent(path:string)->string{
+    let b=path.AsBytes();
+    var i=b.Len();
+    while(i>0){
+        if(b[i-1]==47){return Bytes.SnapshotUtf8Window(b,0,i);}
+        i-=1;
+    }
+    return "";
+}
+
+pub fn Plan(a:pack.Archive,v:tree.View)->Projection{
+    let p=new Projection{ok:false,error:"invalid tree",entry:"",name:"",version:"",files:List.New(),indices:List.New()};
+    if(!a.ok || !v.ok){return p;}
+    let ids:Map<string,int32> = Map.New();
+    var i:int32=0;
+    while(i<v.items.Len()){
+        let e=v.items.Get(i);
+        if(e.index<0 || e.index>=a.items.Len() || ids.Has(e.path) || a.items.Get(e.index).kind!="blob"){return p;}
+        ids.Set(e.path,e.index);
+        i+=1;
+    }
+    if(!ids.Has("wang.toml")){p.error="missing wang.toml";return p;}
+    let root=ids.Get("wang.toml");
+    if(!p.Manifest(Text(a.items.Get(root).data,ManifestBytes))){return p;}
+    p.Append("wang.toml",root);
+    let seen:Map<string,bool> = Map.New();
+    let todo:List<string> = [p.entry];
+    seen.Set(p.entry,true);
+    i=0;
+    var n:int64=0;
+    while(i<todo.Len()){
+        let path=todo.Get(i);i+=1;
+        if(!ids.Has(path)){p.error="missing module "+path;return p;}
+        let id=ids.Get(path);
+        let source=a.items.Get(id).data;
+        n+=source.Len();
+        if(n>SourceBudget() || i>2048){p.error="package graph exceeds budget";return p;}
+        if(Text(source,ModuleBytes)=="" || Annotation(source)){
+            p.error="invalid source or inline test "+path;return p;
+        }
+        let refs:List<string> = List.New();
+        let head=new Header{at:0,data:source,refs:refs};
+        if(!head.Imports(Parent(path))){p.error="unsupported import or test reference in "+path;return p;}
+        for j in 0..refs.Len(){
+            let name=refs.Get(j);
+            if(!seen.Has(name)){todo.Push(name);seen.Set(name,true);}
+        }
+        p.Append(path,id);
+    }
+    i=0;
+    while(i<v.items.Len()){
+        let e=v.items.Get(i);
+        if(Notice(e.path)){p.Append(e.path,e.index);}
+        i+=1;
+    }
+    p.ok=true;p.error="";return p;
+}

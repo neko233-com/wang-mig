@@ -1,0 +1,249 @@
+// Git Smart HTTP v0, single shallow ref, no negotiation of external bases.
+// Wire offsets are bytes throughout. Pack and multiplex payloads are never text.
+import binary;
+import utf8;
+@Version("1")
+
+let Hex="0123456789abcdef";
+let EmptyId="0000000000000000000000000000000000000000";
+
+fn Digit(c:int32)->int32{
+    if(c>=48 && c<=57){return c-48;}
+    if(c>=97 && c<=102){return c-87;}
+    return -1;
+}
+pub fn ValidCommit(id:string)->bool{
+    if(id.Len()!=40 || id==EmptyId){return false;}
+    let raw=id.AsBytes();
+    if(raw.Len()!=40){return false;}
+    for i in 0..40{if(Digit(raw[i] as int32)<0){return false;}}
+    return true;
+}
+
+fn Key(text:string,ref:bool)->bool{
+    if(text=="" || text=="." || text==".." || (ref &&
+       (text.StartsWith(".") || text.EndsWith(".") || text.EndsWith(".lock") || text.Contains("..")))){
+        return false;
+    }
+    let data=text.AsBytes();
+    if(data.Len()>255){return false;}
+    var i:int32=0;
+    while(i<data.Len()){
+        let b=data[i];
+        if(!((b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) ||
+            b==45 || b==46 || b==95 || b==43)){return false;}
+        i+=1;
+    }
+    return true;
+}
+pub fn ValidRef(name:string)->bool{
+    if(name=="HEAD"){return true;}
+    if(name.Len()>1024 || (!name.StartsWith("refs/heads/") && !name.StartsWith("refs/tags/"))){return false;}
+    let parts=name.Split("/");
+    var i:int32=2;
+    while(i<parts.Len()){
+        if(!Key(parts.Get(i),true)){return false;}
+        i+=1;
+    }
+    return true;
+}
+fn Port(value:string)->bool{
+    let bytes=value.AsBytes();var number:int32=0;
+    if(bytes.Len()<1 || bytes.Len()>5){return false;}
+    var i:int32=0;
+    while(i<bytes.Len()){
+        let n=Digit(bytes[i] as int32);
+        if(n<0 || n>9){return false;}
+        number=number*10+n;i+=1;
+    }
+    return number>0 && number<=65535;
+}
+fn Host(value:string)->bool{
+    if(value.StartsWith("[")){
+        let at=value.IndexOf("]");
+        if(at<3 || at>46 || !value.Contains(":")){return false;}
+        let ip=value.ToLower().AsBytes();
+        var i:int32=1;
+        while(i<at){
+            if(ip[i]!=58 && ip[i]!=46 && Digit(ip[i] as int32)<0){return false;}
+            i+=1;
+        }
+        if(at==value.Len()-1){return true;}
+        return at+2<value.Len() && ip[at+1]==58 && Port(value.Substr(at+2,value.Len()-at-2));
+    }
+    let parts=value.Split(":");
+    if(parts.Len()<1 || parts.Len()>2 || (parts.Len()==2 && !Port(parts.Get(1)))){return false;}
+    let host=parts.Get(0);
+    return Key(host,false) && !host.StartsWith(".") && !host.EndsWith(".") &&
+           !host.Contains("..") && !host.Contains("+") && !host.Contains("_");
+}
+pub fn ValidRepo(url:string)->bool{
+    if(url.Len()>2048 || (!url.StartsWith("https://") && !url.StartsWith("http://"))){return false;}
+    let fields=url.Split("/");
+    if(fields.Len()<4 || !Host(fields.Get(2))){return false;}
+    var i:int32=3;
+    while(i<fields.Len()){
+        if(!Key(fields.Get(i),false)){return false;}
+        i+=1;
+    }
+    return true;
+}
+pub fn Packet(line:string)->string{
+    let n=line.AsBytes().Len()+4;
+    if(n>65520){return "";}
+    return Hex.Substr(n/4096,1)+Hex.Substr(n/256%16,1)+Hex.Substr(n/16%16,1)+Hex.Substr(n%16,1)+line;
+}
+
+class Reader {
+    source:bytes;next:int32;start:int32;end:int32;count:int32;
+    // -1 malformed, 0 flush, >0 payload bytes
+    fn Next()->int32{
+        let raw=self.source;let pos=self.next;
+        if(pos<0 || raw.Len()-pos<4 || self.count>=131072){return -1;}
+        var n:int32=0;
+        for i in 0..4{
+            let v=Digit(raw[pos+i] as int32);
+            if(v<0){return -1;}
+            n=n*16+v;
+        }
+        self.start=pos+4;self.count+=1;
+        if(n==0){self.next=self.start;self.end=self.start;return 0;}
+        if(n<5 || n>65520 || n>raw.Len()-pos){return -1;}
+        self.next=pos+n;self.end=self.next;
+        if(raw[self.end-1]==10){self.end-=1;}
+        return n-4;
+    }
+    fn Text(lo:int32,hi:int32)->string{
+        if(lo<0 || hi<=lo || hi>self.source.Len()){return "";}
+        let valid=utf8.validator();
+        if(!valid.feed_window(self.source,lo,hi-lo) || !valid.finish()){return "";}
+        return Bytes.SnapshotUtf8Window(self.source,lo,hi);
+    }
+    fn IsPack()->bool{
+        let at=self.next;let raw=self.source;
+        return raw.Len()-at>=4 && raw[at]==80 && raw[at+1]==65 && raw[at+2]==67 && raw[at+3]==75;
+    }
+}
+
+pub class Ref {
+    ok:bool;error:string;commit:string;want:string;multiplex:bool;offsets:bool;quiet:bool;
+    fn Capabilities(text:string)->bool{
+        let caps=" "+text+" ";
+        if(caps.Contains(" object-format=") && !caps.Contains(" object-format=sha1 ")){return false;}
+        self.multiplex=caps.Contains(" side-band-64k ");
+        self.offsets=caps.Contains(" ofs-delta ");
+        self.quiet=caps.Contains(" no-progress ");
+        return caps.Contains(" shallow ");
+    }
+}
+fn Rejected(reason:string)->Ref{
+    return new Ref{ok:false,error:reason,commit:"",want:"",multiplex:false,offsets:false,quiet:false};
+}
+pub fn Select(raw:bytes,ref:string,expected:string)->Ref{
+    if(raw.Len()>1048576 || !ValidRef(ref) || (expected!="" && !ValidCommit(expected)) || !utf8.valid(raw)){
+        return Rejected("invalid advertisement, ref or pin");
+    }
+    let reader=new Reader{source:raw,next:0,start:0,end:0,count:0};
+    if(reader.Next()<=0 || reader.Text(reader.start,reader.end)!="# service=git-upload-pack" || reader.Next()!=0){
+        return Rejected("expected Git Smart HTTP upload-pack advertisement");
+    }
+    let selected=Rejected("");
+    let peeled=ref+r#"^{}"#;
+    var rows:int32=0;
+    while(true){
+        let size=reader.Next();
+        if(size==0){break;}
+        if(size<0 || rows>=16384){return Rejected("invalid advertisement packet");}
+        var end=reader.end;var p=reader.start;
+        while(p<end && raw[p]!=0){p+=1;}
+        if(rows==0){
+            if(p==end || !selected.Capabilities(reader.Text(p+1,end))){
+                return Rejected("requires shallow SHA-1 Git service");
+            }
+            end=p;
+        }else if(p!=end){return Rejected("unexpected capabilities");}
+        rows+=1;
+        let line=reader.Text(reader.start,end);
+        if(line.StartsWith("shallow ") && ValidCommit(line.Substr(8,line.Len()-8))){continue;}
+        if(line.Len()<42 || line.Substr(40,1)!=" "){return Rejected("malformed Git reference");}
+        let id=line.Substr(0,40);let name=line.Substr(41,line.Len()-41);
+        if(!ValidCommit(id)){return Rejected("invalid Git object ID");}
+        if(name==ref){
+            if(selected.want!=""){return Rejected("ref advertised twice");}
+            selected.want=id;
+        }else if(name==peeled){
+            if(!ref.StartsWith("refs/tags/") || selected.commit!=""){return Rejected("invalid peeled ref");}
+            selected.commit=id;
+        }
+    }
+    if(reader.next!=raw.Len() || selected.want==""){return Rejected("selected ref missing or advertisement trailing bytes");}
+    if(selected.commit==""){selected.commit=selected.want;}
+    if(expected!="" && selected.commit!=expected){return Rejected("commit pin mismatch");}
+    selected.ok=true;return selected;
+}
+pub fn Request(ref:Ref)->string{
+    if(!ref.ok || !ValidCommit(ref.want)){return "";}
+    var line="want "+ref.want;
+    if(ref.multiplex){line+=" side-band-64k";}
+    if(ref.offsets){line+=" ofs-delta";}
+    if(ref.quiet){line+=" no-progress";}
+    return Packet(line+"\n")+Packet("deepen 1\n")+"00000009done\n";
+}
+
+pub class Response {ok:bool;error:string;data:bytes;}
+fn Bad(reason:string)->Response{return new Response{ok:false,error:reason,data:Bytes.New(0)};}
+
+pub fn Unpack(raw:bytes,multiplex:bool,limit:int32)->Response{
+    if(limit<4 || limit>33554432 || raw.Len()>33554432){return Bad("upload response size");}
+    let r=new Reader{source:raw,next:0,start:0,end:0,count:0};
+    var shallow:int32=0;var flushed=false;
+    while(true){
+        let n=r.Next();
+        if(n<0 || n>1024){return Bad("malformed upload response");}
+        if(n==0){
+            if(flushed || shallow==0){return Bad("unexpected flush");}
+            flushed=true;continue;
+        }
+        let len=r.end-r.start;
+        if(len==3 && raw[r.start]==78 && raw[r.start+1]==65 && raw[r.start+2]==75){break;}
+        if(flushed || len!=48 || shallow>=1024){return Bad("upload negotiation failed");}
+        var at=r.start;
+        while(at<r.end){if(raw[at]>127){return Bad("malformed shallow boundary");}at+=1;}
+        if(r.Text(r.start,r.start+8)!="shallow " || !ValidCommit(r.Text(r.start+8,r.end))){return Bad("invalid shallow boundary");}
+        shallow+=1;
+    }
+    if(shallow>0 && !flushed){return Bad("missing shallow flush");}
+    if(!multiplex){
+        if(!r.IsPack() || raw.Len()-r.next>limit){return Bad("missing or oversized pack");}
+        let payload=Bytes.New(raw.Len()-r.next);
+        if(!binary.copy(payload,0,raw,r.next,payload.Len())){return Bad("pack copy");}
+        return new Response{ok:true,error:"",data:payload};
+    }
+    // Count before allocating. Ignore the progress channel, never display
+    // untrusted terminal output, and fail the whole request on channel 3.
+    let start=r.next;
+    var total:int32=0;
+    while(true){
+        let size=r.Next();
+        if(size==0){break;}
+        if(size<1){return Bad("malformed side-band");}
+        let band=raw[r.start];
+        if(band==1){
+            if(size-1>limit-total){return Bad("pack exceeds limit");}
+            total+=size-1;
+        }else if(band!=2){return Bad("upload-pack failed");}
+    }
+    if(total<4 || r.next!=raw.Len()){return Bad("invalid pack trailer");}
+    let result=Bytes.New(total);var pos:int32=0;
+    let next=new Reader{source:raw,next:0,start:0,end:0,count:0};next.next=start;
+    while(pos<total){
+        let size=next.Next();
+        if(size<1){return Bad("short packet");}
+        if(raw[next.start]==1){
+            if(!binary.copy(result,pos,raw,next.start+1,size-1)){return Bad("band copy");}
+            pos+=size-1;
+        }
+    }
+    if(binary.read_be(result,0,4)!=0x5041434b){return Bad("missing PACK");}
+    return new Response{ok:true,error:"",data:result};
+}

@@ -1,0 +1,55 @@
+import "../src/Batch.wang" as batch;
+@Version("1")
+
+fn Input(subdir: string, mirror: string) -> batch.Repo {
+    return new batch.Repo { url: "https://example.invalid/org/repo.git", refName: "refs/tags/v1",
+        commit: "11223344556677889900aabbccddeeff00112233", subdir: subdir, mirror: mirror };
+}
+
+@Test
+fn DuplicateInputPreservesOrderAndMirrorPolicy() {
+    let list: List<batch.Repo> = [Input("", ""), Input("库/src", ""), Input("", ""),
+        Input("库/src", "https://mirror.invalid/lib"), Input("库/src", "")];
+    let plan = batch.Plan(list, 3);
+    Assert(plan.ok);
+    AssertEq(plan.keys.Len(), 3);
+    AssertEq(plan.slots.Len(), 5);
+    AssertEq(plan.slots.Get(0), 0);
+    AssertEq(plan.slots.Get(1), 1);
+    AssertEq(plan.slots.Get(2), 0);
+    AssertEq(plan.slots.Get(3), 2);
+    AssertEq(plan.slots.Get(4), 1);
+}
+
+@Test
+fn FailWholePlanBeforeAnyNetwork() {
+    let list: List<batch.Repo> = List.New();
+    Assert(!batch.Plan(list, 1).ok);
+    list.Push(Input("", ""));
+    Assert(!batch.Plan(list, 0).ok);
+    Assert(!batch.Plan(list, 5).ok);
+    list.Push(Input("a/../b", ""));
+    let plan = batch.Plan(list, 2);
+    Assert(!plan.ok);
+    AssertEq(plan.keys.Len(), 0);
+    AssertEq(plan.slots.Len(), 0);
+    list.Set(1, Input("lib\nnew", ""));
+    Assert(!batch.Plan(list, 1).ok);
+    list.Set(1, Input("", "file:///test"));
+    Assert(!batch.Plan(list, 1).ok);
+    list.Set(1, Input("", "http://mirror.invalid/repo.git"));
+    Assert(!batch.Plan(list, 2).ok);
+    list.Set(1, Input("", ""));
+    while (list.Len() < 65) { list.Push(Input("", "")); }
+    Assert(!batch.Plan(list, 3).ok);
+}
+
+@Test
+fn UnsafeStageRejectedWithoutDownload() {
+    let list: List<batch.Repo> = [Input("", "")];
+    let report = batch.Run(list, "../outside", 1);
+    Assert(!report.ok);
+    AssertEq(report.error, "invalid stage");
+    Assert(!batch.Run(list, "", 1).ok);
+    Assert(!batch.Run(list, "/absolute", 1).ok);
+}

@@ -1,0 +1,181 @@
+import "../src/Pack.wang" as pack;
+import "../src/Tree.wang" as tree;
+import "PackFixtures.wang" as fixture;
+@Version("1")
+
+let Missing = "11223344556677889900aabbccddeeff00112233";
+
+class Objects {
+    body: string;
+    count: int32;
+
+    fn Add(kind: string, data: bytes) -> string {
+        var mode: int32 = 3;
+        if (kind == "tree") { mode = 2; }
+        if (kind == "commit") { mode = 1; }
+        if (kind == "tag") { mode = 4; }
+        self.body += fixture.Entry(mode, data);
+        self.count += 1;
+        return Crypto.Sha1Hex(Crypto.HexEncode((kind + " " + ToString(data.Len())).AsBytes()) + "00" + Crypto.HexEncode(data));
+    }
+
+    fn Root(hex: string) -> string {
+        let id = self.Add("tree", Crypto.HexDecodeBytes(hex));
+        // A shallow clone has no history objects.
+        return self.Add("commit", ("tree " + id + "\nparent " + Missing + "\n\nmessage").AsBytes());
+    }
+
+    fn Archive() -> pack.Archive {
+        let result = pack.Decode(fixture.Seal(fixture.Start(self.count) + self.body));
+        Assert(result.ok);
+        return result;
+    }
+}
+
+fn New() -> Objects { return new Objects { body: "", count: 0 }; }
+fn Record(mode: string, name: string, oid: string) -> string {
+    return Crypto.HexEncode((mode + " " + name).AsBytes()) + "00" + oid;
+}
+
+fn Refused(view: tree.View) {
+    Assert(!view.ok);
+    Assert(view.error != "");
+    AssertEq(view.items.Len(), 0);
+}
+
+@Test
+fn SelectSubdirectoryAndAnnotatedTag() {
+    let repo = New();
+    let oid = repo.Add("blob", b"code");
+    let root = repo.Add("blob", b"root");
+    let leaf = repo.Add("tree", Crypto.HexDecodeBytes(Record("100755", "メニュー・画面 · v2.wang", oid)));
+    let dir = repo.Add("tree", Crypto.HexDecodeBytes(Record("40000", "src", leaf)));
+    let pin = repo.Root(Record("100644", "README.md", root) + Record("40000", "引擎 库", dir));
+    let v1 = repo.Add("tag", ("object " + pin + "\ntype commit\ntag v1\n\nnote").AsBytes());
+    let v2 = repo.Add("tag", ("object " + v1 + "\ntype tag\ntag v2\n\ntag").AsBytes());
+    let packfile = repo.Archive();
+    let view = tree.Select(packfile, v2, pin, "引擎 库");
+    Assert(view.ok);
+    AssertEq(view.items.Len(), 1);
+    AssertEq(view.items.Get(0).path, "src/メニュー・画面 · v2.wang");
+    AssertEq(packfile.items.Get(view.items.Get(0).index).data, b"code");
+    let all = tree.Select(packfile, pin, pin, "");
+    Assert(all.ok);
+    AssertEq(all.items.Len(), 2);
+    Assert(tree.Select(packfile, v1, pin, "引擎 库/src").ok);
+    Refused(tree.Select(packfile, v1, Missing, ""));
+    Refused(tree.Select(packfile, v2, pin, "引擎 库/SRC"));
+    Refused(tree.Select(packfile, pin, pin, "/引擎 库"));
+    Refused(tree.Select(packfile, pin, pin, "引擎 库//src"));
+    Refused(tree.Select(packfile, pin, pin, "引擎 库/../src"));
+    Refused(tree.Select(packfile, pin, pin, "README.md"));
+    Refused(tree.Select(packfile, pin, pin, "引擎 库/src/"));
+}
+
+fn InvalidTree(root: string) {
+    let repo = New();
+    let unused = repo.Add("blob", Bytes.New(0));
+    let pin = repo.Root(root);
+    Refused(tree.Select(repo.Archive(), pin, pin, ""));
+}
+
+@Test
+fn RefuseMalformedNamesModesAndMissingObjects() {
+    let empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    let names: List<string> = ["", ".", "..", "a/b", "a\\b", "temp.", "a ", ".Git", "git~1",
+        "con.txt", "NUL", "com1.dat", "d:bad", "x\nfile", "a|b", "漢字?"];
+    var i: int32 = 0;
+    while (i < names.Len()) {
+        InvalidTree(Record("100644", names.Get(i), empty));
+        i += 1;
+    }
+    InvalidTree(Record("120000", "link", empty));
+    InvalidTree(Record("160000", "module", Missing));
+    InvalidTree(Record("100664", "unsafe", empty));
+    InvalidTree(Record("40000", "notatree", empty));
+    InvalidTree(Record("100644", "missing", Missing));
+    InvalidTree(Record("100644", "data", empty) + "31303036343420ff00" + empty);
+    InvalidTree(Record("100644", "data", empty) + "313030363434207a");
+    InvalidTree(Record("100644", "data", empty) + "313030363434207a00aa");
+    InvalidTree(Record("100644", "A", empty) + Record("100644", "a", empty));
+    InvalidTree(Record("100644", "b", empty) + Record("100644", "a", empty));
+}
+
+@Test
+fn RefuseAmbiguousOrMissingTagTargets() {
+    let repo = New();
+    let file = repo.Add("blob", b"data");
+    let pin = repo.Root(Record("100644", "a", file));
+    let bad = repo.Add("tag", ("object " + pin + "\ntype tag\ntag v2\n\n").AsBytes());
+    let other = repo.Add("tag", ("object " + file + "\ntype blob\ntag v2\n\n").AsBytes());
+    let absent = repo.Add("tag", ("object " + Missing + "\ntype commit\ntag v1\n\n").AsBytes());
+    let mismatch = repo.Add("commit", ("tree " + file + "\n\n").AsBytes());
+    let hole = repo.Add("commit", ("tree " + Missing + "\n\n").AsBytes());
+    let archive = repo.Archive();
+    Refused(tree.Select(archive, bad, pin, ""));
+    Refused(tree.Select(archive, other, pin, ""));
+    Refused(tree.Select(archive, absent, pin, ""));
+    Refused(tree.Select(archive, file, file, ""));
+    Refused(tree.Select(archive, mismatch, mismatch, ""));
+    Refused(tree.Select(archive, hole, hole, ""));
+    Refused(tree.Select(pack.Decode(Bytes.New(0)), pin, pin, ""));
+}
+
+@Test
+fn ReusedSubtreesAndFileDirectoryCollisions() {
+    let repo = New();
+    let file = repo.Add("blob", b"test");
+    let dir = repo.Add("tree", Crypto.HexDecodeBytes(Record("100644", "file", file)));
+    let ok = repo.Root(Record("100644", "a.txt", file) + Record("40000", "a", dir) + Record("40000", "b", dir));
+    let collision = repo.Root(Record("100644", "A", file) + Record("40000", "a", dir));
+    let alias = repo.Root(Record("40000", "a", dir) + Record("120000", "x", file));
+    let packfile = repo.Archive();
+    let result = tree.Select(packfile, ok, ok, "");
+    Assert(result.ok);
+    AssertEq(result.items.Len(), 3);
+    AssertEq(result.items.Get(1).index, result.items.Get(2).index);
+    Refused(tree.Select(packfile, collision, collision, ""));
+    Refused(tree.Select(packfile, alias, alias, "a"));
+}
+
+@Test
+fn NoDepthExplosion() {
+    let repo = New();
+    let file = repo.Add("blob", b"data");
+    var child = repo.Add("tree", Crypto.HexDecodeBytes(Record("100644", "a", file)));
+    var i: int32 = 0;
+    while (i < 65) {
+        child = repo.Add("tree", Crypto.HexDecodeBytes(Record("40000", "p", child)));
+        i += 1;
+    }
+    let pin = repo.Root(Record("40000", "deep", child));
+    Refused(tree.Select(repo.Archive(), pin, pin, ""));
+}
+
+@Test
+fn GitGeneratedSnapshot() {
+    // Seven local objects from git hash-object, mktree and pack-objects.
+    // git verify-pack reports a tag, a commit, three trees and two blobs.
+    let raw = Crypto.HexDecodeBytes("5041434b0000000200000007c008789c2d8bc10ac2301005eff98abd0b92b4d15410f10ffc86dded4b89244d29a1e8df4bc0" +
+        "39cc9ca6ca1bda08502f2a3af220173b8975f6eaf9e6670186807152179c8dc1b4ef06d25a4a6aa6f14287eb59b0d32bc69c" +
+        "56d03d57e5fcc487cb96714eebc139cd0f72c1fea153b7e9a3f901405d27419a0a789c9dcb410ac3201040d1bda7705f086a" +
+        "34b650426fd0338c3a4307c658c4941cbf147282fec5dbfdd111350530b34f109d71913c5abc5d5399bd8dc5989083a36c97" +
+        "2591827dbc5ad74f22e10df55d5a0679e001f52d38f1f601e1b26a1bcd99befc54b9d5ca63e01fab223ec6de517d017e6134" +
+        "0daa04789c014a00b5ff31303036343420524541444d452e6d640033a9488b167e4391ad6297a1e43e56f7ec8a294e343030" +
+        "303020e5bc95e6938e20e5ba9300454ba9bd9deee361f260aab2b3e6a5d16510227b21c320eeae01789c3331000285e2a264" +
+        "86fffefff57984c3f67e34b4effab77ad391a933337a01a94e0d38ac03789c013c00c3ff31303037353520e383a1e3838be3" +
+        "83a5e383bce383bbe794bbe99da220c2b72076322e77616e6700fe28fe0eabdea9140916d6e6445bcd60c63551eda0b81e8b" +
+        "38789c4bad48cc2dc849e502000eb702f7b502789c2b284d5248cb53084bcc294dd5d0d4b5cbcc2b313652a856284a2d292d" +
+        "ca533034b756a8e50200e66b0b8ab15958a28837fb488c9743417e1c8f888ee6cd81");
+    let archive = pack.Decode(raw);
+    Assert(archive.ok);
+    AssertEq(archive.items.Len(), 7);
+    let view = tree.Select(archive, "0c344f7a372b43a51950297a5d9c63090f5b0556",
+        "eec4bcbc3a2b508b01064a94dbee27e38c1710f7", "引擎 库");
+    Assert(view.ok);
+    AssertEq(view.items.Len(), 1);
+    AssertEq(view.items.Get(0).path, "src/メニュー・画面 · v2.wang");
+    let blob = archive.items.Get(view.items.Get(0).index);
+    AssertEq(blob.oid, "fe28fe0eabdea9140916d6e6445bcd60c63551ed");
+    AssertEq(blob.data, b"pub fn Value()->int32 { return 17; }\n");
+}

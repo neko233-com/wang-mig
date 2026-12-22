@@ -1,0 +1,28 @@
+import "../src/Fetch.wang" as fetch;
+import "../src/Transport.wang" as transport;
+@Version("1")
+
+let Commit="f6d393f517ff02fc194b44df03c8671d9e3fbaef";
+let Repo="https://example.com/user/project.git";
+
+@Test
+fn RejectBeforeConnecting(){
+    Assert(fetch.Check(Repo,"HEAD",Commit,"packages/one","https://mirror.example.com/user/repo.git")=="");
+    Assert(fetch.Check(Repo,"HEAD",Commit,"","http://local/other")!="");
+    Assert(fetch.Check("http://git.local/group/path","HEAD",Commit,"","https://local/other")=="");
+    Assert(fetch.Check(Repo,"refs/tags/v1.0.0","","","")!="");
+    Assert(fetch.Check(Repo,"HEAD",Commit,"../name","")!="");
+    Assert(fetch.Check(Repo,"HEAD",Commit,"./sub","")!="");
+    Assert(fetch.Check("https://user:passwd@example.com/repo","HEAD",Commit,"","")!="");
+    Assert(fetch.Download(Repo,"HEAD","bad","","","temp")!="");
+    Assert(fetch.Download(Repo,"HEAD",Commit,"","","../../x")!="");
+}
+@Test
+fn RejectErrorDocumentsAndRedirects(){
+    let res=new transport.Response{ok:true,error:"",status:200,body:Bytes.New(0),media:"Application/X-Git-Upload-Pack-Result; charset=binary"};
+    Assert(fetch.Accept(res,"application/x-git-upload-pack-result")=="");
+    res.media="text/html";
+    Assert(fetch.Accept(res,"application/x-git-upload-pack-result")!="");
+    res.status=307;
+    Assert(fetch.Accept(res,"text/html")!="");
+}

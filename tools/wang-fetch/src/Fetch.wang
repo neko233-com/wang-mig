@@ -1,0 +1,124 @@
+// One native worker owns its response buffers and a fresh package directory.
+// Pinning is mandatory even for HTTPS. A selected mirror is the only endpoint
+// contacted, and its ref must resolve to the independently supplied commit.
+import fs;
+import "Wire.wang" as wire;
+import "Transport.wang" as http;
+import "Pack.wang" as pack;
+import "Tree.wang" as tree;
+import "Package.wang" as project;
+@Version("1")
+
+let Advertisement="application/x-git-upload-pack-advertisement";
+let Request="application/x-git-upload-pack-request";
+let Response="application/x-git-upload-pack-result";
+
+pub fn Accept(reply:http.Response,media:string)->string{
+    if(!reply.ok){return "transport "+reply.error;}
+    if(reply.status!=200){return "HTTP "+ToString(reply.status);}
+    if(reply.media=="" || reply.media.Split(";").Get(0).Trim().ToLower()!=media){return "unexpected Git service media type";}
+    return "";
+}
+
+pub fn SafeFolder(path:string)->bool{
+    let safe=fs.virtual_path(path);
+    return path!="" && path!="." && safe.ok && safe.value==path && path.Len()<=1024;
+}
+
+fn Endpoint(url:string,refName:string,mirror:string)->string{
+    if(!wire.ValidRepo(url) || !wire.ValidRef(refName)){return "expected a public HTTP(S) Git URL and explicit ref";}
+    if(mirror!="" && (!wire.ValidRepo(mirror) || (url.StartsWith("https://") && !mirror.StartsWith("https://")))){
+        return "invalid Git mirror or HTTPS downgrade";
+    }
+    return "";
+}
+
+pub fn Check(url:string,refName:string,commit:string,subdir:string,mirror:string)->string{
+    if(!wire.ValidCommit(commit)){return "expected an explicit lowercase 40-digit commit";}
+    if(subdir!="" && !SafeFolder(subdir)){return "invalid package subdirectory";}
+    return Endpoint(url,refName,mirror);
+}
+
+fn Failure(error:string)->wire.Ref{
+    return new wire.Ref{ok:false,error:error,commit:"",want:"",multiplex:false,offsets:false,quiet:false};
+}
+
+fn Remote(url:string,mirror:string)->string{
+    if(mirror!=""){return mirror;}
+    return url;
+}
+
+pub fn Inspect(url:string,refName:string,expected:string,mirror:string)->wire.Ref{
+    let reason=Endpoint(url,refName,mirror);
+    if(reason!=""){return Failure(reason);}
+    if(expected!="" && !wire.ValidCommit(expected)){return Failure("invalid commit");}
+    let endpoint=Remote(url,mirror)+"/info/refs?service=git-upload-pack";
+    let reply=http.Send("GET",endpoint,"",Advertisement,Bytes.New(0),1048576);
+    let error=Accept(reply,Advertisement);
+    if(error!=""){return Failure("discover "+error);}
+    return wire.Select(reply.body,refName,expected);
+}
+
+fn Transfer(remote:string,head:wire.Ref)->wire.Response{
+    let body=wire.Request(head).AsBytes();
+    let reply=http.Send("POST",remote+"/git-upload-pack",Request,Response,body,33554432);
+    let error=Accept(reply,Response);
+    if(error!=""){return new wire.Response{ok:false,error:"upload-pack "+error,data:Bytes.New(0)};}
+    return wire.Unpack(reply.body,head.multiplex,33554432);
+}
+
+pub fn Success(j:json)->bool{
+    return Json.Type(j)=="object" && Json.Type(Json.Get(j,"ok"))=="bool" && Json.AsBool(Json.Get(j,"ok"));
+}
+
+fn Save(dir:string,a:pack.Archive,p:project.Projection,record:json)->string{
+    if(!Success(Sys.FsMkdir(dir))){return "cannot create fresh worker directory";}
+    let pkg=dir+"/package";
+    if(!Success(Sys.FsMkdir(pkg))){return "cannot create package directory";}
+    let files=Json.Array();
+    for i in 0..p.files.Len(){
+        let name=p.files.Get(i);
+        let parent=project.Parent(name);
+        if(parent!="" && !Success(Sys.FsMkdirAll(pkg+"/"+parent))){return "cannot create package subdirectory";}
+        let obj=a.items.Get(p.indices.Get(i));
+        if(!Success(Sys.FsWriteByteBuf(pkg+"/"+name,obj.data))){return "cannot write package file";}
+        let row=Json.Object();
+        Json.Put(row,"path",Json.FromString(name));
+        Json.Put(row,"oid",Json.FromString(obj.oid));
+        Json.Put(row,"size",Json.FromI64(obj.data.Len()));
+        Json.Put(row,"sha256",Json.FromString(Crypto.Sha256Hex(Crypto.HexEncode(obj.data))));
+        Json.Push(files,row);
+    }
+    Json.Put(record,"format",Json.FromString("wang-fetch/package-1"));
+    Json.Put(record,"name",Json.FromString(p.name));
+    Json.Put(record,"version",Json.FromString(p.version));
+    Json.Put(record,"entry",Json.FromString(p.entry));
+    Json.Put(record,"files",files);
+    if(!Success(Sys.FsWriteText(dir+"/receipt.json",Json.Stringify(record)))){return "cannot write receipt";}
+    return "";
+}
+
+pub fn Download(url:string,refName:string,commit:string,subdir:string,mirror:string,dir:string)->string{
+    let error=Check(url,refName,commit,subdir,mirror);
+    if(error!=""){return error;}
+    if(!SafeFolder(dir)){return "invalid working directory";}
+    let head=Inspect(url,refName,commit,mirror);
+    if(!head.ok){return head.error;}
+    let buf=Transfer(Remote(url,mirror),head);
+    if(!buf.ok){return buf.error;}
+    let a=pack.Decode(buf.data);
+    if(!a.ok){return "pack "+a.error;}
+    let view=tree.Select(a,head.want,commit,subdir);
+    if(!view.ok){return "tree "+view.error;}
+    let p=project.Plan(a,view);
+    if(!p.ok){return "package "+p.error;}
+    let record=Json.Object();
+    Json.Put(record,"url",Json.FromString(url));
+    Json.Put(record,"ref",Json.FromString(refName));
+    Json.Put(record,"commit",Json.FromString(commit));
+    Json.Put(record,"want",Json.FromString(head.want));
+    Json.Put(record,"subdir",Json.FromString(subdir));
+    Json.Put(record,"mirror",Json.FromString(mirror));
+    Json.Put(record,"packBytes",Json.FromI64(buf.data.Len()));
+    return Save(dir,a,p,record);
+}

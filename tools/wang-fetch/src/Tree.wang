@@ -1,0 +1,232 @@
+// Select an already decoded snapshot. No filesystem operations, revision
+// expressions, history traversal, submodule fetches or checkout filters.
+import "Pack.wang" as pack;
+import "Wire.wang" as wire;
+import utf8;
+@Version("1")
+
+pub class Entry {
+    path: string;
+    index: int32;
+}
+
+pub class View {
+    ok: bool;
+    error: string;
+    items: List<Entry>;
+}
+
+fn Reject(reason: string) -> View {
+    return new View { ok: false, error: reason, items: List.New() };
+}
+
+// A conservative portable subset. Precomposed kana are accepted, combining
+// dakuten and width variants are not. ASCII is the only case-bearing range.
+fn SafePoint(c: int32) -> bool {
+    if (c >= 32 && c < 127) {
+        return c != 34 && c != 42 && c != 47 && c != 58 && c != 60 && c != 62 &&
+            c != 63 && c != 92 && c != 124 && c != 126;
+    }
+    return c == 183 || c == 12289 || c == 12290 || c == 12293 || c == 12295 ||
+        (c >= 12353 && c <= 12438) || (c >= 12445 && c <= 12447) ||
+        (c >= 12449 && c <= 12543) || (c >= 13312 && c <= 19903) ||
+        (c >= 19968 && c <= 40959);
+}
+
+fn SafeSegment(name: string) -> bool {
+    let raw = name.AsBytes();
+    if (raw.Len() == 0 || raw.Len() > 255 || name.EndsWith(".") || name.Trim() != name) { return false; }
+    var i: int32 = 0;
+    while (i < raw.Len()) {
+        let point = utf8.read(raw, i);
+        if (!SafePoint(point.point) || point.size <= 0) { return false; }
+        i += point.size;
+    }
+    let lower = name.ToLower();
+    if (lower == ".git") { return false; }
+    let device = lower.Split(".").Get(0).Trim();
+    if (device == "aux" || device == "con" || device == "nul" || device == "prn" ||
+        device == "conin$" || device == "conout$" || device == "clock$") { return false; }
+    let ascii = device.AsBytes();
+    if (ascii.Len() == 4 && (device.StartsWith("com") || device.StartsWith("lpt")) &&
+        ascii[3] >= 48 && ascii[3] <= 57) { return false; }
+    return true;
+}
+
+pub fn ValidRoot(path: string) -> bool {
+    if (path == "") { return true; }
+    if (path.AsBytes().Len() > 1024 || path.StartsWith("/") || path.EndsWith("/") || path.Contains("//")) { return false; }
+    let parts = path.Split("/");
+    if (parts.Len() > 64) { return false; }
+    var i: int32 = 0;
+    while (i < parts.Len()) {
+        if (!SafeSegment(parts.Get(i))) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Only the structural headers are needed. Messages, signatures and author
+// names need not be UTF-8. Shallow snapshots need no parent objects.
+fn Target(data: bytes, label: string) -> string {
+    let n = label.Len();
+    if (data.Len() < n + 41 || data[n + 40] != 10 || data.Slice(0, n) != label.AsBytes()) { return ""; }
+    let id = data.Slice(n, n + 40);
+    if (!Bytes.IsValidUtf8(id)) { return ""; }
+    let name = id.AsString();
+    if (!wire.ValidCommit(name)) { return ""; }
+    return name;
+}
+
+fn FindRoot(archive: pack.Archive, ids: Map<string, int32>, want: string, commit: string) -> string {
+    var current = want;
+    var expected = "";
+    var depth: int32 = 0;
+    while (current != commit) {
+        if (depth >= 16 || expected == "commit" || !ids.Has(current)) { return ""; }
+        let item = archive.items.Get(ids.Get(current));
+        if (item.kind != "tag") { return ""; }
+        let target = Target(item.data, "object ");
+        if (target == "") { return ""; }
+        if (item.data.Len() >= 60 && item.data.Slice(48, 60) == b"type commit\n") {
+            expected = "commit";
+        } else if (item.data.Len() >= 57 && item.data.Slice(48, 57) == b"type tag\n") {
+            expected = "tag";
+        } else { return ""; }
+        current = target;
+        depth += 1;
+    }
+    if (expected == "tag" || !ids.Has(commit)) { return ""; }
+    let pinned = archive.items.Get(ids.Get(commit));
+    if (pinned.kind != "commit") { return ""; }
+    return Target(pinned.data, "tree ");
+}
+
+fn Ordered(a: bytes, b: bytes) -> bool {
+    var i: int32 = 0;
+    while (i < a.Len() && i < b.Len()) {
+        if (a[i] != b[i]) { return a[i] < b[i]; }
+        i += 1;
+    }
+    return a.Len() < b.Len();
+}
+
+fn Joined(parent: string, name: string) -> string {
+    if (parent == "") { return name; }
+    return parent + "/" + name;
+}
+
+class Directory {
+    path: string;
+    relative: string;
+    selected: bool;
+    depth: int32;
+    index: int32;
+}
+
+class Walk {
+    ids: Map<string, int32>;
+    todo: List<Directory>;
+    files: List<Entry>;
+    root: string;
+    found: bool;
+    count: int32;
+    names: int32;
+    remaining: int32;
+
+    // Count every occurrence, not only unique object IDs. Reusing the same
+    // tree or blob cannot bypass the expansion or output size budgets.
+    fn Add(archive: pack.Archive, parent: Directory, name: string, oid: string, dir: bool) -> string {
+        if (!self.ids.Has(oid)) { return "missing tree entry"; }
+        let index = self.ids.Get(oid);
+        let item = archive.items.Get(index);
+        let path = Joined(parent.path, name);
+        let length = path.AsBytes().Len();
+        if (length > 1024 || self.count >= 65536 || self.names < length) { return "tree expansion limit"; }
+        self.count += 1;
+        self.names -= length;
+        if (dir) {
+            if (item.kind != "tree") { return "expected tree"; }
+            if (parent.depth >= 64) { return "tree depth"; }
+            let selected = parent.selected || path == self.root;
+            if (selected) { self.found = true; }
+            var relative = "";
+            if (parent.selected) { relative = Joined(parent.relative, name); }
+            self.todo.Push(new Directory { path: path, relative: relative, selected: selected,
+                depth: parent.depth + 1, index: index });
+        } else {
+            if (item.kind != "blob") { return "expected blob"; }
+            if (self.remaining < item.data.Len()) { return "tree size"; }
+            self.remaining -= item.data.Len();
+            if (parent.selected) {
+                self.files.Push(new Entry { path: Joined(parent.relative, name), index: index });
+            }
+        }
+        return "";
+    }
+
+    fn Read(archive: pack.Archive, parent: Directory) -> string {
+        let data = archive.items.Get(parent.index).data;
+        let used: Map<string, bool> = Map.New();
+        var previous = Bytes.New(0);
+        var i: int32 = 0;
+        while (i < data.Len()) {
+            let start = i;
+            while (i < data.Len() && data[i] != 32 && i - start <= 6) { i += 1; }
+            if (i == data.Len() || data[i] != 32) { return "invalid tree mode"; }
+            let mode = data.Slice(start, i);
+            let dir = mode == b"40000";
+            if (!dir && mode != b"100644" && mode != b"100755") { return "unsupported tree mode"; }
+            i += 1;
+            let begin = i;
+            while (i < data.Len() && data[i] != 0 && i - begin <= 255) { i += 1; }
+            if (i - begin > 255 || data.Len() - i < 21) { return "invalid tree record"; }
+            let bytesName = data.Slice(begin, i);
+            if (!Bytes.IsValidUtf8(bytesName)) { return "invalid file name"; }
+            let name = bytesName.AsString();
+            if (!SafeSegment(name)) { return "unsafe file name"; }
+            let key = name.ToLower();
+            if (used.Has(key)) { return "conflicting tree names"; }
+            used.Set(key, true);
+            // Git's byte order compares directories as if suffixed by '/'.
+            var order = bytesName;
+            if (dir) { order = (name + "/").AsBytes(); }
+            if (!Ordered(previous, order)) { return "invalid tree order"; }
+            previous = order;
+            let oid = Crypto.HexEncode(data.Slice(i + 1, i + 21));
+            i += 21;
+            let error = self.Add(archive, parent, name, oid, dir);
+            if (error != "") { return error; }
+        }
+        return "";
+    }
+}
+
+pub fn Select(archive: pack.Archive, want: string, commit: string, subdir: string) -> View {
+    if (!archive.ok || !wire.ValidCommit(want) || !wire.ValidCommit(commit)) { return Reject("invalid archive or pin"); }
+    if (!ValidRoot(subdir)) { return Reject("invalid subdirectory"); }
+    let ids: Map<string, int32> = Map.New();
+    var i: int32 = 0;
+    while (i < archive.items.Len()) {
+        let id = archive.items.Get(i).oid;
+        if (ids.Has(id)) { return Reject("duplicate object"); }
+        ids.Set(id, i);
+        i += 1;
+    }
+    let root = FindRoot(archive, ids, want, commit);
+    if (root == "" || !ids.Has(root) || archive.items.Get(ids.Get(root)).kind != "tree") {
+        return Reject("invalid tag, pinned commit or root tree");
+    }
+    let files: List<Entry> = List.New();
+    let walk = new Walk { ids: ids, todo: List.New(), files: files, root: subdir,
+        found: subdir == "", count: 0, names: 8388608, remaining: 100663296 };
+    walk.todo.Push(new Directory { path: "", relative: "", selected: subdir == "", depth: 0, index: ids.Get(root) });
+    var next: int32 = 0;
+    while (next < walk.todo.Len()) {
+        let error = walk.Read(archive, walk.todo.Get(next));
+        if (error != "") { return Reject(error); }
+        next += 1;
+    }
+    if (!walk.found) { return Reject("subdirectory not found"); }
+    return new View { ok: true, error: "", items: files };
+}

@@ -245,6 +245,8 @@ wang add mathlib --git https://github.com/example/mathlib --tag v0.2.0
 
 `wang.lock` pins the resolved commit. The resolver is intentionally simple and transparent: no private server, no opaque registry protocol. “Absolute freedom” also means the user is responsible for trusting the repositories they import.
 
+For standalone HTTP(S) packages without a Git executable, see [WangFetch](tools/wang-fetch/README.md). It installs a local path dependency and leaves the built-in `wang get` resolver unchanged.
+
 ## Standard library
 
 The standard library is intentionally split by platform. See `docs/stdlib.md` for full signatures and edge cases.

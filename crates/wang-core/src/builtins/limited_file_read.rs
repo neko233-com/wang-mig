@@ -22,15 +22,82 @@ fn failure(kind: &'static str, message: &str, path: &str) -> SysErr {
     SysErr { kind, message: message.into(), path: path.into() }
 }
 
-// Do not block the VM on a FIFO or follow a redirect on platforms without
-// a held-file admission policy. This first implementation is Windows-only.
-#[cfg(not(windows))]
-pub(super) fn open(_path: &Path, input: &str) -> Result<File, SysErr> {
-    Err(failure("Unsupported", "bounded file reads require Windows", input))
+// Keep unknown ABIs closed: openat flags differ even between Linux targets.
+#[cfg(not(any(windows, target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+pub(super) fn open(_root: &Path, _path: &Path, input: &str) -> Result<File, SysErr> {
+    Err(failure("Unsupported", "bounded file reads unavailable on this host", input))
+}
+
+#[cfg(any(target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+))]
+pub(super) fn open(root: &Path, path: &Path, input: &str) -> Result<File, SysErr> {
+    use std::ffi::{c_char, c_int, CString};
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+
+    extern "C" {
+        fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+    }
+    // Platform fcntl.h. O_RDONLY is zero. Never create or truncate a file.
+    #[cfg(target_os = "macos")]
+    const COMMON: c_int = 0x01000000 | 0x100; // O_CLOEXEC | O_NOFOLLOW
+    #[cfg(target_os = "macos")]
+    const DIRECTORY: c_int = 0x00100000;
+    #[cfg(target_os = "macos")]
+    const LEAF: c_int = 0x4 | 0x00020000; // O_NONBLOCK | O_NOCTTY
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const COMMON: c_int = 0x80000 | 0x20000;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    const DIRECTORY: c_int = 0x10000;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const COMMON: c_int = 0x80000 | 0x8000;
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    const DIRECTORY: c_int = 0x4000;
+    #[cfg(target_os = "linux")]
+    const LEAF: c_int = 0x800 | 0x100;
+
+    // resolve() already checked the normalized path and canonical ancestry.
+    // Also anchor it to the original sandbox spelling and reject non-files
+    // before opening. The same checks on the held leaf remain authoritative.
+    let redirect = || failure("SandboxViolation", "cannot follow a sandbox redirect", input);
+    let invalid = || failure("InvalidPath", "bounded read needs a regular file", input);
+    let io = |e| map_io_err(&e, input);
+    if !root.is_absolute() || !path.starts_with(root) || path == root {
+        return Err(redirect());
+    }
+    let before = std::fs::symlink_metadata(path).map_err(io)?;
+    if before.is_symlink() { return Err(redirect()); }
+    if !before.is_file() { return Err(invalid()); }
+
+    // Walk the entire canonical ancestor chain, including the sandbox root.
+    // Each open resolves exactly one name relative to a still-held directory.
+    let mut held = File::open("/").map_err(io)?;
+    let mut parts = path.components().skip(1).peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(segment) = part else { return Err(redirect()); };
+        let name = CString::new(segment.as_bytes()).map_err(|_| invalid())?;
+        let leaf = parts.peek().is_none();
+        let flags = COMMON | if leaf { LEAF } else { DIRECTORY };
+        // SAFETY: parent and terminated name are live through openat. No mode
+        // argument is needed since O_CREAT and O_TMPFILE are never requested.
+        let fd = unsafe { openat(held.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 { return Err(io(std::io::Error::last_os_error())); }
+        // SAFETY: successful openat transfers a fresh descriptor to File.
+        held = unsafe { File::from_raw_fd(fd) };
+    }
+    let after = held.metadata().map_err(io)?;
+    if !after.is_file() { return Err(invalid()); }
+    if before.dev() != after.dev() || before.ino() != after.ino() { return Err(redirect()); }
+    Ok(held)
 }
 
 #[cfg(windows)]
-pub(super) fn open(path: &Path, input: &str) -> Result<File, SysErr> {
+pub(super) fn open(_root: &Path, path: &Path, input: &str) -> Result<File, SysErr> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     {
@@ -100,6 +167,44 @@ mod tests {
     use std::io::{self, Cursor, Read};
 
     use super::{read_hex, Limit};
+
+    #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+    #[test]
+    fn limited_file_read_uses_held_regular_file_and_rejects_redirects() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+        }
+
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let base = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("wang-bounded-{}-{nonce}", std::process::id()));
+        fs::create_dir(&base).unwrap();
+        let root = Scratch(base);
+        let dir = root.0.join("角色");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("data");
+        fs::write(&file, [0, 255]).unwrap();
+        let mut held = super::open(&root.0, &file, "角色/data")
+            .unwrap_or_else(|e| panic!("{}: {}", e.kind, e.message));
+        fs::rename(&file, dir.join("previous")).unwrap();
+        fs::write(&file, [42]).unwrap();
+        assert!(matches!(read_hex(&mut held, Limit(2), "角色/data"), Ok(s) if s == "00ff"));
+        assert!(super::open(&root.0, &dir, "角色").is_err());
+        let other = root.0.join("other");
+        fs::write(&other, [42]).unwrap();
+        assert!(matches!(super::open(&dir, &other, "other"),
+            Err(e) if e.kind == "SandboxViolation"));
+        symlink(&file, dir.join("alias")).unwrap();
+        symlink(&dir, root.0.join("link")).unwrap();
+        for name in ["角色/alias", "link/data"] {
+            assert!(super::open(&root.0, &root.0.join(name), name).is_err());
+        }
+    }
 
     #[test]
     fn limited_file_read_uses_one_handle_and_at_most_one_extra_byte() {

@@ -1,0 +1,53 @@
+import binary;
+import checksum;
+
+// git pack-objects --threads=1 [--delta-base-offset] over three local
+// blobs. The common prefix is 90 copies of "0123456789ab", then a space,
+// one of "Warren", "Hello", "World" and a newline. No network or Git at test time.
+pub fn Ofs() -> bytes {
+    return Crypto.HexDecodeBytes("5041434b0000000200000003b044789c3330343236313533b7b04c4c3218658fb247d9a36c22d80ae1894545a9795c00cb5fffba6e28789c3bc0b19f6383250b9b476a4e4e3e170024f204816d40789c3bc0b19f6383150b6b7e514e0a170020f5043e08cbe37ab3a12e7c527ad2134ac7fa629f09a6ab");
+}
+
+pub fn Ref() -> bytes {
+    return Crypto.HexDecodeBytes("5041434b0000000200000003b044789c3330343236313533b7b04c4c3218658fb247d9a36c22d80ae1894545a9795c00cb5fffba7ecf22201ef45590ed55a6929010d81ea4607fcf03789c3bc0b19f6383250b9b476a4e4e3e170024f204817dcf22201ef45590ed55a6929010d81ea4607fcf03789c3bc0b19f6383150b6b7e514e0a170020f5043e3e9fa7b53f4e8a7cd9443da89a1c58f301126c4c");
+}
+
+pub fn Start(count: int32) -> string {
+    let size = Bytes.New(4);
+    binary.write_be(size, 0, 4, count as int64);
+    return "5041434b00000002" + Crypto.HexEncode(size);
+}
+
+pub fn Seal(hex: string) -> bytes {
+    return Crypto.HexDecodeBytes(hex + Crypto.Sha1Hex(hex));
+}
+
+// Test-only stored DEFLATE block with a genuine Adler checksum.
+pub fn Stream(data: bytes) -> string {
+    let size = data.Len();
+    Assert(size <= 65535);
+    let frame = Bytes.New(size + 11);
+    frame[0] = 120;
+    frame[1] = 1;
+    frame[2] = 1;
+    binary.write_le(frame, 3, 2, size as int64);
+    binary.write_le(frame, 5, 2, 65535 - size as int64);
+    binary.copy(frame, 7, data, 0, size);
+    binary.write_be(frame, 7 + size, 4, checksum.adler32(data));
+    return Crypto.HexEncode(frame);
+}
+
+pub fn Entry(kind: int32, data: bytes) -> string {
+    let header = Bytes.New(4);
+    var rest = data.Len() / 16;
+    var octet = kind * 16 + data.Len() % 16;
+    var at: int32 = 0;
+    while (rest > 0) {
+        header[at] = octet + 128;
+        at += 1;
+        octet = rest % 128;
+        rest /= 128;
+    }
+    header[at] = octet;
+    return Crypto.HexEncode(header.Slice(0, at + 1)) + Stream(data);
+}

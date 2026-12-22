@@ -9,6 +9,24 @@ pub class Decoded {
     data: bytes;
 }
 
+pub class Prefix {
+    ok: bool;
+    code: string;
+    data: bytes;
+    consumed: int32;
+    remaining: int64;
+}
+
+class Boundary {
+    consumed: int32;
+    remaining: int64;
+
+    fn complete(length: int32, work: int64) {
+        self.consumed = length;
+        self.remaining = work;
+    }
+}
+
 fn rejected(code: string) -> Decoded {
     return new Decoded { ok: false, code: code, data: Bytes.New(0) };
 }
@@ -32,6 +50,9 @@ class Input {
         self.work -= units;
         return true;
     }
+
+    fn align() { self.left = 0; }
+    fn advance(amount: int32) { self.pos += amount; }
 
     // Non-Huffman fields are LSB-first. The reservoir never reads ahead.
     fn bits(width: int32) -> int32 {
@@ -61,6 +82,26 @@ class Output {
     filled: int32;
     limit: int32;
 
+    fn append_stored(input: Input, amount: int32) {
+        binary.copy(self.data, self.filled, input.data, input.pos, amount);
+        input.advance(amount);
+        self.filled += amount;
+    }
+
+    fn append_literal(value: int32) {
+        self.data[self.filled] = value;
+        self.filled += 1;
+    }
+
+    fn append_match(distance: int32, len: int32) {
+        let end = self.filled + len;
+        // Forward copy sees bytes written earlier in this back-reference.
+        while (self.filled < end) {
+            self.data[self.filled] = self.data[self.filled - distance];
+            self.filled += 1;
+        }
+    }
+
     fn reserve(input: Input, amount: int32) -> bool {
         if (amount > self.limit - self.filled) { input.fail("output_limit"); return false; }
         if (!input.spend(amount as int64)) { return false; }
@@ -69,7 +110,13 @@ class Output {
         var capacity = self.data.Len();
         if (capacity < 256) { capacity = 256; }
         if (capacity > self.limit) { capacity = self.limit; }
-        if (capacity < required && capacity <= self.limit / 2) { capacity *= 2; }
+        // Keep geometric growth through the last partial doubling. Growing
+        // by just one literal past half the limit makes copying quadratic.
+        // Check before doubling so an int32-sized window cannot overflow.
+        if (capacity < required) {
+            if (capacity <= self.limit / 2) { capacity *= 2; }
+            else { capacity = self.limit; }
+        }
         if (capacity < required) { capacity = required; }
         // Charge zero initialization and copies separately from actual writes.
         if (!input.spend(capacity as int64 + self.filled as int64)) { return false; }
@@ -249,16 +296,14 @@ fn dynamic(input: Input) -> Trees {
 }
 
 fn stored(input: Input, output: Output) -> bool {
-    input.left = 0;
+    input.align();
     let len = input.bits(16);
     let inverse = input.bits(16);
     if (input.code != "") { return false; }
     if (len + inverse != 65535) { input.fail("invalid_stored_length"); return false; }
     if (len > input.end - input.pos) { input.fail("truncated_deflate"); return false; }
     if (!input.spend(len as int64) || !output.reserve(input, len)) { return false; }
-    binary.copy(output.data, output.filled, input.data, input.pos, len);
-    input.pos += len;
-    output.filled += len;
+    output.append_stored(input, len);
     return true;
 }
 
@@ -300,8 +345,7 @@ fn coded(input: Input, output: Output, trees: Trees, window: int32) -> bool {
         if (value < 0) { return false; }
         if (value < 256) {
             if (!output.reserve(input, 1)) { return false; }
-            output.data[output.filled] = value;
-            output.filled += 1;
+            output.append_literal(value);
         } else if (value == 256) {
             return true;
         } else {
@@ -315,19 +359,26 @@ fn coded(input: Input, output: Output, trees: Trees, window: int32) -> bool {
             if (input.code != "") { return false; }
             if (distance > output.filled || distance > window) { input.fail("invalid_distance"); return false; }
             if (!output.reserve(input, len)) { return false; }
-            let end = output.filled + len;
-            // Forward copy intentionally sees bytes written earlier in
-            // this same back-reference when length exceeds distance.
-            while (output.filled < end) {
-                output.data[output.filled] = output.data[output.filled - distance];
-                output.filled += 1;
-            }
+            output.append_match(distance, len);
         }
     }
     return false;
 }
 
 pub fn decode_window(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32, max_work: int64) -> Decoded {
+    let bound = new Boundary { consumed: 0, remaining: 0 };
+    return decode(data, offset, length, max_input, max_output, max_work, false, bound);
+}
+
+// Decode just the first complete member in the bounded window. The byte
+// count includes CMF/FLG and Adler-32. No partial result on rejection.
+pub fn DecodePrefix(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32, max_work: int64) -> Prefix {
+    let bound = new Boundary { consumed: 0, remaining: 0 };
+    let out = decode(data, offset, length, max_input, max_output, max_work, true, bound);
+    return new Prefix { ok: out.ok, code: out.code, data: out.data, consumed: bound.consumed, remaining: bound.remaining };
+}
+
+fn decode(data: bytes, offset: int32, length: int32, max_input: int32, max_output: int32, max_work: int64, prefix: bool, bound: Boundary) -> Decoded {
     if (max_input < 0 || max_output < 0 || max_work < 0) { return rejected("invalid_limit"); }
     if (offset < 0 || length < 0 || offset > data.Len() - length) { return rejected("invalid_window"); }
     if (length > max_input) { return rejected("input_limit"); }
@@ -361,16 +412,18 @@ pub fn decode_window(data: bytes, offset: int32, length: int32, max_input: int32
             return rejected("reserved_block");
         }
     }
-    if (input.pos != trailer) { return rejected("trailing_deflate"); }
+    if (!prefix && input.pos != trailer) { return rejected("trailing_deflate"); }
     if (!input.spend(output.filled as int64)) { return rejected(input.code); }
     let adler = checksum.new_adler32();
     adler.write_window(output.data, 0, output.filled);
-    if (adler.sum() != binary.read_be(data, trailer, 4)) { return rejected("checksum_mismatch"); }
+    if (adler.sum() != binary.read_be(data, input.pos, 4)) { return rejected("checksum_mismatch"); }
     if (output.filled == output.data.Len()) {
+        bound.complete(input.pos - offset + 4, input.work);
         return new Decoded { ok: true, code: "", data: output.data };
     }
     if (!input.spend(output.filled as int64 * 2)) { return rejected(input.code); }
     let result = Bytes.New(output.filled);
     binary.copy(result, 0, output.data, 0, output.filled);
+    bound.complete(input.pos - offset + 4, input.work);
     return new Decoded { ok: true, code: "", data: result };
 }

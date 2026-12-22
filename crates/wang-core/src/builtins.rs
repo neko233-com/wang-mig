@@ -5793,6 +5793,21 @@ fn lexical_normalize(p: &Path) -> PathBuf {
     out
 }
 
+#[cfg(windows)]
+fn check_local_part(input: &str) -> Result<(), SysErr> {
+    let path = Path::new(input);
+    if !path.is_absolute()
+        && (path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))))
+    {
+        return Err(SysErr {
+            kind: "InvalidPath",
+            message: "expected a relative or fully qualified local path".to_string(),
+            path: input.to_string(),
+        });
+    }
+    Ok(())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn resolve(
     state: &SysState,
@@ -5810,6 +5825,8 @@ fn resolve(
     // Strip the Windows extended-length prefix before normalization; the
     // prefix alone must not be able to bypass containment checks.
     let cleaned = clean_extended(Path::new(&raw));
+    #[cfg(windows)]
+    check_local_part(&raw)?;
     let candidate = if cleaned.is_absolute() {
         cleaned
     } else {
@@ -5941,23 +5958,63 @@ fn stat_value(path: &Path, follow: bool) -> Result<JsonValue, SysErr> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sys_walk(dir: &Path, root: &Path, out: &mut Vec<JsonValue>) -> Result<(), SysErr> {
-    let read = fs::read_dir(dir).map_err(|e| map_io_err(&e, &dir.to_string_lossy()))?;
-    let mut entries: Vec<PathBuf> = read.flatten().map(|e| e.path()).collect();
-    entries.sort();
-    for entry in entries {
-        let rel = entry
-            .strip_prefix(root)
-            .unwrap_or(&entry)
-            .to_string_lossy()
-            .replace('\\', "/");
-        let item = fs::symlink_metadata(&entry).map_err(|e| map_io_err(&e, &rel))?;
-        out.push(JsonValue::String(rel));
-        if item.is_dir() {
-            sys_walk(&entry, root, out)?;
+fn sys_walk(root: &Path) -> Result<Vec<JsonValue>, SysErr> {
+    // Match the desktop inventory order without recursion, a second set
+    // of absolute names or silently skipping a failed directory entry.
+    let mut out: Vec<JsonValue> = Vec::new();
+    let mut pending: Vec<usize> = Vec::new();
+    let mut dir = root.to_path_buf();
+    let mut bytes = 0usize;
+    loop {
+        let fail = |e: std::io::Error| map_io_err(&e, &dir.to_string_lossy());
+        for entry in fs::read_dir(&dir).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            let path = entry.path();
+            let name = path
+                .strip_prefix(root)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| SysErr {
+                    kind: "InvalidPath",
+                    message: "directory entry is not a UTF-8 relative path".to_string(),
+                    path: dir.to_string_lossy().into_owned(),
+                })?;
+            if out.len() >= 1_048_576 || name.len() > 64 * 1024 * 1024 - bytes {
+                return Err(SysErr {
+                    kind: "IoError",
+                    message: "directory inventory limit exceeded".to_string(),
+                    path: root.to_string_lossy().into_owned(),
+                });
+            }
+            bytes += name.len();
+            let meta = fs::symlink_metadata(&path).map_err(|e| map_io_err(&e, name))?;
+            #[cfg(windows)]
+            let descend = {
+                use std::os::windows::fs::MetadataExt;
+                meta.is_dir() && meta.file_attributes() & 0x400 == 0
+            };
+            #[cfg(not(windows))]
+            let descend = meta.is_dir();
+            if descend {
+                pending.push(out.len());
+            }
+            #[cfg(windows)]
+            let relative = name.replace('\\', "/");
+            #[cfg(not(windows))]
+            let relative = name.to_owned();
+            out.push(JsonValue::String(relative));
         }
+        let Some(index) = pending.pop() else { break };
+        dir.clear();
+        dir.push(root);
+        dir.push(out[index].as_str().expect("walk stores paths only"));
     }
-    Ok(())
+    out.sort_unstable_by(|a, b| {
+        let a = a.as_str().expect("walk stores paths only");
+        let b = b.as_str().expect("walk stores paths only");
+        Path::new(a).cmp(Path::new(b))
+    });
+    Ok(out)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6423,23 +6480,46 @@ fn commit_atomic_file(state: &mut SysState, input: &str, path: &Path, data: &[u8
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp = parent.join(format!(
-        ".{}.tmp-{}-{}",
-        path.file_name()
+    // A valid destination can already occupy a complete filesystem
+    // component. Never append a suffix to the user-supplied leaf. Use an
+    // independent, bounded sibling, with create_new as the ownership test.
+    let mut stage = None;
+    for _ in 0..16 {
+        let id = state.next_id;
+        state.next_id = state.next_id.checked_add(1).ok_or_else(|| SysErr {
+            kind: "IoError",
+            message: "temporary name ids exhausted".to_string(),
+            path: input.to_string(),
+        })?;
+        let name = format!(".wang-tmp-{stamp:x}-{id:x}");
+        if path
+            .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("file"),
-        stamp,
-        state.next_id
-    ));
-    state.next_id += 1;
-    {
-        let mut file = File::create_new(&tmp).map_err(|e| map_io_err(&e, input))?;
-        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
-            drop(file);
-            let _ = fs::remove_file(&tmp);
-            return Err(map_io_err(&e, input));
+            .is_some_and(|n| n.eq_ignore_ascii_case(&name))
+        {
+            continue;
+        }
+        let tmp = parent.join(name);
+        match File::create_new(&tmp) {
+            Ok(file) => {
+                stage = Some((tmp, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(map_io_err(&e, input)),
         }
     }
+    let (tmp, mut file) = stage.ok_or_else(|| SysErr {
+        kind: "AlreadyExists",
+        message: "atomic staging names occupied".to_string(),
+        path: input.to_string(),
+    })?;
+    if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp);
+        return Err(map_io_err(&e, input));
+    }
+    drop(file);
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         map_io_err(&e, input)
@@ -6699,6 +6779,11 @@ fn sys_call_native_values(
             "Sys.FsJoin" => {
                 let a = arg_str(0)?;
                 let b = arg_str(1)?;
+                #[cfg(windows)]
+                {
+                    check_local_part(&a)?;
+                    check_local_part(&b)?;
+                }
                 let joined = lexical_normalize(&Path::new(&state.root).join(a).join(b));
                 Ok(sys_ok(JsonValue::String(joined.to_string_lossy().to_string())))
             }
@@ -6750,7 +6835,7 @@ fn sys_call_native_values(
                 }
                 require_cap(grants, Cap::Traverse, &input)?;
                 let path = resolve(&state, &input, true)?;
-                let mut file = limited_file_read::open(&path, &input)?;
+                let mut file = limited_file_read::open(&state.root, &path, &input)?;
                 let hex = limited_file_read::read_hex(&mut file, limit, &input)?;
                 Ok(sys_ok(JsonValue::String(hex)))
             }
@@ -7044,9 +7129,7 @@ fn sys_call_native_values(
                 let input = arg_str(0)?;
                 require_cap(grants, Cap::Traverse, &input)?;
                 let dir = resolve(&state, &input, true)?;
-                let mut out = Vec::new();
-                sys_walk(&dir, &dir, &mut out)?;
-                Ok(sys_ok(JsonValue::Array(out)))
+                Ok(sys_ok(JsonValue::Array(sys_walk(&dir)?)))
             }
             "Sys.FsTempDir" => {
                 let prefix = arg_str(0)?;
@@ -7094,7 +7177,10 @@ fn sys_call_native_values(
                 }
                 #[cfg(windows)]
                 {
-                    let target_is_dir = Path::new(&target).is_dir();
+                    check_local_part(&target)?;
+                    let relative_to = link_path.parent().unwrap_or(&state.root);
+                    let actual = relative_to.join(&target);
+                    let target_is_dir = resolve(&state, &actual.to_string_lossy(), true)?.is_dir();
                     if target_is_dir {
                         std::os::windows::fs::symlink_dir(&target, &link_path)
                     } else {

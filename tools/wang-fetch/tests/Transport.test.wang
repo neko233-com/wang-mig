@@ -1,0 +1,159 @@
+import os;
+import "../src/Transport.wang" as web;
+
+@Test
+fn RejectInvalidRequestBeforeTransport() {
+    let target = "https://example.invalid/repo.git/info/refs?service=git-upload-pack";
+    let empty = Bytes.New(0);
+    Assert(!web.Send("PUT", target, "", "", empty, 8).ok);
+    Assert(!web.Send("GET", target, "", "", empty, 0).ok);
+    Assert(!web.Send("GET", target, "", "", empty, 33554433).ok);
+    Assert(!web.Send("GET", target, "", "binary\r\nOther: x", empty, 8).ok);
+    Assert(!web.Send("GET", "https://a:b@example.invalid/path", "", "", empty, 8).ok);
+    Assert(!web.Send("GET", "file:///path", "", "", empty, 8).ok);
+    Assert(!web.Send("GET", "http://127.0.0.1:65536/path", "", "", empty, 8).ok);
+    Assert(!web.Send("GET", target, "", "", b"x", 8).ok);
+    AssertEq(web.Send("GET", "http://[:::]:42/path", "", "", empty, 8).error,"invalid_host");
+    AssertEq(web.Send("GET", "http://[::1]bad:42/path", "", "", empty, 8).error,"invalid_host");
+    AssertEq(web.Send("GET", "http://[::ffff:127.0.0.1]:99999/path", "", "", empty, 8).error,"invalid_port");
+}
+
+@Test
+fn BinaryFileIsBounded() {
+    if (os.platform() == "windows") { return; }
+    var lib = "libc.so.6";
+    if (os.platform() == "macos") { lib = "libSystem.B.dylib"; }
+    let buffer = Ptr.Alloc(6);
+    let mode = Ptr.ToCstr("wb");
+    let fp = Ptr.CallPtr(Ptr.Resolve(lib, "fmemopen"), buffer, 6, mode);
+    Ptr.Free(mode);
+    Assert(!Ptr.IsNull(fp));
+    let data = Ptr.Alloc(8);
+    Ptr.StoreI32(data, 168427519);
+    Ptr.StoreI32(Ptr.Add(data, 4), 255);
+    AssertEq(Ptr.CallI64(Ptr.Resolve(lib, "fwrite"), data, 1, 5, fp), 5);
+    AssertEq(Ptr.CallI32(Ptr.Resolve(lib, "fflush"), fp), 0);
+    AssertEq(Ptr.CallI64(Ptr.Resolve(lib, "ftell"), fp), 5);
+    AssertEq(Ptr.LoadI32(buffer), 168427519);
+    AssertEq(Ptr.LoadU8(Ptr.Add(buffer, 4)), 255);
+    Ptr.CallI32(Ptr.Resolve(lib, "fclose"), fp);
+    Ptr.Free(data);
+    Ptr.Free(buffer);
+}
+
+// This optional integration uses a freshly leased loopback port. The peer
+// returns a binary payload, echoes POST, sends a redirect, and exceeds a cap.
+fn LocalBinaryExchange(port:string,v6:bool) {
+    let digits=port.AsBytes();
+    Assert(digits.Len()>=1 && digits.Len()<=5);
+    for j in 0..digits.Len(){Assert(digits[j]>=48 && digits[j]<=57);}
+    var root = "http://127.0.0.1:"+port+"/sample.git";
+    if (v6) { root = "http://[::1]:"+port+"/sample.git"; }
+    let mime = "application/x-git-upload-pack-advertisement";
+    let raw = Crypto.HexDecodeBytes("5000ff804b");
+    let adv = web.Send("GET",root+"/info/refs?service=git-upload-pack","",mime,b"",5);
+    if(!adv.ok){Panic("advert "+adv.error);}
+    AssertEq(adv.status,200);
+    AssertEq(adv.media,mime);
+    AssertEq(Crypto.HexEncode(adv.body),"5000ff804b");
+    let data = web.Send("POST",root+"/git-upload-pack","application/x-git-upload-pack-request","application/x-git-upload-pack-result",raw,5);
+    if(!data.ok){Panic("upload "+data.error);}
+    AssertEq(data.status,200);
+    AssertEq(data.media,"Application/X-Git-Upload-Pack-Result; charset=binary");
+    AssertEq(Crypto.HexEncode(data.body),"5000ff804b");
+    let redirect = web.Send("GET",root+"/redirect","","",b"",16);
+    Assert(redirect.ok);
+    AssertEq(redirect.status,302);
+    AssertEq(redirect.media,"");
+    let over = web.Send("GET",root+"/long","","",b"",4);
+    Assert(!over.ok);
+    AssertEq(over.body.Len(),0);
+    let chunked = web.Send("GET",root+"/chunked","","",b"",4);
+    Assert(!chunked.ok);
+    AssertEq(chunked.body.Len(),0);
+}
+fn Serve(v6:bool){
+    var endpoint="127.0.0.1:0";
+    if(v6){endpoint="[::1]:0";}
+    let listener=Net.TcpListen(endpoint);
+    Io.Println(Net.LocalAddr(listener));
+    for i in 0..5{
+        let conn=Net.TcpAccept(listener);
+        let data=Bytes.New(8192);
+        var size:int64=0;
+        var header:int64=0;
+        while(header==0 || (i==1 && size<header+5)){
+            let n=Net.TcpRecvInto(conn,data,size,8192-size);
+            Assert(n>0);
+            size+=n;
+            var cursor:int64=3;
+            while(header==0 && cursor<size){
+                if(data[cursor-3]==13 && data[cursor-2]==10 && data[cursor-1]==13 && data[cursor]==10){header=cursor+1;}
+                cursor+=1;
+            }
+        }
+        if(i==2){
+            Net.TcpSendBytes(conn,b"HTTP/1.1 302 Found\r\nLocation: /blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }else if(i==4){
+            Net.TcpSendBytes(conn,b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n6\r\nabcdef\r\n0\r\n\r\n");
+        }else{
+            if(i==1){Net.TcpSendBytes(conn,b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\nContent-Type: Application/X-Git-Upload-Pack-Result; charset=binary\r\n\r\n");}
+            else{Net.TcpSendBytes(conn,b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\nContent-Type: application/x-git-upload-pack-advertisement\r\n\r\n");}
+            if(i==1){let echoed=Bytes.New(5); for j in 0..5 { echoed[j]=data[header+j]; } Net.TcpSendBytes(conn,echoed);}
+            else{let raw=Crypto.HexDecodeBytes("5000ff804b");Net.TcpSendBytes(conn,raw);}
+        }
+        Io.Println("received {i}");Net.Close(conn);
+    }
+    Net.Close(listener);
+}
+
+fn Advert(root:string,path:string,reply:Channel<string>) {
+    let mime="application/x-git-upload-pack-advertisement";
+    let result=web.Send("GET",root+path+"/info/refs?service=git-upload-pack","",mime,b"",1048576);
+    if(!result.ok){reply.Send(result.error);return;}
+    if(result.status==200 && (result.media!=mime || result.body.Len()<32)){reply.Send("bad advert");return;}
+    reply.Send(ToString(result.status));
+}
+
+// Supply the port printed by the local alpha/bravo upload-pack fixture.
+fn Parallel(port:string) {
+    let raw=port.AsBytes();
+    Assert(raw.Len()>=1 && raw.Len()<=5);
+    for j in 0..raw.Len(){Assert(raw[j]>=48 && raw[j]<=57);}
+    let base="http://127.0.0.1:"+port;
+    let a:Channel<string> = Channel.Create(1);
+    let b:Channel<string> = Channel.Create(1);
+    let c:Channel<string> = Channel.Create(1);
+    let first=Task.Launch(Advert,base,"/origin/alpha.git",a);
+    let second=Task.Launch(Advert,base,"/mirror/bravo.git",b);
+    let third=Task.Launch(Advert,base,"/error/alpha.git",c);
+    let x=first.Join();
+    let y=second.Join();
+    let z=third.Join();
+    a.Close();b.Close();c.Close();
+    Assert(x && y && z);
+    AssertEq(a.Receive(),"200");
+    AssertEq(b.Receive(),"200");
+    AssertEq(c.Receive(),"503");
+}
+
+// Run separately with guard timeouts in two processes. The server prints
+// its loopback address. Pass only that port to the client in the second.
+fn main(){
+    let args=os.args();
+    Assert(args.Len()==1 || (args.Len()==2 && (args.Get(1)=="v6" || args.Get(1)=="parallel")));
+    let mode=args.Get(0);
+    if(mode=="serve"){Serve(args.Len()==2);return;}
+    let runtime=web.Startup();
+    if(!runtime.ok){Panic(runtime.error);}
+    if(args.Len()==2 && args.Get(1)=="parallel"){
+        Parallel(mode);
+        Io.Println("3 task transfers passed");
+    }else{
+        LocalBinaryExchange(mode,args.Len()==2);
+        Io.Println("5 binary HTTP cases passed");
+    }
+    runtime.Close();
+    runtime.Close();
+    Assert(!runtime.ok);
+}

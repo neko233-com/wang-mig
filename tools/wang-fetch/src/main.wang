@@ -1,0 +1,10 @@
+import os;
+import "Requests.wang" as request;
+import "Install.wang" as install;
+@Version("1")
+
+fn main(){
+    let report=install.Execute(request.Args(os.args()));
+    Io.Println(Json.Stringify(report));
+    if(!Json.AsBool(Json.Get(report,"ok"))){os.exit(2);}
+}

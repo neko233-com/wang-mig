@@ -1,0 +1,225 @@
+// Offline consistency check for one private, materialized worker directory.
+// A receipt is a local index, not a signed Git history or a publisher key.
+import jsonwire;
+import "Batch.wang" as batch;
+import "Fetch.wang" as fetch;
+import "Package.wang" as project;
+import "Pack.wang" as pack;
+import "Tree.wang" as tree;
+import "Wire.wang" as wire;
+@Version("1")
+
+let MaxReceipt: int32 = 4194304;
+
+fn Field(obj: json, key: string) -> string {
+    let value = Json.Get(obj, key);
+    if (Json.Type(value) != "string") { return ""; }
+    return Json.AsString(value);
+}
+
+fn Size(path: string, folder: bool) -> int64 {
+    let stat = Sys.FsStat(path, false);
+    if (!fetch.Success(stat)) { return -1; }
+    let item = Json.Get(stat, "value");
+    if (Json.AsBool(Json.Get(item, "is_symlink"))) { return -1; }
+    if (folder && Json.AsBool(Json.Get(item, "is_dir"))) { return 0; }
+    if (!folder && Json.AsBool(Json.Get(item, "is_file"))) {
+        return Json.AsI64(Json.Get(item, "size"));
+    }
+    return -1;
+}
+
+fn Folder(dir: string) -> bool {
+    if (!fetch.SafeFolder(dir) || !tree.ValidRoot(dir)) { return false; }
+    let parts = dir.Split("/");
+    var path = "";
+    var i: int32 = 0;
+    while (i < parts.Len()) {
+        if (i > 0) { path += "/"; }
+        path += parts.Get(i);
+        if (Size(path, true) < 0) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// Read only a previously checked regular file. A change of size or kind
+// during the read invalidates the candidate, including empty notices.
+fn FileHex(path: string, expected: int64) -> string {
+    if (Size(path, false) != expected) { return "!"; }
+    // Reuse the runtime's hex envelope for digests. It admits one held
+    // file, so the 1 MiB common case cannot grow into an unbounded read.
+    // Larger source modules/receipts keep their separate package budgets.
+    var result=Json.Object();
+    if(expected<=1048576){result=Sys.FsReadHexLimited(path,expected);}
+    else{result=Sys.FsReadBytes(path);}
+    if (!fetch.Success(result)) { return "!"; }
+    let hex = Field(result, "value");
+    if (hex.Len() != expected * 2 || Size(path, false) != expected) { return "!"; }
+    return hex;
+}
+
+fn Receipt(dir: string) -> string {
+    if (!Folder(dir)) { return ""; }
+    let path = dir + "/receipt.json";
+    let length = Size(path, false);
+    if (length < 2 || length > MaxReceipt) { return ""; }
+    let hex = FileHex(path, length);
+    if (hex == "!") { return ""; }
+    return hex;
+}
+
+pub fn Digest(dir: string) -> string {
+    let hex = Receipt(dir);
+    if (hex == "") { return ""; }
+    return Crypto.Sha256Hex(hex);
+}
+
+fn ValidEncoding(data: bytes) -> bool {
+    let scan = jsonwire.scan_window(data, 0, data.Len(), MaxReceipt, 4, 32768);
+    if (!scan.ok || scan.tokens.Len() < 2 || scan.tokens.Get(0).kind != "object_start") { return false; }
+    var i: int32 = 0;
+    while (i < scan.tokens.Len()) {
+        let t = scan.tokens.Get(i);
+        if (t.kind == "number") {
+            if (t.end - t.start > 8) { return false; }
+            var pos = t.start;
+            while (pos < t.end) {
+                if (data[pos] < 48 || data[pos] > 57) { return false; }
+                pos += 1;
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn Identity(obj: json, repo: batch.Repo) -> bool {
+    if (Json.Keys(obj).Len() != 12 || Field(obj, "format") != "wang-fetch/package-1" ||
+        Field(obj, "url") != repo.url || Field(obj, "ref") != repo.refName ||
+        Field(obj, "commit") != repo.commit || Field(obj, "subdir") != repo.subdir ||
+        Field(obj, "mirror") != repo.mirror || Json.Type(Json.Get(obj, "subdir")) != "string" ||
+        Json.Type(Json.Get(obj, "mirror")) != "string") { return false; }
+    let want = Field(obj, "want");
+    if (!wire.ValidCommit(want) || (want != repo.commit && !repo.refName.StartsWith("refs/tags/"))) { return false; }
+    let size = Json.Get(obj, "packBytes");
+    return Json.Type(size) == "int" && Json.AsI64(size) >= 32 && Json.AsI64(size) <= 33554432;
+}
+
+class Files {
+    // -1 denotes a directory. A zero-byte notice is still a regular file.
+    lengths: Map<string, int64>;
+    seen: Map<string, string>;
+    count: int32;
+    remaining: int64;
+    sourceLeft: int64;
+
+    fn Add(path: string, size: int64) -> bool {
+        let lower = path.ToLower();
+        if (self.seen.Has(lower)) {
+            return size == -1 && self.seen.Get(lower) == path && self.lengths.Get(path) == -1;
+        }
+        self.lengths.Set(path, size);
+        self.seen.Set(lower, path);
+        self.count += 1;
+        return self.count <= 65538;
+    }
+
+    fn Declare(row: json) -> bool {
+        if (Json.Type(row) != "object" || Json.Keys(row).Len() != 4) { return false; }
+        let path = Field(row, "path");
+        let size = Json.Get(row, "size");
+        if (path == "" || !tree.ValidRoot(path) || Json.Type(size) != "int" ||
+            !wire.ValidCommit(Field(row, "oid")) || Field(row, "sha256").Len() != 64) { return false; }
+        let n = Json.AsI64(size);
+        if (n < 0 || n > project.FileLimit(path) || n > self.remaining) { return false; }
+        if (path.StartsWith("src/")) {
+            if (n == 0 || n > self.sourceLeft) { return false; }
+            self.sourceLeft -= n;
+        }
+        if (path == "wang.toml" && n == 0) { return false; }
+        self.remaining -= n;
+        let parts = path.Split("/");
+        var prefix = "package";
+        var i: int32 = 0;
+        while (i < parts.Len()) {
+            prefix += "/" + parts.Get(i);
+            var length: int64 = -1;
+            if (i + 1 == parts.Len()) { length = n; }
+            if (!self.Add(prefix, length)) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+
+    fn Matches(dir: string) -> bool {
+        let walk = Sys.FsWalk(dir);
+        if (!fetch.Success(walk)) { return false; }
+        let list = Json.Get(walk, "value");
+        if (Json.Type(list) != "array" || Json.Len(list) != self.count) { return false; }
+        let found: Map<string, bool> = Map.New();
+        var i: int32 = 0;
+        while (i < self.count) {
+            let name = Field(list, "[" + ToString(i) + "]");
+            if (found.Has(name) || !self.lengths.Has(name)) { return false; }
+            found.Set(name, true);
+            let expected = self.lengths.Get(name);
+            let actual = Size(dir + "/" + name, expected == -1);
+            if (actual < 0 || (expected >= 0 && expected != actual)) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+}
+
+pub fn Check(dir: string, repo: batch.Repo) -> string {
+    let issue = fetch.Check(repo.url, repo.refName, repo.commit, repo.subdir, repo.mirror);
+    if (issue != "" || !tree.ValidRoot(repo.subdir)) { return "invalid repository"; }
+    let hex = Receipt(dir);
+    if (hex == "") { return "missing or invalid receipt"; }
+    let data = Crypto.HexDecodeBytes(hex);
+    if (!ValidEncoding(data)) { return "invalid receipt JSON"; }
+    let text = data.AsString();
+    let doc = Json.Parse(text);
+    // Save emits compact JSON. Reject duplicate keys and noncanonical
+    // spellings instead of basing a decision on a lossy DOM.
+    if (Json.Stringify(doc) != text || !Identity(doc, repo)) { return "receipt identity mismatch"; }
+    let rows = Json.Get(doc, "files");
+    if (Json.Type(rows) != "array" || Json.Len(rows) < 2 || Json.Len(rows) > 2055) { return "invalid receipt file count"; }
+    let files = new Files { lengths: Map.New(), seen: Map.New(), count: 0,
+        remaining: 100663296, sourceLeft: project.SourceBudget() };
+    files.Add("receipt.json", data.Len() as int64);
+    files.Add("package", -1);
+    var i: int32 = 0;
+    while (i < Json.Len(rows)) {
+        if (!files.Declare(Json.Get(rows, "[" + ToString(i) + "]"))) { return "invalid receipt entry"; }
+        i += 1;
+    }
+    if (!files.Matches(dir)) { return "missing, unexpected, wrong-size or non-regular package entry"; }
+    let archive = new pack.Archive { ok: true, error: "", items: List.New() };
+    let view = new tree.View { ok: true, error: "", items: List.New() };
+    i = 0;
+    while (i < Json.Len(rows)) {
+        let row = Json.Get(rows, "[" + ToString(i) + "]");
+        let name = Field(row, "path");
+        let n = Json.AsI64(Json.Get(row, "size"));
+        let content = FileHex(dir + "/package/" + name, n);
+        if (content == "!" || Crypto.Sha256Hex(content) != Field(row, "sha256")) { return "content mismatch " + name; }
+        let header = Crypto.HexEncode(("blob " + ToString(n)).AsBytes());
+        let oid = Crypto.Sha1Hex(header + "00" + content);
+        if (oid != Field(row, "oid")) { return "object mismatch " + name; }
+        archive.items.Push(new pack.Object { oid: oid, kind: "blob", data: Crypto.HexDecodeBytes(content) });
+        view.items.Push(new tree.Entry { path: name, index: i });
+        i += 1;
+    }
+    let p = project.Plan(archive, view);
+    if (!p.ok || p.name != Field(doc, "name") || p.version != Field(doc, "version") ||
+        p.entry != Field(doc, "entry") || p.files.Len() != view.items.Len()) { return "invalid package graph"; }
+    i = 0;
+    while (i < p.files.Len()) {
+        if (p.files.Get(i) != view.items.Get(i).path) { return "package file order mismatch"; }
+        i += 1;
+    }
+    if (!files.Matches(dir) || hex != Receipt(dir)) { return "package changed during verification"; }
+    return "";
+}

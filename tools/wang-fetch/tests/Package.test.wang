@@ -1,0 +1,59 @@
+import "../src/Package.wang" as project;
+import "../src/Pack.wang" as pack;
+import "../src/Tree.wang" as tree;
+@Version("1")
+
+class Files {
+    a:pack.Archive;v:tree.View;
+    fn Put(path:string,text:string){
+        let i=self.a.items.Len();
+        self.a.items.Push(new pack.Object{oid:"",kind:"blob",data:text.AsBytes()});
+        self.v.items.Push(new tree.Entry{path:path,index:i});
+    }
+}
+fn Fill(a:pack.Archive,v:tree.View,manifest:string,source:string){
+    let files=new Files{a:a,v:v};
+    files.Put("wang.toml","[package]\nname = 'alpha'\nversion = '1.0.0'\nentry = 'src/Main.wang'\n"+manifest);
+    files.Put("src/Main.wang",source);
+    files.Put("src/lib/Helper.wang",r#"import "../Number.wang" as number;"#+r#"\npub fn Number()->int32{return number.Get();}"#);
+    files.Put("src/Number.wang",r#"pub fn Get()->int32{return 17;}"#);
+    files.Put("src/Debug.wang",r#"@Test fn Unused(){}"#);
+    files.Put("src/Main.test.wang",r#"@Test fn Private(){}"#);
+    files.Put("tests/Secret.wang","private");
+    files.Put("tests/private.png","png");
+    files.Put("src/tests/More.wang","secret");
+    files.Put("LICENSE","terms");
+}
+@Test
+fn OnlyReachableWangAndNotices(){
+    let a=new pack.Archive{ok:true,error:"",items:List.New()};
+    let v=new tree.View{ok:true,error:"",items:List.New()};
+    Fill(a,v,"[dependencies]\n","// comment\nimport math;\n"+r#"import "lib/Helper.wang" as helper;"#+"\n@Version("+r#""1""#+r#")\npub fn Value()->int32{return helper.Number();}"#);
+    let p=project.Plan(a,v);
+    if(!p.ok){Panic(p.error);}
+    Assert(p.name=="alpha" && p.version=="1.0.0" && p.files.Len()==5);
+    Assert(p.files.Contains("LICENSE") && p.files.Contains("src/lib/Helper.wang") && p.files.Contains("src/Number.wang"));
+    Assert(!p.files.Contains("src/Debug.wang") && !p.files.Contains("src/Main.test.wang"));
+}
+fn Invalid(extra:string,source:string)->bool{
+    let a=new pack.Archive{ok:true,error:"",items:List.New()};
+    let v=new tree.View{ok:true,error:"",items:List.New()};
+    Fill(a,v,extra,source);
+    return !project.Plan(a,v).ok;
+}
+@Test
+fn RejectInlineTestsAndDevelopmentImports(){
+    Assert(Invalid("",r#"@Test fn Bad(){}"#));
+    Assert(Invalid("",r#"@ test fn Bad(){}"#));
+    Assert(Invalid("",r#"import "tests/More.wang" as t;"#));
+    Assert(Invalid("",r#"import "../tests/Secret.wang" as t;"#));
+    Assert(Invalid("",r#"import "Main.test.wang" as t;"#));
+    Assert(Invalid("",r#"import "Missing.wang" as t;"#));
+}
+@Test
+fn RejectAmbiguousMetadataAndExternalDependencies(){
+    Assert(Invalid("entry = 'src/Debug.wang'",r#"pub fn Main(){}"#));
+    Assert(Invalid("[dependencies]\n"+r#"evil={path='../other'}"#,r#"pub fn Main(){}"#));
+    Assert(Invalid("[build]\nscript='scripts/install'",r#"pub fn Main(){}"#));
+    Assert(Invalid("name = 'x'",r#"pub fn Main(){}"#));
+}

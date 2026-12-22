@@ -1,0 +1,24 @@
+import fs;
+import "../src/Requests.wang" as request;
+@Version("1")
+
+@Test
+fn IndexAndQueueUseTheByteBudgetBeforeDecoding(){
+    let dir=fs.temp_dir("fetch-document");
+    let path=dir+"/资源清单.json";
+    let text=r#"{"name":"岩石 🪨"}"#;
+    fs.write_byte_buf(path,text.AsBytes());
+    AssertEq(request.ReadDocument(path),text);
+    fs.write_byte_buf(path,Crypto.HexDecodeBytes("22ff22"));
+    AssertEq(request.ReadDocument(path),"");
+    AssertEq(request.ReadDocument(dir),"");
+    AssertEq(request.ReadDocument(dir+"/missing"),"");
+    var spaces=" ";
+    for i in 0..18{spaces+=spaces;}
+    let exact=spaces.AsBytes();
+    exact[0]=91;exact[262143]=93;
+    fs.write_byte_buf(path,exact);
+    AssertEq(request.ReadDocument(path).AsBytes().Len(),262144);
+    fs.write_byte_buf(path,Bytes.New(262145));
+    AssertEq(request.ReadDocument(path),"");
+}

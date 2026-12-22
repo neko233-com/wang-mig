@@ -20,6 +20,7 @@
 .EXAMPLE
     pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -TypesOnly
     Refresh only Windows types after editing its C or included sources.
+    macOS and Linux hosts use clang's freestanding MSVC target in this mode.
 #>
 
 [CmdletBinding(DefaultParameterSetName = 'All')]
@@ -132,11 +133,15 @@ function Find-Vcvars {
 
 # A prepared x64 developer shell can call the compiler directly: avoid
 # initializing vcvars once per object and routing Unicode paths through .bat.
-$cl = (Get-Command cl.exe -ErrorAction SilentlyContinue).Source
-$ml = (Get-Command ml64.exe -ErrorAction SilentlyContinue).Source
+$cl = Get-Command cl.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+$ml = Get-Command ml64.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 $ready = $env:INCLUDE -and $cl -match '\\Host\w+\\x64\\cl\.exe$' -and
     ($TypesOnly -or ($ml -and (Split-Path $cl) -eq (Split-Path $ml)))
-if ($ready) {
+$crossTypes = $TypesOnly -and !$IsWindows
+if ($crossTypes) {
+    $clang = (Get-Command clang -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    Write-Host "[build-aot-runtime] Windows x64 types via $clang"
+} elseif ($ready) {
     Write-Host "[build-aot-runtime] using $cl"
 } else {
     $vcvars = Find-Vcvars
@@ -155,7 +160,7 @@ $clFlags = '/nologo /O2 /Gy /Gw /GS- /Zl /Brepro /TC /DWANG_FREESTANDING /c'
 # embeds a single precompiled object per runtime lane, so the asm object is
 # COFF-merged into the freestanding runtime object by scripts/merge_chkstk.py.
 $chkstkAsm = Join-Path $srcDir 'chkstk.asm'
-$fsObj = ($sources | Where-Object { [System.IO.Path]::GetFileName($_.Source) -eq 'runtime.c' }).Object
+$fsObj = $sources | Where-Object { [System.IO.Path]::GetFileName($_.Source) -eq 'runtime.c' } | Select-Object -First 1 -ExpandProperty Object
 
 function Invoke-RuntimeCompiler($entry, [string]$entryFlags) {
     if ($ready) {
@@ -192,7 +197,17 @@ function Build-Types($entry) {
     try {
         $reservation.Dispose()
         $inputFile = [pscustomobject]@{Source = $entry.Source; Object = $stage}
-        Invoke-RuntimeCompiler $inputFile "$clFlags /DWANG_TYPES_SOURCE_MARKER=$marker"
+        if ($crossTypes) {
+            # Match the freestanding type lane. No system headers, SDK, CRT
+            # or full-runtime assembly step is required to refresh this object.
+            $flags = @('--target=x86_64-pc-windows-msvc','-O2','-ffunction-sections','-fdata-sections',
+                '-ffreestanding','-fno-stack-protector','-DWANG_FREESTANDING','-Werror=implicit-function-declaration',
+                "-DWANG_TYPES_SOURCE_MARKER=$marker",'-c',$entry.Source,'-o',$stage)
+            & $clang @flags
+            if ($LASTEXITCODE -ne 0) { throw "clang failed for Windows x64 types (exit $LASTEXITCODE)" }
+        } else {
+            Invoke-RuntimeCompiler $inputFile "$clFlags /DWANG_TYPES_SOURCE_MARKER=$marker"
+        }
         $size = (Get-Item -LiteralPath $stage -Force).Length
         if ($size -lt 20 -or $size -gt 16MB) { throw 'Invalid Windows types object size.' }
         $coff = [IO.File]::ReadAllBytes($stage)
@@ -201,6 +216,11 @@ function Build-Types($entry) {
             throw 'Windows types object is not AMD64 COFF with the expected source marker.'
         }
         if ($marker -cne (Get-TypesMarker)) { throw 'Windows types inputs changed during compilation.' }
+        if ($crossTypes) {
+            # The COFF time stamp occupies four little-endian bytes at offset 4.
+            [Array]::Clear($coff, 4, 4)
+            [IO.File]::WriteAllBytes($stage, $coff)
+        }
         # Same-directory replacement. On failure keep the previous object,
         # never replace it by the empty reservation or by a partial /Fo file.
         [IO.File]::Move($stage, $entry.Object, $true)

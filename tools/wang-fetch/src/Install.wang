@@ -1,0 +1,156 @@
+// Immutable installs. Build the complete set in a new sibling directory
+// and publish by one rename after every worker has returned. Reuse only a
+// matching local index and verified file set. Never delete a prior install.
+import os;
+import "Fetch.wang" as fetch;
+import "Batch.wang" as batch;
+import "Package.wang" as project;
+import "Tree.wang" as tree;
+import "Verify.wang" as verify;
+import "Transport.wang" as web;
+import "Requests.wang" as request;
+@Version("1")
+
+pub fn Error(reason:string)->json{
+    let row=Json.Object();
+    Json.Put(row,"ok",Json.FromBool(false));
+    Json.Put(row,"error",Json.FromString(reason));
+    return row;
+}
+
+fn Plain(meta:json,dir:bool)->bool{
+    if(!fetch.Success(meta)){return false;}
+    let data=Json.Get(meta,"value");
+    if(Json.AsBool(Json.Get(data,"is_symlink"))){return false;}
+    if(dir){return Json.AsBool(Json.Get(data,"is_dir"));}
+    return Json.AsBool(Json.Get(data,"is_file"));
+}
+
+fn Parents(path:string)->bool{
+    if(!tree.ValidRoot(path) || path==""){return false;}
+    let parts=path.Split("/");
+    var current="";
+    var i:int32=0;
+    while(i+1<parts.Len()){
+        if(i>0){current+="/";}
+        current+=parts.Get(i);
+        if(!Plain(Sys.FsStat(current,false),true)){return false;}
+        i+=1;
+    }
+    return true;
+}
+
+fn Load(c:request.Command)->request.Queue{
+    if(c.mode=="batch" || c.mode=="verify"){
+        if(!Parents(c.input)){return new request.Queue{ok:false,error:"invalid manifest path",repos:List.New()};}
+        return request.Read(request.ReadDocument(c.input));
+    }
+    let r=new batch.Repo{url:c.input,refName:c.refName,commit:c.commit,subdir:c.subdir,mirror:c.mirror};
+    return new request.Queue{ok:true,error:"",repos:[r]};
+}
+
+fn Index(dir:string,plan:batch.Schedule,check:bool,repos:List<batch.Repo>)->json{
+    let result=Json.Object();let entries=Json.Array();
+    let hashes:List<string> = List.New();
+    var i:int32=0;
+    while(i<plan.slots.Len()){
+        let slot=plan.slots.Get(i);let id=ToString(slot);
+        if(slot==hashes.Len()){
+            if(check){
+                let error=verify.Check(dir+"/"+id,repos.Get(i));
+                if(error!=""){return Error("slot "+id+": "+error);}
+            }
+            let digest=verify.Digest(dir+"/"+id);
+            if(digest.Len()!=64){return Error("receipt missing for slot "+id);}
+            hashes.Push(digest);
+        }
+        let row=Json.Object();
+        Json.Put(row,"slot",Json.FromI64(slot));
+        Json.Put(row,"package",Json.FromString(id+"/package"));
+        Json.Put(row,"receiptSha256",Json.FromString(hashes.Get(slot)));
+        Json.Push(entries,row);
+        i+=1;
+    }
+    Json.Put(result,"format",Json.FromString("wang-fetch/index-1"));
+    Json.Put(result,"ok",Json.FromBool(true));
+    Json.Put(result,"unique",Json.FromI64(plan.keys.Len()));
+    Json.Put(result,"entries",entries);
+    return result;
+}
+
+fn Report(index:json,c:request.Command,reused:bool){
+    Json.Put(index,"reused",Json.FromBool(reused));
+    Json.Put(index,"into",Json.FromString(c.into));
+    Json.Put(index,"jobs",Json.FromI64(c.jobs));
+}
+
+fn Stage(output:string)->string{
+    let base=project.Parent(output)+".wang-fetch-"+ToString(os.now_ms())+"-";
+    for i in 0..16{
+        let path=base+ToString(i);
+        if(fetch.Success(Sys.FsMkdir(path))){return path;}
+    }
+    return "";
+}
+
+fn Missing(path:string)->bool{
+    let meta=Sys.FsStat(path,false);
+    return !fetch.Success(meta) && request.Field(meta,"kind")=="NotFound";
+}
+
+fn Build(stage:string,c:request.Command,plan:batch.Schedule,repos:List<batch.Repo>)->json{
+    let report=batch.Run(repos,stage,c.jobs);
+    if(!report.ok){return Error(report.error);}
+    let index=Index(stage,plan,false,repos);
+    if(!fetch.Success(index)){return index;}
+    if(!fetch.Success(Sys.FsWriteText(stage+"/index.json",Json.Stringify(index)))){return Error("cannot write index");}
+    if(!Missing(c.into) || !fetch.Success(Sys.FsRename(stage,c.into))){return Error("cannot publish to a new directory");}
+    Report(index,c,false);return index;
+}
+
+fn Probe(c:request.Command)->json{
+    let runtime=web.Startup();
+    if(!runtime.ok){return Error(runtime.error);}
+    let r=fetch.Inspect(c.input,c.refName,c.commit,c.mirror);
+    runtime.Close();
+    if(!r.ok){return Error(r.error);}
+    let out=Json.Object();
+    Json.Put(out,"ok",Json.FromBool(true));
+    Json.Put(out,"ref",Json.FromString(c.refName));
+    Json.Put(out,"want",Json.FromString(r.want));
+    Json.Put(out,"commit",Json.FromString(r.commit));
+    return out;
+}
+
+pub fn Execute(c:request.Command)->json{
+    if(!c.ok){return Error(c.error);}
+    if(c.mode=="inspect"){return Probe(c);}
+    let q=Load(c);
+    if(!q.ok){return Error(q.error);}
+    let plan=batch.Plan(q.repos,c.jobs);
+    if(!plan.ok){return Error(plan.error);}
+    if(!Parents(c.into)){return Error("choose a relative destination with an existing unlinked parent");}
+    if(!Missing(c.into)){
+        if(!Plain(Sys.FsStat(c.into,false),true)){return Error("destination is not an unlinked directory");}
+        let previous=request.ReadDocument(c.into+"/index.json");
+        if(previous==""){return Error("destination already exists without an index");}
+        let index=Index(c.into,plan,true,q.repos);
+        if(!fetch.Success(index)){return index;}
+        if(previous!=Json.Stringify(index)){return Error("installation index mismatch; select a new destination");}
+        Report(index,c,true);return index;
+    }
+    if(c.mode=="verify"){return Error("missing installation");}
+    let runtime=web.Startup();
+    if(!runtime.ok){return Error(runtime.error);}
+    let stage=Stage(c.into);
+    if(stage==""){runtime.Close();return Error("could not reserve a private stage");}
+    let out=Build(stage,c,plan,q.repos);
+    runtime.Close();
+    if(!fetch.Success(out)){
+        let granted=fetch.Success(Sys.FsGrant("delete"));
+        let removed=granted && Plain(Sys.FsStat(stage,false),true) && fetch.Success(Sys.FsRemoveAll(stage));
+        if(granted){Sys.FsRevoke("delete");}
+        if(!removed){Json.Put(out,"cleanupRequired",Json.FromString(stage));}
+    }
+    return out;
+}

@@ -6364,8 +6364,14 @@ fn map_method(
                 }
             }
             if name == "Sys.FsReadHexLimited" {
-                if !targets::is_win64_msvc(self.module.isa().triple()) {
-                    return Err("AOT bounded file reads require Win64 MSVC".into());
+                let target = self.module.isa().triple();
+                let posix_desktop = matches!(target.operating_system,
+                    OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_))
+                    || (target.operating_system == OperatingSystem::Linux
+                        && matches!(target.environment,
+                            target_lexicon::Environment::Musl | target_lexicon::Environment::Gnu));
+                if !targets::is_win64_msvc(target) && !posix_desktop {
+                    return Err("AOT bounded file reads require a supported Windows, macOS or Linux desktop target".into());
                 }
                 if self.expr_type(args[0].id)? != Type::Str
                     || self.expr_type(args[1].id)? != Type::Int(wang_core::types::IntTy::I64)
@@ -6438,7 +6444,7 @@ fn map_method(
                 61 if platform == OperatingSystem::Linux => "wang_linux_exec",
                 61 if matches!(platform, OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)) => "wang_darwin_exec",
                 63 if windows => "wang_win_read_buffer",
-                64 if windows => "wang_win_fs",
+                64 => if windows { "wang_win_fs" } else { "wang_posix_fs" },
                 35..=38 | 40..=45 | 210..=216 => if windows { "wang_win_os" } else { "wang_posix_os" },
                 1..=34 | 39 | 60 | 62 | 63 => if windows { "wang_win_fs" } else { "wang_posix_fs" },
                 _ => return Err(format!("AOT {name} has no hosted POSIX implementation yet")),

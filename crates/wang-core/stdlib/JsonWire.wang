@@ -129,7 +129,11 @@ class Scanner {
     }
 
     fn digits() {
-        while (digit(self.peek())) { self.pos += 1; }
+        var value = self.peek();
+        while (digit(value)) {
+            self.pos += 1;
+            value = self.peek();
+        }
     }
 
     fn number_token() -> bool {

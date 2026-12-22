@@ -1,0 +1,215 @@
+// Bare SHA-1 PACK v2/v3. Framing and ref negotiation belong to the caller.
+// No external bases, index files, executable hooks or temporary object store.
+import binary;
+import zlib;
+import "Delta.wang" as delta;
+
+let MaxInput: int32 = 33554432;
+let MaxObject: int32 = 16777216;
+let MaxTotal: int32 = 100663296;
+let MaxCount: int32 = 65536;
+let MaxDepth: int32 = 64;
+
+pub class Object {
+    oid: string;
+    kind: string;
+    data: bytes;
+
+    fn Identify() {
+        let name = self.kind + " " + ToString(self.data.Len());
+        self.oid = Crypto.Sha1Hex(Crypto.HexEncode(Bytes.FromString(name)) + "00" + Crypto.HexEncode(self.data));
+    }
+
+    fn Resolve(base: Object, limit: int32) -> string {
+        let result = delta.Apply(base.data, self.data, limit);
+        if (!result.ok) { return result.error; }
+        self.kind = base.kind;
+        self.data = result.data;
+        self.Identify();
+        return "";
+    }
+}
+
+pub class Archive {
+    ok: bool;
+    error: string;
+    items: List<Object>;
+}
+
+fn Failure(message: string) -> Archive {
+    return new Archive { ok: false, error: message, items: List.New() };
+}
+
+fn Kind(code: int32) -> string {
+    if (code == 1) { return "commit"; }
+    if (code == 2) { return "tree"; }
+    if (code == 3) { return "blob"; }
+    if (code == 4) { return "tag"; }
+    return "";
+}
+
+class Reader {
+    data: bytes;
+    pos: int32;
+    end: int32;
+    budget: int32;
+    work: int64;
+    items: List<Object>;
+    offsets: Map<string, int32>;
+    keys: List<string>;
+    depth: List<int32>;
+    ready: List<int32>;
+    pending: Map<string, int32>;
+    link: List<int32>;
+    ids: Map<string, int32>;
+
+    fn Limit() -> int32 {
+        if (self.budget < MaxObject) { return self.budget; }
+        return MaxObject;
+    }
+
+    fn Size(first: int32) -> int32 {
+        var size = first % 16;
+        var flag = first;
+        var scale: int32 = 16;
+        while (flag >= 128) {
+            if (self.pos >= self.end || scale > MaxObject) { return -1; }
+            flag = self.data[self.pos] as int32;
+            self.pos += 1;
+            size += (flag % 128) * scale;
+            if (size > MaxObject) { return -1; }
+            scale *= 128;
+        }
+        return size;
+    }
+
+    // Git OFS_DELTA uses a biased big-endian encoding, unlike object size.
+    // The target must be a previously parsed object boundary.
+    fn Offset(start: int32) -> string {
+        var distance: int64 = 0;
+        while (self.pos < self.end) {
+            let byte = self.data[self.pos] as int32;
+            self.pos += 1;
+            distance += (byte % 128) as int64;
+            if (distance > start as int64) { return ""; }
+            if (byte < 128) {
+                let key = "@" + ToString(start - distance as int32);
+                if (!self.offsets.Has(key)) { return ""; }
+                return key;
+            }
+            distance = (distance + 1) * 128;
+        }
+        return "";
+    }
+
+    fn Read() -> string {
+        let start = self.pos;
+        if (start >= self.end) { return "missing object"; }
+        let first = self.data[start] as int32;
+        self.pos += 1;
+        let code = first / 16 % 8;
+        if (code == 0 || code == 5) { return "object type"; }
+        let size = self.Size(first);
+        if (size < 0 || size > self.Limit()) { return "object size"; }
+        var parent = "";
+        if (code == 6) {
+            parent = self.Offset(start);
+            if (parent == "") { return "delta offset"; }
+        } else if (code == 7) {
+            if (self.end - self.pos < 20) { return "delta reference"; }
+            parent = Crypto.HexEncode(self.data.Slice(self.pos, self.pos + 20));
+            self.pos += 20;
+        }
+        let out = zlib.DecodePrefix(self.data, self.pos, self.end - self.pos, MaxInput, size, self.work);
+        if (!out.ok) { return "zlib " + out.code; }
+        if (out.data.Len() != size) { return "object length"; }
+        self.pos += out.consumed;
+        self.budget -= size;
+        self.work = out.remaining;
+        let index = self.items.Len();
+        let item = new Object { oid: "", kind: Kind(code), data: out.data };
+        let key = "@" + ToString(start);
+        self.keys.Push(key);
+        self.offsets.Set(key, index);
+        self.depth.Push(0);
+        self.items.Push(item);
+        var next: int32 = -1;
+        if (parent == "") {
+            item.Identify();
+            self.ready.Push(index);
+        } else {
+            if (self.pending.Has(parent)) { next = self.pending.Get(parent); }
+            self.pending.Set(parent, index);
+        }
+        self.link.Push(next);
+        return "";
+    }
+
+    // A parent may be after its children for REF_DELTA. Queue each child
+    // once and keep the public list in pack order, even for mixed chains.
+    fn Resolve(key: string, parent: int32) -> string {
+        if (!self.pending.Has(key)) { return ""; }
+        let depth = self.depth.Get(parent) + 1;
+        if (depth > MaxDepth) { return "delta depth"; }
+        let base = self.items.Get(parent);
+        var child = self.pending.Get(key);
+        while (child >= 0) {
+            let item = self.items.Get(child);
+            let issue = item.Resolve(base, self.Limit());
+            if (issue != "") { return issue; }
+            self.budget -= item.data.Len();
+            self.depth.Set(child, depth);
+            self.ready.Push(child);
+            child = self.link.Get(child);
+        }
+        return "";
+    }
+
+    fn Finish() -> string {
+        if (self.pos != self.end) { return "trailing bytes"; }
+        var i: int32 = 0;
+        while (i < self.ready.Len()) {
+            let index = self.ready.Get(i);
+            let oid = self.items.Get(index).oid;
+            if (self.ids.Has(oid)) { return "duplicate object"; }
+            self.ids.Set(oid, index);
+            let offsetError = self.Resolve(self.keys.Get(index), index);
+            if (offsetError != "") { return offsetError; }
+            let refError = self.Resolve(oid, index);
+            if (refError != "") { return refError; }
+            i += 1;
+        }
+        if (self.ready.Len() != self.items.Len()) { return "missing delta base"; }
+        return "";
+    }
+}
+
+pub fn Decode(data: bytes) -> Archive {
+    if (data.Len() < 32 || data.Len() > MaxInput || binary.read_be(data, 0, 4) != 1346454347) {
+        return Failure("pack header");
+    }
+    let version = binary.read_be(data, 4, 4);
+    if (version != 2 && version != 3) { return Failure("pack version"); }
+    let count = binary.read_be(data, 8, 4);
+    if (count > MaxCount as int64) { return Failure("object count"); }
+    let end = data.Len() - 20;
+    let checksum = Crypto.Sha1Hex(Crypto.HexEncode(data.Slice(0, end)));
+    if (checksum != Crypto.HexEncode(data.Slice(end, data.Len()))) { return Failure("pack checksum"); }
+    // The result owns only newly inflated/reconstructed bytes. The input
+    // and pending queues live for this call, not for the archive's lifetime.
+    let items: List<Object> = List.New();
+    let reader = new Reader {
+        data: data, pos: 12, end: end, budget: MaxTotal, work: 2147483648,
+        items: items, offsets: Map.New(), keys: List.New(), depth: List.New(), ready: List.New(),
+        pending: Map.New(), link: List.New(), ids: Map.New()
+    };
+    var i: int64 = 0;
+    while (i < count) {
+        let issue = reader.Read();
+        if (issue != "") { return Failure(issue); }
+        i += 1;
+    }
+    let reason = reader.Finish();
+    if (reason != "") { return Failure(reason); }
+    return new Archive { ok: true, error: "", items: items };
+}

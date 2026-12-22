@@ -1,0 +1,81 @@
+// A Git delta describes a source length, a target length, then copy/insert
+// instructions. A copy always reads the immutable base, never the result.
+import binary;
+
+pub class Result {
+    ok: bool;
+    error: string;
+    data: bytes;
+}
+
+fn Failure(reason: string) -> Result {
+    return new Result { ok: false, error: reason, data: Bytes.New(0) };
+}
+
+class Input {
+    data: bytes;
+    pos: int32;
+
+    // Four groups cover the 16 MiB object limit. A longer encoding or a
+    // truncated one is rejected before any cast, shift or allocation.
+    fn Size() -> int32 {
+        var n: int32 = 0;
+        var scale: int32 = 1;
+        while (self.pos < self.data.Len() && scale <= 2097152) {
+            let byte = self.data[self.pos] as int32;
+            self.pos += 1;
+            n += (byte % 128) * scale;
+            if (byte < 128) { return n; }
+            scale *= 128;
+        }
+        return -1;
+    }
+
+    // The bit mask selects individual little-endian octets. Missing
+    // positions contribute zero without consuming input.
+    fn Operand(mask: int32) -> int64 {
+        var bits = mask;
+        var n: int64 = 0;
+        var scale: int64 = 1;
+        while (bits > 0) {
+            if (bits % 2 == 1) {
+                if (self.pos == self.data.Len()) { return -1; }
+                n += (self.data[self.pos] as int64) * scale;
+                self.pos += 1;
+            }
+            bits /= 2;
+            scale *= 256;
+        }
+        return n;
+    }
+}
+
+pub fn Apply(source: bytes, patch: bytes, limit: int32) -> Result {
+    let input = new Input { data: patch, pos: 0 };
+    if (input.Size() != source.Len()) { return Failure("delta source"); }
+    let length = input.Size();
+    if (length < 0 || length > limit) { return Failure("delta size"); }
+    let result = Bytes.New(length);
+    var used: int32 = 0;
+    while (input.pos < patch.Len()) {
+        let op = patch[input.pos] as int32;
+        input.pos += 1;
+        if (op == 0) { return Failure("delta opcode"); }
+        if (op < 128) {
+            if (!binary.copy(result, used, patch, input.pos, op)) { return Failure("delta insert"); }
+            used += op;
+            input.pos += op;
+        } else {
+            let offset = input.Operand(op % 16);
+            var size = input.Operand((op % 128) / 16);
+            if (size == 0) { size = 65536; }
+            if (offset < 0 || offset > source.Len() as int64 || size < 0 ||
+                !binary.copy(result, used, source, offset as int32, size as int32)) {
+                return Failure("delta copy");
+            }
+            used += size as int32;
+        }
+    }
+    if (used != length) { return Failure("delta length"); }
+    return new Result { ok: true, error: "", data: result };
+}

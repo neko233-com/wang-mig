@@ -1,0 +1,18 @@
+import fs;
+
+// Keep each individual name short. The complete relative path exceeds 260
+// UTF-16 code units even when the temporary sandbox root itself is short.
+pub fn Folder() -> string {
+    let temp = fs.temp_dir("deep-binary");
+    let parts = temp.Replace("\\", "/").Split("/");
+    var path = ".wang-tmp/" + parts.Get(parts.Len() - 1);
+    var i: int32 = 0;
+    while (i < 16) {
+        path += "/角色材质-BlackEngine-" + ToString(i);
+        i += 1;
+    }
+    Assert(path.Len() >= 300 && path.Len() <= 600);
+    AssertEq(fs.virtual_path(path).value, path);
+    fs.mkdir_all(path);
+    return path;
+}

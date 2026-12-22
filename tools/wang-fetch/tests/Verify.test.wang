@@ -1,0 +1,194 @@
+import "../src/Batch.wang" as batch;
+import "../src/Verify.wang" as verify;
+import "../src/Fetch.wang" as fetch;
+@Version("1")
+
+let Id = "11223344556677889900aabbccddeeff00112233";
+let Manifest = "[package]\nname = 'sky'\nversion = '1.0.0'\nentry = 'src/Main.wang'\n";
+let Source = r#"pub fn Size()->int32 { return 17; }"#;
+
+fn Repo() -> batch.Repo {
+    return new batch.Repo { url: "https://example.invalid/org/lib.git", refName: "refs/tags/v1",
+        commit: Id, subdir: "libs/空", mirror: "" };
+}
+
+fn Row(path: string, text: string) -> json {
+    return BinaryRow(path, text.AsBytes());
+}
+
+fn BinaryRow(path: string, raw: bytes) -> json {
+    let row = Json.Object();
+    let hex = Crypto.HexEncode(raw);
+    let oid = Crypto.Sha1Hex(Crypto.HexEncode(("blob " + ToString(raw.Len())).AsBytes()) + "00" + hex);
+    Json.Put(row, "path", Json.FromString(path));
+    Json.Put(row, "oid", Json.FromString(oid));
+    Json.Put(row, "size", Json.FromI64(raw.Len()));
+    Json.Put(row, "sha256", Json.FromString(Crypto.Sha256Hex(hex)));
+    return row;
+}
+
+fn Receipt(second: json) -> string {
+    let repo = Repo();
+    let doc = Json.Object();
+    Json.Put(doc, "format", Json.FromString("wang-fetch/package-1"));
+    Json.Put(doc, "url", Json.FromString(repo.url));
+    Json.Put(doc, "ref", Json.FromString(repo.refName));
+    Json.Put(doc, "commit", Json.FromString(Id));
+    Json.Put(doc, "want", Json.FromString(Id));
+    Json.Put(doc, "subdir", Json.FromString(repo.subdir));
+    Json.Put(doc, "mirror", Json.FromString(""));
+    Json.Put(doc, "packBytes", Json.FromI64(1000));
+    Json.Put(doc, "name", Json.FromString("sky"));
+    Json.Put(doc, "version", Json.FromString("1.0.0"));
+    Json.Put(doc, "entry", Json.FromString("src/Main.wang"));
+    let rows = Json.Array();
+    Json.Push(rows, Row("wang.toml", Manifest));
+    Json.Push(rows, second);
+    Json.Put(doc, "files", rows);
+    return Json.Stringify(doc);
+}
+
+fn Save(path: string, text: string) {
+    Assert(fetch.Success(Sys.FsWriteText(path, text)));
+}
+
+// Each case uses a private directory managed by the test host's .wang-tmp.
+// No test touches a repository checkout, network, manifest or runtime cache.
+fn Fresh() -> string {
+    let result = Sys.FsTempDir("fetch-verify");
+    Assert(fetch.Success(result));
+    let parts = Json.AsString(Json.Get(result, "value")).Replace("\\", "/").Split("/");
+    let dir = ".wang-tmp/" + parts.Get(parts.Len() - 1);
+    Assert(fetch.Success(Sys.FsMkdirAll(dir + "/package/src")));
+    Save(dir + "/package/wang.toml", Manifest);
+    Save(dir + "/receipt.json", Receipt(Row("src/Main.wang", Source)));
+    return dir;
+}
+
+@Test
+fn VerifyDigestAndSameLengthEdit() {
+    let dir = Fresh();
+    Assert(verify.Check(dir, Repo()) != "");
+    Save(dir + "/package/src/Main.wang", Source);
+    AssertEq(verify.Check(dir, Repo()), "");
+    let receipt = Receipt(Row("src/Main.wang", Source));
+    AssertEq(verify.Digest(dir), Crypto.Sha256Hex(Crypto.HexEncode(receipt.AsBytes())));
+    let changed = Repo();
+    changed.mirror = "https://mirror.invalid/org/lib";
+    Assert(verify.Check(dir, changed) != "");
+    Save(dir + "/package/src/Main.wang", Source.Replace("17", "19"));
+    Assert(verify.Check(dir, Repo()) != "");
+    AssertEq(verify.Digest("../out"), "");
+}
+
+@Test
+fn RejectExtraDirectoriesFilesAndWrongKinds() {
+    let dir = Fresh();
+    Assert(fetch.Success(Sys.FsMkdir(dir + "/package/src/Main.wang")));
+    Assert(verify.Check(dir, Repo()) != "");
+    let other = Fresh();
+    Save(other + "/package/src/Main.wang", Source);
+    Assert(fetch.Success(Sys.FsMkdir(other + "/package/empty")));
+    Assert(verify.Check(other, Repo()) != "");
+    let extra = Fresh();
+    Save(extra + "/package/src/Main.wang", Source);
+    Save(extra + "/unlisted", "unexpected");
+    Assert(verify.Check(extra, Repo()) != "");
+}
+
+@Test
+fn DoNotTrustReceiptFields() {
+    let dir = Fresh();
+    let path = dir + "/receipt.json";
+    Save(dir + "/package/src/Main.wang", Source);
+    let wrong = Row("src/Main.wang", Source);
+    Json.Put(wrong, "oid", Json.FromString(Id));
+    Save(path, Receipt(wrong));
+    Assert(verify.Check(dir, Repo()) != "");
+    let wrongSize = Row("src/Main.wang", Source);
+    Json.Put(wrongSize, "size", Json.FromString(ToString(Source.Len())));
+    Save(path, Receipt(wrongSize));
+    Assert(verify.Check(dir, Repo()) != "");
+    Save(path, Receipt(Row("../src/Main.wang", Source)));
+    Assert(verify.Check(dir, Repo()) != "");
+    Save(path, Receipt(Row("src/Main.wang", Source)).Replace("1.0.0", "2.0.0"));
+    Assert(verify.Check(dir, Repo()) != "");
+    Save(path, r#"{"#);
+    Assert(verify.Check(dir, Repo()) != "");
+    let actual = Receipt(Row("src/Main.wang", Source));
+    Save(path, r#"{"name":"sky","# + actual.Substr(1, actual.Len() - 1));
+    Assert(verify.Check(dir, Repo()) != "");
+}
+
+@Test
+fn RejectChangedImportEvenWithNewHashes() {
+    let dir = Fresh();
+    let changed = "import \"Absent.wang\" as absent;\n" + Source;
+    Save(dir + "/package/src/Main.wang", changed);
+    Save(dir + "/receipt.json", Receipt(Row("src/Main.wang", changed)));
+    Assert(verify.Check(dir, Repo()) != "");
+}
+
+@Test
+fn RejectExcessBeforeReadingAnyPackageFile() {
+    let dir = Fresh();
+    // No source exists. Both over-budget receipts must be refused during
+    // admission, before walking this intentionally incomplete directory.
+    let tooLarge = Row("src/Main.wang", Source);
+    Json.Put(tooLarge, "size", Json.FromI64(4194305));
+    Save(dir + "/receipt.json", Receipt(tooLarge));
+    AssertEq(verify.Check(dir, Repo()), "invalid receipt entry");
+    let doc = Json.Parse(Receipt(Row("src/Main.wang", Source)));
+    let manifest = Row("wang.toml", Manifest);
+    Json.Put(manifest, "size", Json.FromI64(65537));
+    let rows = Json.Array();
+    Json.Push(rows, manifest);
+    Json.Push(rows, Row("src/Main.wang", Source));
+    Json.Put(doc, "files", rows);
+    Save(dir + "/receipt.json", Json.Stringify(doc));
+    AssertEq(verify.Check(dir, Repo()), "invalid receipt entry");
+    let many = Json.Array();
+    Json.Push(many, Row("wang.toml", Manifest));
+    for i in 0..9 {
+        let item = Row("src/Part" + ToString(i) + ".wang", Source);
+        Json.Put(item, "size", Json.FromI64(4194304));
+        Json.Push(many, item);
+    }
+    Json.Put(doc, "files", many);
+    Save(dir + "/receipt.json", Json.Stringify(doc));
+    AssertEq(verify.Check(dir, Repo()), "invalid receipt entry");
+}
+
+fn WithNotice(bytesIn: bytes) -> string {
+    let doc = Json.Parse(Receipt(Row("src/Main.wang", Source)));
+    let rows = Json.Get(doc, "files");
+    Json.Push(rows, BinaryRow("LICENSE", bytesIn));
+    Json.Put(doc, "files", rows);
+    return Json.Stringify(doc);
+}
+
+@Test
+fn DeepPathWithBinaryNoticeAndEmptyFile() {
+    var dir = Fresh();
+    var i: int32 = 0;
+    while (i < 15) {
+        dir += "/资源分组-BlackEngine-" + ToString(i);
+        i += 1;
+    }
+    dir += "/0";
+    let file = dir + "/package/LICENSE";
+    Assert(file.Len() >= 300 && file.Len() <= 600);
+    Assert(fetch.Success(Sys.FsMkdirAll(dir + "/package/src")));
+    Save(dir + "/package/wang.toml", Manifest);
+    Save(dir + "/package/src/Main.wang", Source);
+    let bytesIn = Crypto.HexDecodeBytes("ff0080410082");
+    Assert(fetch.Success(Sys.FsWriteByteBuf(file, bytesIn)));
+    Save(dir + "/receipt.json", WithNotice(bytesIn));
+    AssertEq(verify.Check(dir, Repo()), "");
+    AssertEq(verify.Digest(dir).Len(), 64);
+    Assert(fetch.Success(Sys.FsWriteByteBuf(file, Bytes.New(0))));
+    Assert(verify.Check(dir, Repo()) != "");
+    Save(dir + "/receipt.json", WithNotice(Bytes.New(0)));
+    AssertEq(verify.Check(dir, Repo()), "");
+    Io.Println("notice chars=" + ToString(file.Len()) + " utf8=" + ToString(file.AsBytes().Len()));
+}

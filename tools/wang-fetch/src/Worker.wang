@@ -1,0 +1,15 @@
+import "Fetch.wang" as fetch;
+@Version("1")
+
+// The dispatcher validates all five strings before joining them. Only
+// immutable strings and a bounded response channel cross the task boundary.
+fn Download(key: string, dir: string, reply: Channel<string>) {
+    let fields = key.Split("\n");
+    if (fields.Len() != 5) { reply.Send("invalid worker request"); return; }
+    let error = fetch.Download(fields.Get(0), fields.Get(1), fields.Get(2), fields.Get(3), fields.Get(4), dir);
+    reply.Send(error);
+}
+
+pub fn Start(key: string, dir: string, reply: Channel<string>) -> Task {
+    return Task.Launch(Download, key, dir, reply);
+}

@@ -1,0 +1,74 @@
+// One channel per task, one reply per channel. Only the dispatcher
+// touches queue state. Poll every active task so a slow first download
+// cannot block the admission of later work into other slots.
+@Version("1")
+
+pub fn Valid(count: int32, jobs: int32) -> bool {
+    return count >= 1 && count <= 64 && jobs >= 1 && jobs <= 4;
+}
+
+class Flight {
+    task: Task;
+    reply: Channel<string>;
+    joined: bool;
+
+    fn Finish() -> string {
+        self.joined = true;
+        let ok = self.task.Join();
+        self.reply.Close();
+        if (!ok) { return "worker terminated"; }
+        if (self.reply.Len() != 1) { return "worker returned no result"; }
+        return self.reply.Receive();
+    }
+}
+
+pub class Pool {
+    width: int32;
+    started: int32;
+    active: int32;
+    error: string;
+    errors: List<string>;
+    flights: List<Flight>;
+
+    // Called once after each nonnegative Next(), immediately after launch.
+    pub fn Attach(task: Task, reply: Channel<string>) {
+        self.flights.Push(new Flight { task: task, reply: reply, joined: false });
+        self.started += 1;
+        self.active += 1;
+    }
+
+    // On error stop admission, but always join the in-flight tasks. Abrupt
+    // cancellation could strand an FFI handle or a write in progress.
+    pub fn Next() -> int32 {
+        while (true) {
+            var i: int32 = 0;
+            while (i < self.started) {
+                let flight = self.flights.Get(i);
+                if (!flight.joined && flight.task.IsDone()) {
+                    let issue = flight.Finish();
+                    self.errors.Set(i, issue);
+                    self.active -= 1;
+                    if (issue != "" && self.error == "") { self.error = issue; }
+                }
+                i += 1;
+            }
+            if (self.error == "" && self.started < self.errors.Len() && self.active < self.width) {
+                return self.started;
+            }
+            if (self.active == 0) { return -1; }
+            Time.SleepMs(1);
+        }
+        return -1;
+    }
+}
+
+pub fn New(count: int32, jobs: int32) -> Pool {
+    let queue = new Pool { width: jobs, started: 0, active: 0, error: "", errors: List.New(), flights: List.New() };
+    if (!Valid(count, jobs)) { queue.error = "invalid queue bounds"; return queue; }
+    var i: int32 = 0;
+    while (i < count) {
+        queue.errors.Push("not started");
+        i += 1;
+    }
+    return queue;
+}

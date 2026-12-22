@@ -1,0 +1,128 @@
+// Every request is checked before the batch is admitted. A lock cannot
+// inject CLI options, select execution hooks, or name a worker directory.
+import fs;
+import jsonwire;
+import "Fetch.wang" as fetch;
+import "Wire.wang" as wire;
+import "Batch.wang" as batch;
+@Version("1")
+
+// Both the batch lock and the installed index use this limit. The runtime
+// reads a held regular file and never substitutes malformed UTF-8 bytes.
+pub fn ReadDocument(path:string)->string {
+    let file=fs.read_byte_buf_limited(path,262144);
+    if(!file.ok || file.data.Len()<2 || !Bytes.IsValidUtf8(file.data)){return "";}
+    return Bytes.SnapshotUtf8Window(file.data,0,file.data.Len());
+}
+
+pub class Queue {ok:bool;error:string;repos:List<batch.Repo>;}
+pub class Command {
+    ok:bool;error:string;mode:string;input:string;into:string;jobs:int32;
+    refName:string;commit:string;subdir:string;mirror:string;
+}
+
+pub fn Field(doc:json,key:string)->string{
+    let value=Json.Get(doc,key);
+    if(Json.Type(value)!="string"){return "";}
+    return Json.AsString(value);
+}
+
+// A single array with scalar row values. Disallow escaped keys because
+// one decoded name must have exactly one spelling in the manifest.
+fn ValidObject(text:string)->bool{
+    let raw=text.AsBytes();
+    if(raw.Len()<2 || raw.Len()>262144){return false;}
+    let scan=jsonwire.scan_window(raw,0,raw.Len(),262144,4,4096);
+    if(!scan.ok || scan.tokens.Len()<2 || scan.tokens.Get(0).kind!="object_start"){return false;}
+    let keys:Map<string,bool> = Map.New();
+    var group:int32=0;
+    var depth:int32=0;
+    var i:int32=0;
+    while(i<scan.tokens.Len()){
+        let t=scan.tokens.Get(i);
+        if(t.kind=="object_start"){depth+=1;if(depth==2){group=i;}if(depth>2){return false;}}
+        if(t.kind=="object_end"){depth-=1;if(depth==1){group=0;}}
+        if(t.kind=="key"){
+            if(t.end-t.start>20){return false;}
+            let name=Bytes.SnapshotUtf8Window(raw,t.start,t.end);
+            let key=ToString(group)+":"+name;
+            if(name.Contains("\\") || keys.Has(key)){return false;}
+            keys.Set(key,true);
+        }
+        if(t.kind=="number"){return false;}
+        i+=1;
+    }
+    return depth==0;
+}
+
+pub fn Read(text:string)->Queue{
+    let out=new Queue{ok:false,error:"expected wang-fetch/1 manifest",repos:List.New()};
+    if(!ValidObject(text)){return out;}
+    let doc=Json.Parse(text);
+    let rows=Json.Get(doc,"packages");
+    if(Field(doc,"format")!="wang-fetch/1" || Json.Keys(doc).Len()!=2 || Json.Type(rows)!="array" ||
+        Json.Len(rows)<1 || Json.Len(rows)>64){return out;}
+    var i:int32=0;
+    while(i<Json.Len(rows)){
+        out.error="invalid package at index "+ToString(i);
+        let obj=Json.Get(rows,"["+ToString(i)+"]");
+        if(Json.Type(obj)!="object"){return out;}
+        let keys=Json.Keys(obj);
+        for j in 0..keys.Len(){
+            let key=keys.Get(j);
+            if(key!="url" && key!="ref" && key!="commit" && key!="subdir" && key!="mirror"){return out;}
+            if(Json.Type(Json.Get(obj,key))!="string"){return out;}
+        }
+        let r=new batch.Repo{url:Field(obj,"url"),refName:Field(obj,"ref"),commit:Field(obj,"commit"),
+            subdir:Field(obj,"subdir"),mirror:Field(obj,"mirror")};
+        let error=fetch.Check(r.url,r.refName,r.commit,r.subdir,r.mirror);
+        if(error!=""){out.error+=": "+error;return out;}
+        out.repos.Push(r);i+=1;
+    }
+    out.ok=true;out.error="";return out;
+}
+
+pub fn Args(args:List<string>)->Command{
+    let c=new Command{ok:false,error:"expected inspect URL, fetch URL, batch FILE or verify FILE",mode:"",input:"",
+        into:"",jobs:2,refName:"HEAD",commit:"",subdir:"",mirror:""};
+    if(args.Len()<2 || args.Len()>18 || args.Len()%2!=0){return c;}
+    c.mode=args.Get(0);c.input=args.Get(1);
+    let queue=c.mode=="batch" || c.mode=="verify";
+    if(!queue && c.mode!="inspect" && c.mode!="fetch"){return c;}
+    c.error="invalid, missing or repeated option";
+    let seen:Map<string,bool> = Map.New();
+    var i:int32=2;
+    while(i<args.Len()){
+        let key=args.Get(i);let value=args.Get(i+1);i+=2;
+        if(seen.Has(key) || value==""){return c;}
+        seen.Set(key,true);
+        if(key=="--into" && c.mode!="inspect"){c.into=value;}
+        else if(key=="--jobs" && c.mode=="batch"){
+            if(value=="1"){c.jobs=1;}else if(value=="2"){c.jobs=2;}
+            else if(value=="3"){c.jobs=3;}else if(value=="4"){c.jobs=4;}
+            else{c.error="jobs must be 1..4";return c;}
+        }
+        else if(queue){return c;}
+        else if(key=="--tag" || key=="--branch" || key=="--ref"){
+            if(seen.Has("selector")){return c;}
+            seen.Set("selector",true);
+            if(key=="--tag"){c.refName="refs/tags/"+value;}
+            else if(key=="--branch"){c.refName="refs/heads/"+value;}
+            else{c.refName=value;}
+        }
+        else if(key=="--commit"){c.commit=value;}
+        else if(key=="--mirror"){c.mirror=value;}
+        else if(key=="--subdir" && c.mode=="fetch"){c.subdir=value;}
+        else{return c;}
+    }
+    if(c.mode!="inspect" && !fetch.SafeFolder(c.into)){c.error="--into requires a relative folder";return c;}
+    if(queue && !fetch.SafeFolder(c.input)){c.error="manifest must be a relative file";return c;}
+    if(!queue){
+        if(!wire.ValidRepo(c.input) || !wire.ValidRef(c.refName)){c.error="invalid HTTP(S) Git repository or ref";return c;}
+        if(c.mode=="fetch" || c.commit!=""){
+            let issue=fetch.Check(c.input,c.refName,c.commit,c.subdir,c.mirror);
+            if(issue!=""){c.error=issue;return c;}
+        }
+    }
+    c.ok=true;c.error="";return c;
+}

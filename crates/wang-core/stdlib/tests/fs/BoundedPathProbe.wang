@@ -1,0 +1,117 @@
+// Run explicitly. --local exercises a 310..650 byte relative tree.
+// --atomic-limit isolates the longest portable leaf. --long uses a root
+// over 1024 UTF-8 bytes. --special requires externally supplied links/FIFO.
+// On Windows run --windows-root and --windows-link separately with an
+// empty, absolute WANG_SANDBOX distinct from cwd. Inspect the link on host.
+// A missing bounded primitive must fail instead of reading all data.
+import fs;
+import os;
+import "DeepPaths.wang" as paths;
+import "DeepFileOps.wang" as ops;
+
+fn Denied(file: string, n: int64, kind: string) {
+    let read = fs.read_byte_buf_limited(file, n);
+    Assert(!read.ok && read.data.Len()==0);
+    if (kind!="") { AssertEq(read.kind, kind); }
+}
+
+fn LongProject(folder: string) -> string {
+    var deep = folder;
+    for i in 0..10 { deep+="/反复加载资源和校验引用_角色动作和预载资源_场景层与高光贴图_" + ToString(i); }
+    let path = deep + "/动作数据.bin";
+    Assert(path.AsBytes().Len()>1024);
+    let expected = Crypto.HexDecodeBytes("ff001023800001");
+    fs.mkdir_all(deep);
+    fs.write_byte_buf(path,expected);
+    let full=fs.join(deep,"动作数据.bin");
+    AssertEq(fs.normalize(path),full);
+    Assert(fs.is_absolute(full) && fs.exists(path));
+    AssertEq(Json.AsI64(Json.Get(fs.lstat(full),"size")),7);
+    AssertEq(fs.read_byte_buf(path),expected);
+    let data=fs.read_byte_buf_limited(full,7);
+    Assert(data.ok);
+    AssertEq(data.data,expected);
+    Denied(path,6,"LimitExceeded");
+    let original=os.cwd();
+    os.set_cwd(fs.normalize(deep));
+    let here=os.cwd();
+    Assert(!here.StartsWith("\\\\?\\"));
+    AssertEq(fs.join(here,"动作数据.bin"),full);
+    os.set_cwd(original);
+    if(os.platform()=="windows"){
+        let before=fs.root();
+        let project=fs.normalize(deep);
+        AssertEq(fs.set_root_for_test(project),project);
+        AssertEq(fs.read_byte_buf_limited("动作数据.bin",7).data,expected);
+        Denied("../动作数据.bin",7,"SandboxViolation");
+        AssertEq(fs.set_root_for_test(before),before);
+    }
+    Io.Println("long local path: "+ToString(path.AsBytes().Len())+" UTF-8 bytes, absolute and relative");
+    return deep;
+}
+
+fn main() {
+    let args=Os.Args();
+    if(args.Len()==1 && args.Get(0)=="--windows-root"){ops.WindowsCase(false);return;}
+    if(args.Len()==1 && args.Get(0)=="--windows-link"){ops.WindowsCase(true);return;}
+    if(args.Len()==1 && args.Get(0)=="--local"){ops.CheckFiles(ops.LocalFolder(),false);return;}
+    if(args.Len()==1 && args.Get(0)=="--atomic-limit"){ops.AtomicLimit();return;}
+    let folder = paths.Folder();
+    let full = folder + "/二进制.bin";
+    let empty = folder + "/空白.bin";
+    let bytesIn = Crypto.HexDecodeBytes("00ff80c3280001");
+    fs.write_byte_buf(full, bytesIn);
+    fs.write_byte_buf(empty, Bytes.New(0));
+    let exact = fs.read_byte_buf_limited(full, 7);
+    if (!exact.ok) {
+        AssertEq(exact.data.Len(), 0);
+        Panic("bounded read unavailable: " + exact.kind);
+    }
+    AssertEq(exact.data, bytesIn);
+    let over = fs.read_byte_buf_limited(full, 6);
+    Assert(!over.ok);
+    AssertEq(over.kind, "LimitExceeded");
+    AssertEq(over.data.Len(), 0);
+    let zero = fs.read_byte_buf_limited(empty, 0);
+    Assert(zero.ok);
+    AssertEq(zero.data.Len(), 0);
+    let nonempty = fs.read_byte_buf_limited(full, 0);
+    Assert(!nonempty.ok);
+    AssertEq(nonempty.kind, "LimitExceeded");
+    AssertEq(nonempty.data.Len(), 0);
+    Denied(full,-1,"InvalidLimit");
+    Denied("missing",1048577,"InvalidLimit");
+    Denied(folder,8,"");
+    Denied("../outside.bin",8,"SandboxViolation");
+    Denied(folder+"/missing",8,"NotFound");
+    let large=folder+"/boundary.bin";
+    let payload=Bytes.New(1048576);
+    payload[0]=255;payload[4095]=192;payload[4096]=16;payload[1048575]=17;
+    fs.write_byte_buf(large,payload);
+    let all=fs.read_byte_buf_limited(large,1048576);
+    Assert(all.ok);
+    AssertEq(all.data,payload);
+    Denied(large,1048575,"LimitExceeded");
+    fs.revoke("traverse");
+    Denied(full,7,"PermissionDenied");
+    fs.grant("traverse");
+    fs.revoke("read");
+    Denied(full,-1,"PermissionDenied");
+    fs.grant("read");
+    Assert(fs.read_byte_buf_limited(full,7).ok);
+    var project = "";
+    for i in 0..args.Len(){
+        let mode=args.Get(i);
+        if(mode=="--long"){project=LongProject(folder);}
+        else if(mode=="--special"){
+            Denied("ordinary-link.bin",32,"");
+            Denied("alias/ordinary.bin",32,"");
+            Denied("pipe.bin",32,"");
+            Io.Println("redirect and pipe: rejected");
+        }else{Panic("expected --long or --special, or a single --local, --atomic-limit, --windows-root or --windows-link");}
+    }
+    // Check the special fixtures against the original root before the
+    // temp-directory test narrows it to the deep project.
+    if(project!=""){ops.CheckFiles(project,true);}
+    Io.Println("bounded deep path: bytes 0..1048576, budgets, directory, sandbox and capabilities passed");
+}

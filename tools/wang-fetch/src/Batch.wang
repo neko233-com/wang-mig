@@ -1,0 +1,124 @@
+import "Parallel.wang" as parallel;
+import "Worker.wang" as worker;
+import "Fetch.wang" as fetch;
+import "Tree.wang" as tree;
+@Version("1")
+
+pub class Repo {
+    url: string;
+    refName: string;
+    commit: string;
+    subdir: string;
+    mirror: string;
+}
+
+pub class Schedule {
+    ok: bool;
+    error: string;
+    keys: List<string>;
+    slots: List<int32>;
+}
+
+pub class Result {
+    ok: bool;
+    error: string;
+    index: int32;
+    path: string;
+}
+
+pub class Report {
+    ok: bool;
+    error: string;
+    unique: int32;
+    results: List<Result>;
+}
+
+fn Invalid(reason: string) -> Schedule {
+    return new Schedule { ok: false, error: reason, keys: List.New(), slots: List.New() };
+}
+
+// The mirror is part of a job's policy. A caller that did not authorize
+// a mirror must never have the result of a different policy substituted.
+pub fn Plan(repos: List<Repo>, jobs: int32) -> Schedule {
+    if (!parallel.Valid(repos.Len(), jobs)) { return Invalid("invalid queue bounds"); }
+    let keys: List<string> = List.New();
+    let slots: List<int32> = List.New();
+    let ids: Map<string, int32> = Map.New();
+    var i: int32 = 0;
+    while (i < repos.Len()) {
+        let repo = repos.Get(i);
+        let issue = fetch.Check(repo.url, repo.refName, repo.commit, repo.subdir, repo.mirror);
+        if (issue != "") { return Invalid("repository " + ToString(i) + ": " + issue); }
+        if (!tree.ValidRoot(repo.subdir)) {
+            return Invalid("invalid subdirectory at " + ToString(i));
+        }
+        let key = repo.url + "\n" + repo.refName + "\n" + repo.commit + "\n" + repo.subdir + "\n" + repo.mirror;
+        if (!ids.Has(key)) {
+            ids.Set(key, keys.Len());
+            keys.Push(key);
+        }
+        slots.Push(ids.Get(key));
+        i += 1;
+    }
+    return new Schedule { ok: true, error: "", keys: keys, slots: slots };
+}
+
+fn Failure(message: string) -> Report {
+    return new Report { ok: false, error: message, unique: 0, results: List.New() };
+}
+
+// The caller owns a fresh private stage under cwd. Validate every ancestor
+// and every planned destination before starting the first download.
+fn Fresh(stage: string, count: int32) -> bool {
+    if (!fetch.SafeFolder(stage) || !tree.ValidRoot(stage)) { return false; }
+    let parts = stage.Split("/");
+    var path = "";
+    var i: int32 = 0;
+    while (i < parts.Len()) {
+        if (i > 0) { path += "/"; }
+        path += parts.Get(i);
+        let meta = Sys.FsStat(path, false);
+        if (!Json.AsBool(Json.Get(meta, "ok"))) { return false; }
+        let item = Json.Get(meta, "value");
+        if (!Json.AsBool(Json.Get(item, "is_dir")) || Json.AsBool(Json.Get(item, "is_symlink"))) { return false; }
+        i += 1;
+    }
+    var slot: int32 = 0;
+    while (slot < count) {
+        let path = stage + "/" + ToString(slot);
+        if (!fetch.SafeFolder(path)) { return false; }
+        let meta = Sys.FsStat(path, false);
+        if (Json.AsBool(Json.Get(meta, "ok")) || Json.AsString(Json.Get(meta, "kind")) != "NotFound") { return false; }
+        slot += 1;
+    }
+    return true;
+}
+
+// No worker may publish a version or clean a sibling's directory. Return
+// only after every launched worker has exited; the owner can then either
+// publish a complete set or remove the private stage.
+pub fn Run(repos: List<Repo>, stage: string, jobs: int32) -> Report {
+    let plan = Plan(repos, jobs);
+    if (!plan.ok) { return Failure(plan.error); }
+    if (!Fresh(stage, plan.keys.Len())) { return Failure("invalid stage"); }
+    let pool = parallel.New(plan.keys.Len(), jobs);
+    var next = pool.Next();
+    while (next >= 0) {
+        let reply: Channel<string> = Channel.Create(1);
+        let dir = stage + "/" + ToString(next);
+        let task = worker.Start(plan.keys.Get(next), dir, reply);
+        pool.Attach(task, reply);
+        next = pool.Next();
+    }
+    let results: List<Result> = List.New();
+    var i: int32 = 0;
+    while (i < plan.slots.Len()) {
+        let index = plan.slots.Get(i);
+        let issue = pool.errors.Get(index);
+        var path = "";
+        if (issue == "") { path = stage + "/" + ToString(index); }
+        results.Push(new Result { ok: issue == "", error: issue, index: index, path: path });
+        i += 1;
+    }
+    return new Report { ok: pool.error == "", error: pool.error, unique: plan.keys.Len(), results: results };
+}

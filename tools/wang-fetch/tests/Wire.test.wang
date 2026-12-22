@@ -1,0 +1,91 @@
+import "../src/Wire.wang" as wire;
+@Version("1")
+
+let Commit="f6d393f517ff02fc194b44df03c8671d9e3fbaef";
+let Tag="ab66a05df31415c98ff751fb45430577417cccca";
+
+fn Service(capabilities:string,rows:string)->bytes{
+    let first=wire.Packet(Commit+" HEAD~"+capabilities+"\n");
+    let data=("001e# service=git-upload-pack\n0000"+first+rows+"0000").AsBytes();
+    data[30+4+4+40+5]=0;
+    return data;
+}
+
+@Test
+fn SelectAnnotatedTagAndRequireExactPin(){
+    let ref="refs/tags/v1.0.0";
+    let rows=wire.Packet(Tag+" "+ref+"\n")+wire.Packet(Commit+" "+ref+r#"^{}"#+"\n");
+    let data=Service("shallow ofs-delta no-progress side-band-64k object-format=sha1",rows);
+    let head=wire.Select(data,ref,Commit);
+    if(!head.ok){Panic(head.error+" "+Crypto.HexEncode(data));}
+    Assert(head.ok && head.commit==Commit && head.want==Tag && head.multiplex);
+    Assert(!wire.Select(data,ref,Tag).ok);
+    Assert(!wire.Select(data,"refs/heads/v1.0.0",Commit).ok);
+    let request=wire.Request(head);
+    Assert(request.Contains("want "+Tag+" ") && request.Contains("side-band-64k"));
+    Assert(request.EndsWith("000ddeepen 1\n00000009done\n"));
+    Assert(!request.Contains("thin-pack") && !request.Contains("agent="));
+}
+
+@Test
+fn ExactBranchAndMalformedAdvertisements(){
+    let ref="refs/heads/main";
+    let row=wire.Packet(Commit+" "+ref+"\n");
+    let valid=Service("shallow ofs-delta",row);
+    let head=wire.Select(valid,ref,Commit);
+    if(!head.ok){Panic(head.error+" "+Crypto.HexEncode(valid));}
+    Assert(head.ok && head.commit==Commit && !head.multiplex);
+    Assert(wire.Select(valid,"HEAD",Commit).ok);
+    Assert(!wire.Select(Service("shallow",row+row),ref,Commit).ok);
+    Assert(!wire.Select(Service("shallow object-format=sha256",row),ref,Commit).ok);
+    Assert(!wire.Select(Service("multi_ack",row),ref,Commit).ok);
+    Assert(!wire.Select(Service("shallow",row+"ffffbad"),ref,Commit).ok);
+    Assert(!wire.Select("0000".AsBytes(),ref,Commit).ok);
+    Assert(!wire.Select(valid,"refs/heads/../main",Commit).ok);
+    valid[0]=255;
+    Assert(!wire.Select(valid,"HEAD",Commit).ok);
+}
+
+fn Upload()->bytes{
+    let prefix=wire.Packet("shallow "+Commit+"\n")+"0000"+"0008NAK\n";
+    let a=wire.Packet("aPACK");let b=wire.Packet("b50%\n");let c=wire.Packet("c====");
+    let data=(prefix+a+b+c+"0000").AsBytes();
+    data[prefix.Len()+4]=1;
+    data[prefix.Len()+a.Len()+4]=2;
+    data[prefix.Len()+a.Len()+b.Len()+4]=1;
+    data[prefix.Len()+a.Len()+b.Len()+6]=255;
+    data[prefix.Len()+a.Len()+b.Len()+7]=0;
+    return data;
+}
+
+@Test
+fn PreservePackBytesAndRejectRemoteErrors(){
+    let d=Upload();let part=wire.Unpack(d,true,8);
+    if(!part.ok){Panic(part.error+" "+Crypto.HexEncode(d));}
+    Assert(part.ok && Crypto.HexEncode(part.data)=="5041434b3dff003d");
+    Assert(!wire.Unpack(d,true,7).ok && !wire.Unpack(d,false,99).ok);
+    d[d.Len()-9]=3;
+    Assert(!wire.Unpack(d,true,99).ok);
+    Assert(!wire.Unpack("0008NAK\n000a~PACK".AsBytes(),true,99).ok);
+    Assert(!wire.Unpack("0008NAK\n0000".AsBytes(),true,99).ok);
+    Assert(!wire.Unpack("0009done\nPACK".AsBytes(),false,99).ok);
+    let raw=wire.Unpack("0008NAK\nPACK....".AsBytes(),false,8);
+    Assert(raw.ok && raw.data.Len()==8);
+}
+
+@Test
+fn PublicRepositoryUrlsAndRefNames(){
+    Assert(wire.ValidRepo("http://127.0.0.1:9000/team/play.git"));
+    Assert(wire.ValidRepo("http://git.example.org/group/p"));
+    Assert(wire.ValidRepo("https://git.example.org:8443/repos/one.git"));
+    Assert(!wire.ValidRepo("http://x:0/r") && !wire.ValidRepo("http://x:65536/r"));
+    Assert(!wire.ValidRepo("file:///tmp/repo") && !wire.ValidRepo("http://x/y/../z"));
+    Assert(!wire.ValidRepo("https://user:pass@example/repo") && !wire.ValidRepo("https://x/repo#anchor"));
+    Assert(!wire.ValidRepo("https://x/r?x") && !wire.ValidRepo("https://x/r\nHeader"));
+    Assert(!wire.ValidRepo("https://x/r%00.git") && !wire.ValidRepo("https://x//r"));
+    Assert(wire.ValidRef("refs/heads/fix/issue-1"));
+    Assert(!wire.ValidRef("refs/tags/.hidden") && !wire.ValidRef("refs/heads/main.lock"));
+    Assert(!wire.ValidRef(r#"refs/tags/a@{1}"#) && !wire.ValidRef("FETCH_HEAD"));
+    Assert(!wire.ValidCommit("0000000000000000000000000000000000000000"));
+    Assert(!wire.ValidCommit("abc") && wire.ValidCommit(Commit));
+}

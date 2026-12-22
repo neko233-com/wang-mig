@@ -1,0 +1,230 @@
+// Explicitly run by BoundedPathProbe. Each call owns a fresh sandbox child.
+import fs;
+import os;
+
+pub fn LocalFolder() -> string {
+    let parts = fs.temp_dir("paths").Replace("\\", "/").Split("/");
+    var folder = ".wang-tmp/" + parts.Get(parts.Len() - 1);
+    while (folder.AsBytes().Len() < 310) {
+        folder += "/场景-贴图-预载";
+    }
+    Assert(folder.AsBytes().Len() + 256 <= 650);
+    fs.mkdir_all(folder);
+    return folder;
+}
+
+// ASCII keeps this exactly 255 UTF-16 units on Windows and 255 bytes on POSIX.
+fn LastName() -> string {
+    var leaf = "x";
+    while (leaf.Len() < 128) { leaf += leaf; }
+    return leaf + leaf.AsBytes().Slice(0, 127).AsString();
+}
+
+pub fn AtomicLimit() {
+    let folder = LocalFolder();
+    let name = LastName();
+    AssertEq(name.Len(), 255);
+    let file = folder + "/" + name;
+    fs.write_text(file, "before");
+    let write = Sys.FsWriteTextAtomic(file, "after");
+    if (!Json.AsBool(Json.Get(write, "ok"))) {
+        AssertEq(fs.read_text(file), "before");
+        AssertEq(fs.walk(folder).Len(), 1);
+        Panic("atomic replacement at 255 units failed: " + Json.AsString(Json.Get(write, "message")));
+    }
+    AssertEq(fs.read_text(file), "after");
+    AssertEq(fs.walk(folder).Len(), 1);
+    Io.Println("atomic replacement: 255-unit leaf, no staging residue");
+}
+
+fn Reject(result: json, kind: string) {
+    Assert(!Json.AsBool(Json.Get(result, "ok")));
+    if (kind != "") { AssertEq(Json.AsString(Json.Get(result, "kind")), kind); }
+}
+
+fn WalkAndDelete(folder: string, extended: bool) {
+    let tree = folder + "/集合";
+    let keep = folder + "/集合-保留";
+    fs.write_text(keep, "neighbor");
+    fs.mkdir(tree);
+    fs.write_text(tree + "/z", "last");
+    fs.write_text(tree + "/a.txt", "sibling");
+    // Component order puts a and its entire subtree before a.txt.
+    var segment = "/层";
+    if (extended) { segment = "/模型场景_连续关节和轨迹_测试子目录_贴图和动画"; }
+    var chain = "a";
+    for i in 0..28 { chain += segment; }
+    let leaf = tree + "/" + chain;
+    if (extended) { Assert(leaf.Len() > 1024); }
+    fs.mkdir_all(leaf);
+    fs.write_text(leaf + "/末端", "tip");
+    let entries = fs.walk(tree);
+    AssertEq(entries.Len(), 32);
+    var expected = "a";
+    AssertEq(entries.Get(0), expected);
+    for i in 0..28 {
+        expected += segment;
+        AssertEq(entries.Get(i + 1), expected);
+    }
+    AssertEq(entries.Get(29), chain + "/末端");
+    AssertEq(entries.Get(30), "a.txt");
+    AssertEq(entries.Get(31), "z");
+    AssertEq(fs.walk(leaf).Join(","), "末端");
+    fs.revoke("delete");
+    Reject(Sys.FsRemoveAll(tree), "PermissionDenied");
+    AssertEq(fs.read_text(leaf + "/末端"), "tip");
+    fs.grant("delete");
+    fs.remove_all(tree);
+    fs.revoke("delete");
+    Assert(!fs.exists(tree));
+    AssertEq(fs.read_text(keep), "neighbor");
+    Io.Println("walk and remove: 29 levels, 32 sorted entries, neighbor retained");
+}
+
+fn MoveAndCopy(folder: string) {
+    let from = folder + "/角色 [A] #+%.bin";
+    let data = Crypto.HexDecodeBytes("00ff804100");
+    fs.write_byte_buf(from, data);
+    let copied = folder + "/" + LastName();
+    fs.copy(from, copied);
+    AssertEq(fs.read_byte_buf(copied), data);
+    Reject(Sys.FsWriteText(copied + "y", "invalid"), "");
+    AssertEq(fs.read_byte_buf(copied), data);
+    let to = fs.join(folder, "新名字.bin");
+    fs.write_text(to, "replaced");
+    fs.rename(copied, to);
+    Assert(!fs.exists(copied));
+    AssertEq(fs.read_byte_buf(to), data);
+    AssertEq(fs.read_byte_buf(from), data);
+    fs.grant("delete");
+    fs.remove(to);
+    fs.revoke("delete");
+    Assert(!fs.exists(to));
+    Io.Println("copy and rename: binary bytes, special names, 255 accepted and 256 rejected");
+}
+
+fn Streams(folder: string) {
+    let path = folder + "/流式读写.txt";
+    let output = fs.open_writer(path);
+    AssertEq(output.write_chunk("01234"), 5);
+    output.close();
+    let append = fs.open_append(path);
+    AssertEq(append.write_chunk("56789"), 5);
+    append.close();
+    let input = fs.open_reader(path);
+    AssertEq(input.read_chunk(2), "01");
+    AssertEq(Json.AsI64(Json.Get(Sys.FsSeek(input.handle, 2, 1), "value")), 4);
+    AssertEq(input.read_chunk(3), "456");
+    AssertEq(Json.AsI64(Json.Get(Sys.FsSeek(input.handle, -2, 2), "value")), 8);
+    AssertEq(input.read_chunk(8), "89");
+    AssertEq(input.read_chunk(1), "");
+    Assert(input.is_eof());
+    AssertEq(Json.AsI64(Json.Get(Sys.FsSeek(input.handle, 1, 0), "value")), 1);
+    AssertEq(input.read_chunk(2), "12");
+    input.close();
+    AssertEq(fs.read_text(path), "0123456789");
+    Io.Println("stream: writer, append, reader, seek set/cur/end and EOF");
+}
+
+fn SaveAndLock(folder: string) {
+    let path = folder + "/项目/草案.txt";
+    fs.write_text_atomic(path, "原始");
+    fs.write_text_atomic(path, "新版本");
+    AssertEq(fs.read_text(path), "新版本");
+    AssertEq(fs.walk(folder + "/项目").Join(","), "草案.txt");
+    let guard = folder + "/写入.lock";
+    let first = fs.lock_exclusive(guard);
+    Reject(Sys.FsLockExclusive(guard), "AlreadyExists");
+    fs.unlock(first);
+    let second = fs.lock_exclusive(guard);
+    fs.unlock(second);
+    if (os.platform() == "windows") {
+        Reject(Sys.FsLockExclusive(folder + "/CON.txt"), "InvalidPath");
+        Reject(Sys.FsLockExclusive(folder + "/bad:name"), "InvalidPath");
+    }
+    Io.Println("atomic text: create parents and replace, lock: refuse duplicate and reacquire");
+}
+
+pub fn CheckFiles(folder: string, extended: bool) {
+    WalkAndDelete(folder, extended);
+    MoveAndCopy(folder);
+    Streams(folder);
+    SaveAndLock(folder);
+
+    // Narrow the root after closing streams. Temp files use the sandbox root.
+    let project = fs.normalize(folder);
+    AssertEq(fs.set_root_for_test(project), project);
+    let scratch = fs.temp_dir("目录");
+    let file = fs.create_temp("素材");
+    Assert(Json.AsBool(Json.Get(fs.lstat(scratch), "is_dir")));
+    Assert(Json.AsBool(Json.Get(fs.lstat(file), "is_file")));
+    AssertEq(fs.read_byte_buf(file).Len(), 0);
+    Reject(Sys.FsCreateTemp("bad/prefix"), "InvalidPath");
+    fs.grant("delete");
+    fs.remove(file);
+    fs.remove(scratch);
+    fs.revoke("delete");
+    AssertEq(fs.walk(".wang-tmp").Len(), 0);
+    Io.Println("temp: deep sandbox, file and directory, invalid prefix rejected");
+}
+
+fn RejectAmbiguousPath(path: string) {
+    Assert(!fs.is_absolute(path));
+    Reject(Sys.FsJoin("base", path), "");
+    Reject(Sys.FsJoin(path, "child"), "");
+}
+
+fn CheckFile(path: string, expected: string) {
+    AssertEq(fs.read_text(path), expected);
+    let info = fs.lstat(path);
+    Assert(Json.AsBool(Json.Get(info, "is_file")));
+    Assert(!Json.AsBool(Json.Get(info, "is_symlink")));
+    AssertEq(Json.AsI64(Json.Get(info, "size")), expected.AsBytes().Len());
+    Assert(Json.AsI64(Json.Get(info, "modified")) > 0);
+}
+
+// Use a new, private host lease for each invocation. These fixed relative
+// names let the calling host verify the actual destination before cleanup.
+pub fn WindowsCase(link: bool) {
+    if (os.platform() != "windows") { Panic("Windows filesystem probe requires Windows"); }
+    let expected = os.env("WANG_SANDBOX").Replace("/", "\\");
+    Assert(fs.is_absolute(expected));
+    Assert(expected.ToLower() != os.cwd().Replace("/", "\\").ToLower());
+    AssertEq(fs.root(), expected);
+    AssertEq(fs.normalize("."), expected);
+    if (link) {
+        // Only the link's parent contains this directory. Resolving the
+        // target from cwd or the sandbox root would choose the file flag.
+        let child = "同级目录";
+        Assert(!fs.exists(child));
+        fs.mkdir("link-case");
+        fs.mkdir("link-case/" + child);
+        fs.write_text("link-case/" + child + "/marker.txt", "sibling");
+        let alias = "link-case/relative";
+        let made = fs.symlink_result(child, alias);
+        if (!Json.AsBool(Json.Get(made, "ok"))) {
+            Panic("Windows directory link unverified: " + Json.AsString(Json.Get(made, "kind")) +
+                " " + Json.AsString(Json.Get(made, "message")));
+        }
+        Assert(Json.AsBool(Json.Get(fs.lstat(alias), "is_symlink")));
+        // Windows VM and native disagree on is_dir for an unfollowed link.
+        // Host must check Directory | ReparsePoint and the literal LinkTarget.
+        Io.Println("link-case/relative: symlink observed, directory type and relative target require host verification");
+        return;
+    }
+    RejectAmbiguousPath("C:foo");
+    RejectAmbiguousPath("\\foo");
+    RejectAmbiguousPath("/foo");
+    fs.mkdir("root-case");
+    let file = "root-case/记录.txt";
+    let text = "中文目录 | 42";
+    fs.write_text(file, text);
+    let full = fs.join(expected, file);
+    AssertEq(full, expected + "\\root-case\\记录.txt");
+    CheckFile(full, text);
+    fs.write_text("root-case/空.txt", "");
+    CheckFile("root-case/空.txt", "");
+    Streams("root-case");
+    CheckFile(fs.join(expected, "root-case/流式读写.txt"), "0123456789");
+    Io.Println("Windows sandbox: separate root, rejected ambiguous joins, UTF-8 and empty files, metadata");
+}

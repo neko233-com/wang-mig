@@ -1,0 +1,37 @@
+import "../src/Requests.wang" as request;
+@Version("1")
+
+let Url="https://example.org/portable/wang-3D.git";
+let Pin="763d17984701d01b32fa04a3827d4d30554fc892";
+let Row=r#"{"url":"https://example.org/portable/wang-3D.git","ref":"refs/tags/v1","commit":"763d17984701d01b32fa04a3827d4d30554fc892","subdir":"libs/模型"}"#;
+
+fn Manifest(rows:string)->string{
+    return r#"{"format":"wang-fetch/1","packages":["#+rows+r#"]}"#;
+}
+@Test
+fn StrictQueue(){
+    let ok=request.Read(Manifest(Row+","+Row));
+    if(!ok.ok){Panic(ok.error);}
+    Assert(ok.repos.Len()==2 && ok.repos.Get(1).subdir=="libs/模型");
+    Assert(!request.Read(Manifest("")).ok);
+    Assert(!request.Read(Manifest(Row.Replace("https","ssh"))).ok);
+    Assert(!request.Read(Manifest(Row.Replace(r#""url""#,r#""url":"http://bad/1","url""#))).ok);
+    Assert(!request.Read(Manifest(Row.Replace(r#""subdir""#,r#""random""#))).ok);
+    Assert(!request.Read(Manifest(Row.Replace(Pin,""))).ok);
+    Assert(!request.Read(Manifest(Row.Replace(r#""libs/模型""#,"false"))).ok);
+    Assert(!request.Read(Manifest(Row).Replace("wang-fetch/1","version/1")).ok);
+    Assert(!request.Read(r#"{"x":"#).ok);
+}
+@Test
+fn RejectBeforeNetwork(){
+    let cmd=request.Args(["fetch",Url,"--tag","v1","--into","modules/test","--commit",Pin]);
+    Assert(cmd.ok && cmd.refName=="refs/tags/v1" && cmd.commit==Pin && cmd.into=="modules/test");
+    Assert(request.Args(["inspect",Url,"--branch","main"]).ok);
+    Assert(request.Args(["batch","modules.json","--into","imports","--jobs","4"]).jobs==4);
+    Assert(!request.Args(["fetch",Url,"--into","modules"]).ok);
+    Assert(!request.Args(["fetch",Url,"--commit",Pin,"--into","../escape"]).ok);
+    Assert(!request.Args(["inspect",Url,"--branch","main","--tag","v1"]).ok);
+    Assert(!request.Args(["batch","modules.json","--into","imports","--jobs","8"]).ok);
+    Assert(!request.Args(["batch","modules.json","--jobs","2","--jobs","3"]).ok);
+    Assert(!request.Args(["batch","modules.json","--into","imports","--mirror",Url]).ok);
+}

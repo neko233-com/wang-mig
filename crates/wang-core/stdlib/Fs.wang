@@ -87,6 +87,9 @@ fn virtual_separator(c: int32) -> bool {
 
 // Match the stem before the first dot, without folding the actual key.
 fn virtual_device(data: bytes, start: int32, end: int32) -> bool {
+    // Every reserved stem below starts with an ASCII letter. Most deep
+    // multilingual directory components can skip a second full scan.
+    if ((data[start] as int32) >= 128) { return false; }
     var stop = start;
     while (stop < end && (data[stop] as int32) != 46) { stop += 1; }
     while (stop > start && (data[stop - 1] as int32) == 32) { stop -= 1; }
@@ -143,7 +146,10 @@ fn virtual_from_bytes(data: bytes) -> VirtualPath {
             end += 1;
         }
         if (end > start) {
-            let part = data.Slice(start, end).AsString();
+            // Input is the UTF-8 snapshot of a string. Both ASCII path
+            // separators are scalar boundaries. Avoid a second byte array
+            // for every component of a deeply nested path.
+            let part = Bytes.SnapshotUtf8Window(data, start, end);
             if (part == "..") {
                 if (parts.Len() == 0) { return virtual_error("parent_escape"); }
                 parts.Pop();
@@ -369,8 +375,10 @@ pub class BoundedByteRead {
     data: bytes;
 }
 
-// Windows: 0..1048576 bytes, inclusive. Read one extra byte only to check
-// EOF at the limit. InvalidLimit and LimitExceeded never return partial data.
+// Desktop VM and native: 0..1048576 bytes, inclusive. Read one
+// extra byte only to check EOF at the limit. Never fall back to an unbounded
+// read or a lossy text stream. Other VMs can return Unsupported and other
+// native backends may reject the bounded primitive during compilation.
 pub fn read_byte_buf_limited(path: string, max_bytes: int64) -> BoundedByteRead {
     let result = Sys.FsReadHexLimited(path, max_bytes);
     if (!envelope_ok(result)) {

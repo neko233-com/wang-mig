@@ -1,0 +1,64 @@
+import "../src/Parallel.wang" as parallel;
+@Version("1")
+
+fn Reply(text: string, delay: int32, response: Channel<string>) {
+    Time.SleepMs(delay);
+    if (text != "missing") { response.Send(text); }
+}
+
+fn Dispatch(queue: parallel.Pool, text: string, delay: int32) {
+    let result: Channel<string> = Channel.Create(1);
+    let task = Task.Launch(Reply, text, delay, result);
+    queue.Attach(task, result);
+}
+
+@Test
+fn QueueBoundsAndCompletion() {
+    Assert(!parallel.Valid(0, 1));
+    Assert(!parallel.Valid(65, 4));
+    Assert(!parallel.Valid(4, 0));
+    Assert(!parallel.Valid(2, 5));
+    Assert(parallel.Valid(64, 4));
+    let queue = parallel.New(6, 2);
+    var index = queue.Next();
+    while (index >= 0) {
+        Dispatch(queue, "", 3);
+        Assert(queue.active <= 2);
+        index = queue.Next();
+    }
+    AssertEq(queue.active, 0);
+    AssertEq(queue.error, "");
+    AssertEq(queue.started, 6);
+    var n: int32 = 0;
+    while (n < 6) {
+        AssertEq(queue.errors.Get(n), "");
+        n += 1;
+    }
+}
+
+@Test
+fn StopDispatchAndDrain() {
+    let queue = parallel.New(3, 2);
+    AssertEq(queue.Next(), 0);
+    Dispatch(queue, "", 50);
+    AssertEq(queue.Next(), 1);
+    Dispatch(queue, "ref mismatch", 1);
+    AssertEq(queue.Next(), -1);
+    AssertEq(queue.error, "ref mismatch");
+    AssertEq(queue.started, 2);
+    AssertEq(queue.active, 0);
+    AssertEq(queue.errors.Get(0), "");
+    AssertEq(queue.errors.Get(1), "ref mismatch");
+    AssertEq(queue.errors.Get(2), "not started");
+}
+
+@Test
+fn ClosedOrEmptyWorkerReply() {
+    let queue = parallel.New(2, 1);
+    AssertEq(queue.Next(), 0);
+    Dispatch(queue, "missing", 1);
+    AssertEq(queue.Next(), -1);
+    AssertEq(queue.active, 0);
+    AssertEq(queue.error, "worker returned no result");
+    AssertEq(queue.errors.Get(1), "not started");
+}

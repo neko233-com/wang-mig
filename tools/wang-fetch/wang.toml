@@ -1,0 +1,5 @@
+[package]
+name = "wang-fetch"
+version = "0.1.0"
+entry = "src/main.wang"
+description = "Bounded Git Smart HTTP downloader for Wang packages"

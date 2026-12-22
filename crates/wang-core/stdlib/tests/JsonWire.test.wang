@@ -87,6 +87,29 @@ fn rejected(wire: bytes, code: string, at: int32) {
 }
 
 @Test
+fn JsonWireNumberRunsRespectWindowAndSeparators() {
+    let wire = b"x-12345.67890E+012349";
+    let n = wire.Len() - 2;
+    let number = jsonwire.scan_window(wire, 1, n, n, 0, 1);
+    Assert(number.ok);
+    AssertEq(number.tokens.Len(), 1);
+    AssertEq(number.tokens.Get(0).start, 0);
+    AssertEq(number.tokens.Get(0).end, n);
+    AssertEq(lexeme(number, 0), "-12345.67890E+01234");
+
+    let array = b"[120,3.45,6e-78]";
+    let items = jsonwire.scan_window(array, 0, array.Len(), array.Len(), 1, 7);
+    Assert(items.ok);
+    AssertEq(items.tokens.Len(), 7);
+    AssertEq(lexeme(items, 1), "120");
+    AssertEq(lexeme(items, 3), "3.45");
+    AssertEq(lexeme(items, 5), "6e-78");
+    rejected(b"-01", "invalid_number", 2);
+    rejected(b"[234.,5]", "invalid_number", 5);
+    rejected(b"-123.45e-", "invalid_number", 9);
+}
+
+@Test
 fn scan_bounded_jsonwire_strict_unicode_grammar_and_budget_edges() {
     rejected(Crypto.HexDecodeBytes("22c08022"), "invalid_utf8", 1);
     rejected(Crypto.HexDecodeBytes("efbbbf30"), "expected_value", 0);
