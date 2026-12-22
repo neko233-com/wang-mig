@@ -326,7 +326,8 @@ impl<'p> Pass<'p> {
             // Reuse no assumed dynamic targets or host-backed call summaries.
             CallTarget::Function { is_extern: true, .. } | CallTarget::UserMethod { .. }
             | CallTarget::InterfaceMethod { .. } | CallTarget::ReadWindow { .. }
-            | CallTarget::WriteWindow { .. } | CallTarget::Fma32 => Err(Declined::Opaque),
+            | CallTarget::WriteWindow { .. } | CallTarget::Fma32
+            | CallTarget::ResultCombinator { .. } => Err(Declined::Opaque),
         }
     }
 
