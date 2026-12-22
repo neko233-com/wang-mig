@@ -37,7 +37,7 @@ pub fn score(n: int32) -> int32 {
 - 除上述特例外，不接受聚合类型或类型转换。全局状态、方法与动态分派、FFI、任务、下标、模式匹配、递归和超过 64 个函数的直接调用链也拒绝。所有限制均应用到未标注的被调用者。
 - 契约针对 Wang 函数体，不涵盖调用方求实参的开销、模块初始化、VM 管理帧的内部存储、宿主资源耗尽或已有调用栈。它们不承诺硬实时、零机器指令开销或跨线程安全。`@Pure` 本身不保证函数一定返回或不会失败。`@Deterministic` 也不保证任务在外部取消前完成，或多个任务按相同顺序调度。固定种子必须是显式输入，不使用环境随机数或时钟。
 
-Windows [位置积分用例](../tests/NoallocFloat32x4HotLoop.wang)通过源 VM、归档 VM 和独立 PE 验证。PE 在 `WANG_AOT_MEMSTATS=1` 下的 Wang arena 分配事件为零，创建 class 的对照例大于零。VM 的 `live_slots` 只观察当前线程受追踪的存活容器／对象；它不是分配次数，也不计参数 `Vec`、解释器帧或 OS 内存。
+Windows [位置积分用例](../tests/NoallocFloat32x4HotLoop.wang)通过源 VM、历史 ABI2 归档 VM（旧源码归档格式已移除）和独立 PE 验证。PE 在 `WANG_AOT_MEMSTATS=1` 下的 Wang arena 分配事件为零，创建 class 的对照例大于零。VM 的 `live_slots` 只观察当前线程受追踪的存活容器／对象；它不是分配次数，也不计参数 `Vec`、解释器帧或 OS 内存。
 
 ## 诊断与验证
 

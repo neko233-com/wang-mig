@@ -207,7 +207,7 @@ pub struct BuildHooks {
 
 /// One named module profile: an allow list and a deny list that override the
 /// default `[modules]` section when selected via `--profile <name>`.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ModuleProfile {
     #[serde(default)]
     pub allow: Vec<String>,
@@ -220,7 +220,7 @@ pub struct ModuleProfile {
 /// Resolution rules: `deny` always wins over `allow`; a named profile replaces
 /// the default allow list and unions its deny list with the base deny list; a
 /// module absent from every active allow list is treated as disabled.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ModulePolicy {
     #[serde(default)]
     pub allow: Vec<String>,

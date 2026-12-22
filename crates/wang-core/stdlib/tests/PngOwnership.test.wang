@@ -1,0 +1,46 @@
+// Exercise the current source even when the bootstrap compiler embeds an older png.
+import "../Png.wang" as png;
+import binary;
+
+@Test
+fn SingleIdatWindowOwnsOnlyTheSnapshotAndPixels() {
+    let pixels = Crypto.HexDecodeBytes("12408000");
+    let encoded = png.encode_rgba8(pixels, 0, 1, 1, 4, 73);
+    Assert(encoded.ok);
+    AssertEq(Crypto.HexEncode(encoded.data), "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900000010494441547801010500faff0012408000020d00d3cc9ae8040000000049454e44ae426082");
+    let input = Bytes.New(78);
+    Assert(binary.copy(input, 3, encoded.data, 0, 73));
+    let image = png.decode_rgba8(input, 3, 73, 73, 4);
+    let saved = png.checked_idat_snapshot(input, 3, 73, 73, 4);
+    Assert(image.ok);
+    AssertEq(saved.code, "");
+    AssertEq(saved.width, 1);
+    AssertEq(saved.height, 1);
+    input[44] = 0;
+    AssertEq(image.data, pixels);
+    AssertEq(Crypto.HexEncode(saved.data), "7801010500faff0012408000020d00d3");
+    let bad = png.checked_idat_snapshot(input, 3, 73, 73, 4);
+    AssertEq(bad.code, "checksum_mismatch");
+    AssertEq(bad.data.Len(), 0);
+    AssertEq(png.decode_rgba8(input, 3, 73, 73, 4).code, "checksum_mismatch");
+}
+
+@Test
+fn SplitIdatChecksBeforeJoiningAndKeepsNoInputAlias() {
+    // Two pixels by five rows. Five IDATs split the header, stored blocks and Adler trailer.
+    let src = Crypto.HexDecodeBytes("89504e470d0a1a0a0000000d49484452000000020000000508060000006fb33d9c00000001494441547876e684e6000000064944415401000100feffe42b8ebe000000044944415400000b0009d73ecc0000003549444154f4fffa01e600052ac8ff010458012100deffc909d8a937f902fbd391f7d8ec15fd0381b3d8ffa726ecff044c5afa01c9504dfffb8f97e51427000000024944415417b65b7a2f950000000049454e44ae426082");
+    let n = src.Len();
+    AssertEq(png.checked_idat_snapshot(src, 0, n, n - 1, 40).code, "byte_limit");
+    AssertEq(png.checked_idat_snapshot(src, 0, n, n, 39).code, "output_limit");
+    let saved = png.checked_idat_snapshot(src, 0, n, n, 40);
+    let image = png.decode_rgba8(src, 0, n, n, 40);
+    AssertEq(saved.code, "");
+    Assert(image.ok);
+    src[n - 17] = 0;
+    AssertEq(Crypto.HexEncode(saved.data), "7801000100feff00000b00f4fffa01e600052ac8ff010458012100deffc909d8a937f902fbd391f7d8ec15fd0381b3d8ffa726ecff044c5afa01c9504dfffb8f17b6");
+    AssertEq(Crypto.HexEncode(image.data), "fa01e600052ac8ff0458c909dc010002ff2b5a00b4ed15ff00c805ff0100f9fe4c22ff0015504cff");
+    let bad = png.checked_idat_snapshot(src, 0, n, n, 40);
+    AssertEq(bad.code, "checksum_mismatch");
+    AssertEq(bad.data.Len(), 0);
+    AssertEq(png.decode_rgba8(src, 0, n, n, 40).code, "checksum_mismatch");
+}

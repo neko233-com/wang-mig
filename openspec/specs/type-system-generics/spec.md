@@ -38,7 +38,7 @@ An explicit `as float32` on a checked scalar integer or floating-point operand M
 
 #### Scenario: Integer midpoint with distinct exact values
 - **WHEN** signed or unsigned 64-bit operands are one integer above a binary32 halfway point that cannot be distinguished after first rounding to binary64
-- **THEN** source VM, Wang archive VM and Windows native code round the original integer to the upper binary32 value, without changing the rounding of exact ties or operands below the tie.
+- **THEN** source VM, WBC archive runtime and Windows native code round the original integer to the upper binary32 value, without changing the rounding of exact ties or operands below the tie.
 
 #### Scenario: Existing rejected inputs
 - **WHEN** a Boolean or a string is cast to float32
@@ -188,7 +188,7 @@ A value struct MAY contain immutable [T; N] fields of int32, uint32, float32, ui
 - 范围：标量更新。沿用现有显式转换、字符串追加与非数字诊断；不定义移位运算、向量或跨平台浮点一致性。
 
 #### Scenario: 字面量的目标类型和边界
-- **WHEN** 用源码、冷归档或默认 Windows 原生程序执行 `var f: float32 = 1.5; f += 2;` 和 `var x: uint64 = 1; x += 18446744073709551615;`
+- **WHEN** 用源码、WBC 归档或默认 Windows 原生程序执行 `var f: float32 = 1.5; f += 2;` 和 `var x: uint64 = 1; x += 18446744073709551615;`
 - **THEN** 结果分别为 3.5 和 0。对 `uint8` 目标，`+= -1` 和 `+= 256` 均在检查时拒绝，不把越界的输入混同于算术回绕。
 
 #### Scenario: 先运算再写回
@@ -465,7 +465,7 @@ A synchronous unannotated module function with two bare operands of one type par
 #### Scenario: Equality uses the concrete representation
 
 - **WHEN** supported predicates compare binary32 or binary64 opposite signed zeros, NaN, or same-width integer and Boolean values
-- **THEN** the source VM, rechecked archive and native executable agree with the equivalent non-generic checked operator.
+- **THEN** the source VM, WBC archive and native executable agree with the equivalent non-generic checked operator.
 
 #### Scenario: Incompatible operands are diagnosed
 
@@ -479,7 +479,7 @@ Simd.LessFloat32 SHALL return int32x4 masks with -1 for true and 0 for false, us
 #### Scenario: Move and clamp four boxes
 
 - **WHEN** a program compares four independently moved coordinates to their lower and upper bounds and selects lane-wise
-- **THEN** source, reopened archive and native execution produce the same lanes, preserve chosen signed zero and use whole-lane selection for either negative or positive nonzero masks.
+- **THEN** source, WBC archive and native execution produce the same lanes, preserve chosen signed zero and use whole-lane selection for either negative or positive nonzero masks.
 
 #### Scenario: An ordered comparison cannot compare NaN
 

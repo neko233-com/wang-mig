@@ -230,7 +230,7 @@ fn exact_owners_keep_distinct_data_initialization_and_checked_transitive_imports
     }
 
     let cold = Scratch(support::exclusive_temp_dir("checked-package-cold"));
-    launch(&dir, cli, "build-lib --format 1 . -o scene.wanglib", true);
+    support::wbc_archive(&dir, ".", "scene.wanglib");
     let archive = cold.0.join("scene.wanglib");
     fs::copy(dir.join("scene.wanglib"), &archive).unwrap();
     eprintln!("scene.wanglib={:X}", Sha256::digest(fs::read(&archive).unwrap()));
@@ -240,7 +240,7 @@ fn exact_owners_keep_distinct_data_initialization_and_checked_transitive_imports
     assert_eq!(fs::read_dir(&cold.0).unwrap().count(), 1);
     let run = launch(&cold.0, cli, "run scene.wanglib", true);
     assert_eq!(run.stdout, source.stdout);
-    assert!(support::app_stderr(&run.stderr, true).is_empty());
+    assert!(run.stderr.as_slice().is_empty());
 }
 
 #[test]

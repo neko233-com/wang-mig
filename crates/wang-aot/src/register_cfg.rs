@@ -146,6 +146,14 @@ fn carrier(kind: ScalarRegisterKind) -> ClType {
     match kind {
         ScalarRegisterKind::Bool => types::I8,
         ScalarRegisterKind::Integer(_) => types::I64,
+        ScalarRegisterKind::Float(_)
+        | ScalarRegisterKind::Str
+        | ScalarRegisterKind::Ref
+        | ScalarRegisterKind::PayloadEnum
+        | ScalarRegisterKind::InlineSum
+        | ScalarRegisterKind::Void => {
+            unreachable!("non-scalar register is not admitted to native carriers")
+        }
     }
 }
 
@@ -170,6 +178,19 @@ impl<'a> AotCompiler<'a> {
         }
 
         let graph = checked_scalar_register_graph(self.program, f)?;
+        if graph.register_kinds().iter().any(|kind| {
+            matches!(
+                kind,
+                ScalarRegisterKind::Float(_)
+                    | ScalarRegisterKind::Str
+                    | ScalarRegisterKind::Ref
+                    | ScalarRegisterKind::PayloadEnum
+                    | ScalarRegisterKind::InlineSum
+                    | ScalarRegisterKind::Void
+            )
+        }) {
+            return None;
+        }
         let loops = CheckedLoops::checked(&graph)?;
         if !loops.regions.is_empty() && self.test_mode {
             return None;
@@ -214,6 +235,20 @@ impl<'a> AotCompiler<'a> {
                 Jump(target) => *leaders.get_mut(*target)? = true,
                 Statement(_) | EndStatement | Const(..) | Copy(..) | CastInteger { .. }
                 | Unary { .. } | Binary { .. } | Return(_) => {}
+                StrConst(..) | BytesConst(..) | Builtin { .. } | NewObj { .. }
+                | FnRef { .. } | TaskLaunch { .. } | ReturnVoid
+                | GlobalGet { .. } | GlobalSet { .. }
+                | GetField { .. } | SetField { .. } | CallMethod { .. }
+                | CallInterface { .. }
+                | PayloadPack { .. } | PayloadTest { .. } | PayloadExtract { .. }
+                | InlineSumPack { .. } | InlineSumVariant { .. }
+                | InlineSumPayload { .. } | InlineSumEquals { .. }
+                | IntegerShift { .. }
+                | FloatWiden { .. }
+                | RecordSetLane { .. } | RecordGetLane { .. }
+                | RecordGetLaneDynamic { .. } => {
+                    return None
+                }
                 RangeStart { .. } | RangeCheck { .. } | LoopNext { .. }
                 | WhileHead { .. } | WhileCheck { .. } => { loops.at(pc)?; }
                 Call {
@@ -378,6 +413,20 @@ impl<'a> AotCompiler<'a> {
                 // Ordinary native statements have no per-statement poll.
                 // Only the accepted iteration edge below retains its poll.
                 Statement(_) | EndStatement => {}
+                StrConst(..) | BytesConst(..) | Builtin { .. } | NewObj { .. }
+                | FnRef { .. } | TaskLaunch { .. } | ReturnVoid
+                | GlobalGet { .. } | GlobalSet { .. }
+                | GetField { .. } | SetField { .. } | CallMethod { .. }
+                | CallInterface { .. }
+                | PayloadPack { .. } | PayloadTest { .. } | PayloadExtract { .. }
+                | InlineSumPack { .. } | InlineSumVariant { .. }
+                | InlineSumPayload { .. } | InlineSumEquals { .. }
+                | IntegerShift { .. }
+                | FloatWiden { .. }
+                | RecordSetLane { .. } | RecordGetLane { .. }
+                | RecordGetLaneDynamic { .. } => {
+                    unreachable!("non-scalar ops are rejected by the native plan")
+                }
                 Const(dst, bits) => {
                     let value = builder.ins().iconst(carrier(kinds[dst.index()]), bits);
                     builder.def_var(vars[dst.index()], value);

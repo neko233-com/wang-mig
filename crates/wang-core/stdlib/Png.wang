@@ -37,7 +37,8 @@ fn finish_chunk(out: bytes, at: int32, tag: bytes, length: int32, crc: checksum.
 
 // The block boundary can land inside a pixel or directly after a filter.
 // Write into the final IDAT storage, never materializing an extra scanline.
-fn write_zlib(out: bytes, pixels: bytes, offset: int32, row_bytes: int32, height: int32, stride: int32) {
+fn allocate_with_zlib(size: int32, pixels: bytes, offset: int32, row_bytes: int32, height: int32, stride: int32) -> bytes {
+    let out = Bytes.New(size);
     let adler = checksum.new_adler32();
     out[41] = 120;
     out[42] = 1;
@@ -82,6 +83,7 @@ fn write_zlib(out: bytes, pixels: bytes, offset: int32, row_bytes: int32, height
         remaining -= count;
     }
     binary.write_be(out, pos, 4, adler.sum());
+    return out;
 }
 
 pub fn encode_rgba8(pixels: bytes, offset: int32, width: int32, height: int32, stride: int32, max_bytes: int32) -> Encoded {
@@ -95,7 +97,7 @@ pub fn encode_rgba8(pixels: bytes, offset: int32, width: int32, height: int32, s
     if (height - 1 > (pixels.Len() - offset - row_bytes) / stride) { return rejected("invalid_window"); }
     if (size > max_bytes) { return rejected("limit_exceeded"); }
 
-    let out = Bytes.New(size);
+    let out = allocate_with_zlib(size, pixels, offset, row_bytes, height, stride);
     let crc = checksum.new_crc32();
     out[0] = 137;
     binary.copy(out, 1, b"PNG\r\n\u{1a}\n", 0, 7);
@@ -105,7 +107,6 @@ pub fn encode_rgba8(pixels: bytes, offset: int32, width: int32, height: int32, s
     out[25] = 6;
     // The remaining IHDR bytes (compression, filter and interlace) are zero.
     finish_chunk(out, 8, b"IHDR", 13, crc);
-    write_zlib(out, pixels, offset, row_bytes, height, stride);
     finish_chunk(out, 33, b"IDAT", size - 57, crc);
     finish_chunk(out, size - 12, b"IEND", 0, crc);
     return new Encoded { ok: true, code: "", data: out };
@@ -285,21 +286,17 @@ fn inflate_rgba8(data: bytes, offset: int32, count: int32, width: int32, height:
     return new Decoded { ok: true, code: "", width: width, height: height, data: image };
 }
 
+// Keep the validated layout independent of the borrowed input window.
 class Idat {
     code: string;
-    stream: bytes;
-    start: int32;
+    single: bool;
     count: int32;
     width: int32;
     height: int32;
 }
 
 fn bad_idat(code: string) -> Idat {
-    return new Idat { code: code, stream: Bytes.New(0), start: 0, count: 0, width: 0, height: 0 };
-}
-
-fn ready_idat(stream: bytes, start: int32, count: int32, width: int32, height: int32) -> Idat {
-    return new Idat { code: "", stream: stream, start: start, count: count, width: width, height: height };
+    return new Idat { code: code, single: false, count: 0, width: 0, height: 0 };
 }
 
 // Shared restricted container admission: IHDR, consecutive IDATs and
@@ -351,24 +348,26 @@ fn verified_idat(data: bytes, offset: int32, length: int32, max_bytes: int32, ma
         at += 12 + n;
     }
     if (joined < minimum) { return bad_idat("invalid_structure"); }
-    if (chunks == 1) {
-        return ready_idat(data, first + 8, joined, width as int32, height as int32);
-    }
+    return new Idat { code: "", single: chunks == 1, count: joined, width: width as int32, height: height as int32 };
+}
 
-    // Verify all extents and checksums before allocating the bounded
-    // coalesced stream. IDAT may split any zlib field or stored block.
+// Only called after every extent and CRC has been verified. A valid IDAT
+// stream is nonempty. Recheck lengths before each copy into owned storage.
+fn copy_idat(data: bytes, offset: int32, length: int32, joined: int32) -> bytes {
     let stream = Bytes.New(joined);
+    let iend = offset + length - 12;
     var copied: int32 = 0;
-    at = first;
+    var at = offset + 33;
     while (at < iend) {
+        if (iend - at < 12) { return Bytes.New(0); }
         let n = binary.read_be(data, at, 4) as int32;
         if (n < 0 || n > iend - at - 12 || n > joined - copied ||
-        !binary.copy(stream, copied, data, at + 8, n)) { return bad_idat("invalid_structure"); }
+        !binary.copy(stream, copied, data, at + 8, n)) { return Bytes.New(0); }
         copied += n;
         at += 12 + n;
     }
-    if (copied != joined) { return bad_idat("invalid_structure"); }
-    return ready_idat(stream, 0, joined, width as int32, height as int32);
+    if (copied != joined) { return Bytes.New(0); }
+    return stream;
 }
 
 // Original low-copy stored-only API with its existing minimum stream size,
@@ -376,7 +375,12 @@ fn verified_idat(data: bytes, offset: int32, length: int32, max_bytes: int32, ma
 pub fn decode_rgba8(data: bytes, offset: int32, length: int32, max_bytes: int32, max_output_bytes: int32) -> Decoded {
     let payload = verified_idat(data, offset, length, max_bytes, max_output_bytes, 11);
     if (payload.code != "") { return bad_decode(payload.code); }
-    return inflate_rgba8(payload.stream, payload.start, payload.count, payload.width, payload.height);
+    if (payload.single) {
+        return inflate_rgba8(data, offset + 41, payload.count, payload.width, payload.height);
+    }
+    let stream = copy_idat(data, offset, length, payload.count);
+    if (stream.Len() != payload.count) { return bad_decode("invalid_structure"); }
+    return inflate_rgba8(stream, 0, payload.count, payload.width, payload.height);
 }
 
 // An owned, exact IDAT payload after the restricted PNG framing checks.
@@ -402,10 +406,7 @@ pub fn checked_idat_snapshot(data: bytes, offset: int32, length: int32, max_byte
     binary.copy(frozen, 0, data, offset, length);
     let checked = verified_idat(frozen, 0, length, max_bytes, max_output_bytes, 8);
     if (checked.code != "") { return snapshot_failure(checked.code); }
-    if (checked.start == 0) {
-        return new IdatSnapshot { code: "", data: checked.stream, width: checked.width, height: checked.height };
-    }
-    let payload = Bytes.New(checked.count);
-    binary.copy(payload, 0, checked.stream, checked.start, checked.count);
+    let payload = copy_idat(frozen, 0, length, checked.count);
+    if (payload.Len() != checked.count) { return snapshot_failure("invalid_structure"); }
     return new IdatSnapshot { code: "", data: payload, width: checked.width, height: checked.height };
 }

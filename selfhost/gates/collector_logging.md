@@ -40,7 +40,7 @@ rg -n "Rc<RefCell<Vec<Value>>>|Weak" crates\wang-core\src\value.rs
 # -> container variants + Weak diagnostic slots
 
 # Behaviour smoke (no collection occurs; output is the reachable-field count).
-& $w run examples\Gc.wang
+& $w run examples/MemoryModel.wang
 # reachable children=1
 # plain len=2
 ```
@@ -99,6 +99,6 @@ rg -n "wang_log_record" crates\wang-aot\src\log_runtime.c
 Actual acceptance commands were added to `collector_logging.ps1` on
 2026-12-11: a pinned-clock json logging fixture (`selfhost/gates/fixtures/log_accept.wang`) is run twice under the interpreter and once as a native AOT binary; all three produce SHA256
 `8851CC65D907853EA9392B9AD142A2858A42B79ADBDBE6DB35D93E7FA08598F7`.
-Repeated `wang run examples/Gc.wang` prints the same `reachable children=1`
+Repeated `wang run examples/MemoryModel.wang` prints the same `reachable children=1`
 line. No runnable command exists for the missing key-order / native-fields
 features; they are recorded as `[partial]` / `[planned]`, not as PASS.

@@ -4,9 +4,9 @@ use wang_core::{
     driver::{build_script, build_sources},
     flow,
     ir::{SimdEffect, SimdOp},
-    manifest::{Manifest, ModulePolicy, Project},
+    manifest::{Manifest, Project},
     parser::ScriptInput,
-    wanglib, BufferHost, Build, Diagnostic, Vm,
+    BufferHost, Build, Diagnostic, Vm,
 };
 
 fn script(source: &str, allow: &[&str]) -> Result<Build, Vec<Diagnostic>> {
@@ -104,7 +104,7 @@ fn shadowed_namespace_does_not_grant_or_require_an_intrinsic_capability() {
 }
 
 #[test]
-fn typed_intrinsics_preserve_check_vm_and_archive_permissions() {
+fn typed_intrinsics_preserve_check_and_vm_permissions() {
     let source = "fn main() { let v = Simd.Int32x4(1, 2, 3, 4); }";
     let denied = script(source, &["Io"]).err().unwrap();
     assert_eq!(denied[0].code.as_deref(), Some("E_MODULE_DENIED"));
@@ -114,26 +114,11 @@ fn typed_intrinsics_preserve_check_vm_and_archive_permissions() {
     let errors = vm.load(build.program.clone(), false).unwrap_err();
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
 
-    let bytes = wanglib::encode_for(&build, "android").unwrap();
-    let pkg = wanglib::open_bytes_for(&bytes, "android").unwrap();
-    assert_eq!(pkg.required, ["Simd"]);
-    let policy = ModulePolicy { deny: vec!["Simd".into()], ..Default::default() };
-    assert!(pkg.check_capabilities(Some(&policy), None).is_err());
-    let magic = b"WANGLIB\x01";
-    let mut header: wanglib::LibHeader = serde_json::from_slice(&bytes[magic.len()..]).unwrap();
-    assert_eq!(header.required, ["Simd"]);
-    header.required.clear();
-    header.policy.deny.push("Simd".into());
-    let mut edited = magic.to_vec();
-    edited.extend(serde_json::to_vec(&header).unwrap());
-    let error = wanglib::open_bytes(&edited).err().unwrap();
-    assert!(error.contains("module Simd not allowed"), "{error}");
-
-    let native = script(
-        "fn main() { let v = Simd.Int32x4(1, 2, 3, 4); Ptr.Null(); }",
-        &["Simd", "NativePointer"],
-    ).unwrap();
-    assert!(wanglib::encode_for(&native, "ios").unwrap_err().contains("E_MOBILE_NATIVE"));
+    let mut permitted = Vm::new(BufferHost::new());
+    let allowed: BTreeSet<String> = ["Simd".to_string()].into_iter().collect();
+    permitted.set_allowed_modules(Some(&allowed));
+    permitted.load(build.program, false).unwrap();
+    assert_eq!(permitted.run().unwrap(), 0);
 }
 
 #[test]

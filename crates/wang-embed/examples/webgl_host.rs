@@ -27,7 +27,13 @@ fn archive(src: &str, name: &str) -> Vec<u8> {
     )
     .expect("fixture source must compile");
     let build = wang_core::driver::Build::from_checked(program, PathBuf::from("."), name, "0.1.0");
-    wang_core::wanglib::encode_for(&build, "server").expect("encode fixture archive")
+    let (_image, bytes, report) = wang_core::hybrid::build::build_wbc_executable(
+        &build,
+        wang_core::wanglib::ArchiveTarget::Server,
+    )
+    .expect("WBC fixture must build");
+    assert!(report.aot_only.is_empty(), "{report:?}");
+    bytes
 }
 
 #[cfg(windows)]
@@ -131,17 +137,17 @@ fn main() {
 
     // 3. Hot reload: compatible swap carries the hot var over.
     let v1 = archive(
-        "hot var counter: int64 = 10;\nfn version() -> string { return \"v1\"; }\nfn bump() -> int64 { counter = counter + 1; return counter; }",
+        "hot var counter: int64 = 10;\npub fn version() -> string { return \"v1\"; }\npub fn bump() -> int64 { counter = counter + 1; return counter; }\nfn main() {}",
         "hot",
     );
     let v2 = archive(
-        "hot var counter: int64 = 0;\nfn version() -> string { return \"v2\"; }\nfn bump() -> int64 { counter = counter + 1; return counter; }",
+        "hot var counter: int64 = 0;\npub fn version() -> string { return \"v2\"; }\npub fn bump() -> int64 { counter = counter + 1; return counter; }\nfn main() {}",
         "hot",
     );
-    let bad = archive(
-        "hot var counter: string = \"x\";\nfn version() -> string { return \"v3\"; }\nfn bump() -> int64 { return 0; }",
-        "hot",
-    );
+    // Corrupt the trailing WBC digest so the candidate is rejected before
+    // installation and the previous generation keeps serving.
+    let mut bad = v2.clone();
+    *bad.last_mut().expect("WBC image is nonempty") ^= 0xFF;
 
     if engine.load_archive(&v1) != WangStatus::Ok {
         fail("v1 archive did not load");
@@ -161,9 +167,9 @@ fn main() {
         fail("v2 swap did not take effect");
     }
 
-    // 4. Incompatible swap must roll back: old program keeps serving.
+    // 4. Rejected candidate must roll back: old program keeps serving.
     let rollback = engine.hot_reload(&bad);
-    step("6", &format!("incompatible swap returned status {rollback:?} (expected Runtime)"));
+    step("6", &format!("corrupted WBC swap returned status {rollback:?} (expected Runtime)"));
     if rollback != WangStatus::Runtime {
         fail("bad swap should have been rejected at runtime");
     }

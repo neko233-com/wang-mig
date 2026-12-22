@@ -1,7 +1,7 @@
 //! AOT 混合产物元数据：WyABI v1 入口描述符表 + 逐方法栈图表。
 //!
 //! 这是 AOT 发射路径挂到现有产物元数据位置的表：现有 native COFF 产物只带计数器与
-//! 符号清单，尚未带函数 / 帧描述符；本模块把两类表打包成一段可被 `wanglib/2` 运行时
+//! 符号清单，尚未带函数 / 帧描述符；本模块把两类表打包成一段可被 `wanglib/1` 运行时
 //! （轨道 2）直接解码的二进制段。
 
 use crate::aot_entry::{AotEntryTable, EntryDecodeError};

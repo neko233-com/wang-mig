@@ -44,13 +44,13 @@ fn check_routes(dir: &std::path::Path, input: &str, archived: bool) {
         let good = cli(dir, &args);
         assert_eq!(good.status.code(), Some(7), "{good:?}");
         assert_eq!(good.stdout, b"17\n", "{good:?}");
-        assert!(support::app_stderr(&good.stderr, archived && !json).is_empty(), "{good:?}");
+        assert!(good.stderr.as_slice().is_empty(), "{good:?}");
 
         args.extend(["--", "fail"]);
         let bad = cli(dir, &args);
         assert_eq!(bad.status.code(), Some(1), "{bad:?}");
         assert_eq!(bad.stdout, b"17\n", "{bad:?}");
-        let stderr = std::str::from_utf8(support::app_stderr(&bad.stderr, archived && !json)).unwrap();
+        let stderr = std::str::from_utf8(bad.stderr.as_slice()).unwrap();
         assert!(stderr.ends_with('\n'), "{stderr:?}");
         if json {
             let lines: Vec<_> = stderr.lines().collect();
@@ -78,8 +78,7 @@ fn source_and_reopened_abi2_have_the_same_program_result_but_separate_diagnostic
     fs::write(&source, PROGRAM).unwrap();
     check_routes(&workspace, "main.wang", false);
 
-    let built = cli(&workspace, &["build-lib", "--format", "1", "main.wang", "-o", "fixture.wanglib"]);
-    assert!(built.status.success(), "{built:?}");
+    support::wbc_archive(&workspace, "main.wang", "fixture.wanglib");
     fs::rename(workspace.join("fixture.wanglib"), cold.join("fixture.wanglib")).unwrap();
     fs::remove_file(&source).unwrap();
     assert!(!source.exists());

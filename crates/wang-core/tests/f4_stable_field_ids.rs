@@ -1,8 +1,6 @@
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{rc::Rc, sync::Arc};
 
-use wang_core::{
-    driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Diagnostic, Value, Vm,
-};
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Diagnostic, Value, Vm};
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
@@ -12,10 +10,8 @@ fn checked(source: &str) -> Arc<CheckedProject> {
     check(source).unwrap()
 }
 
-fn archived(source: &str, version: &str) -> Arc<CheckedProject> {
-    let build = Build::from_checked(checked(source), PathBuf::from("."), "hot-ids", version);
-    let bytes = wanglib::encode_for(&build, "server").unwrap();
-    wanglib::open_bytes(&bytes).unwrap().program
+fn rechecked(source: &str) -> Arc<CheckedProject> {
+    check(source).unwrap()
 }
 
 const V1: &str = r#"
@@ -68,9 +64,9 @@ fn main() {
 "#;
 
 #[test]
-fn archived_swap_preserves_stable_ids_across_renames_and_reordering() {
+fn rechecked_swap_preserves_stable_ids_across_renames_and_reordering() {
     let mut vm = Vm::new(BufferHost::new());
-    vm.load(archived(V1, "1.0.0"), false).unwrap();
+    vm.load(rechecked(V1), false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().take_out(), "18\n");
     let Value::Obj(old_room) = vm.globals()["m0::room"].clone() else {
@@ -83,7 +79,7 @@ fn archived_swap_preserves_stable_ids_across_renames_and_reordering() {
         panic!("expected old JSON");
     };
 
-    vm.load(archived(V2, "2.0.0"), true).unwrap();
+    vm.load(rechecked(V2), true).unwrap();
     assert_eq!(vm.reload_count, 1);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().take_out(), "18\n41\n\n120\n51\n");
@@ -107,7 +103,7 @@ fn archived_swap_preserves_stable_ids_across_renames_and_reordering() {
         "    @WangField(id = 3) raw: bytes;\n    @WangField(id = 6) label: string;",
     );
     assert_ne!(V2, reordered);
-    vm.load(archived(&reordered, "2.0.1"), true).unwrap();
+    vm.load(rechecked(&reordered), true).unwrap();
     assert_eq!(vm.reload_count, 2);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.host().take_out(), "18\n41\n\n120\n51\n");

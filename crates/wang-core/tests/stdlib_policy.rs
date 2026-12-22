@@ -2,11 +2,37 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use wang_core::{
+    checker::Res,
     driver::{build_script, build_sources, build_sources_with_links},
-    manifest::{Manifest, ModuleProfile, Project},
+    manifest::{Manifest, ModulePolicy, ModuleProfile, Project},
     parser::ScriptInput,
-    wanglib, BufferHost, Build, Diagnostic, Vm,
+    BufferHost, Build, CheckedProject, Diagnostic, Vm,
 };
+
+fn capabilities(program: &CheckedProject) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in program.imported_packages() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    if program
+        .resolutions
+        .iter()
+        .any(|res| matches!(res, Res::Simd { .. }))
+        && !names.contains(&"Simd")
+    {
+        names.push("Simd");
+    }
+    names
+}
+
+fn assert_runs(build: &Build) {
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(build.allowed_modules.as_ref());
+    vm.load(build.program.clone(), false).unwrap();
+    assert_eq!(vm.run().unwrap(), 0);
+}
 
 fn script(src: &str, profile: Option<&str>) -> Result<Build, Vec<Diagnostic>> {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -69,54 +95,53 @@ fn builtin_authorization_applies_to_a_real_package_dependency() {
     assert!(d.file.as_ref().unwrap().path.ends_with("decimal.wang"));
 
     let build = script(src, None).unwrap();
-    let bytes = wanglib::encode_for(&build, "server").unwrap();
-    let package = wanglib::open_bytes(&bytes).unwrap();
-    assert_eq!(package.required, vec!["decimal", "bigint"]);
-    assert_eq!(package.program.modules.len(), 3);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["decimal", "bigint"]);
+    assert_eq!(build.program.modules.len(), 3);
+    assert_runs(&build);
 }
 
 #[test]
-fn aliases_reuse_source_and_unreferenced_packages_do_not_enter_archive() {
+fn aliases_reuse_source_and_unreferenced_packages_do_not_enter_build() {
     let src = "import bigint as a; import bigint as b; fn main() {}";
     let build = script(src, None).unwrap();
     assert_eq!(build.program.modules.len(), 2);
     let entry = &build.program.modules[build.program.entry];
     assert_eq!(entry.aliases["a"], entry.aliases["b"]);
-    let encoded = wanglib::encode_for(&build, "server").unwrap();
-    let package = wanglib::open_bytes(&encoded).unwrap();
-    assert_eq!(package.required, vec!["bigint"]);
-    assert_eq!(package.program.modules.len(), 2);
-    assert!(!package.policy.is_default());
-    assert!(package.policy.is_allowed("bigint", None));
-    assert!(!package.policy.is_allowed("cron", None));
+    assert_eq!(capabilities(&build.program), ["bigint"]);
+    let allowed = build.allowed_modules.as_ref().expect("explicit allow list");
+    assert!(allowed.contains("bigint"));
+    assert!(!allowed.contains("cron"));
 
     let empty = script("fn main() {}", Some("closed")).unwrap();
-    let bytes = wanglib::encode_for(&empty, "server").unwrap();
-    let lib = wanglib::open_bytes(&bytes).unwrap();
-    assert!(!lib.policy.is_default());
-    assert!(!lib.policy.is_allowed("bigint", None));
-    assert!(lib.required.is_empty());
-    assert_eq!(lib.program.modules.len(), 1);
-    assert!(!bytes.windows(b"bigint: division by zero".len())
-        .any(|s| s == b"bigint: division by zero"));
+    let allowed = empty.allowed_modules.as_ref().expect("explicit closed profile");
+    assert!(allowed.is_empty());
+    assert!(capabilities(&empty.program).is_empty());
+    assert_eq!(empty.program.modules.len(), 1);
+    assert!(empty
+        .program
+        .modules
+        .iter()
+        .all(|module| !module.source.text.contains("bigint: division by zero")));
 }
 
 #[test]
-fn archive_cannot_omit_a_real_import_from_required() {
-    let build = script("import bigint as num; fn main() {}", None).unwrap();
-    let data = wanglib::encode_for(&build, "server").unwrap();
-    let magic = b"WANGLIB\x01";
-    let mut header: wanglib::LibHeader = serde_json::from_slice(&data[magic.len()..]).unwrap();
-    header.required.clear();
-    header.policy.deny.push("bigint".into());
-    let mut modified = magic.to_vec();
-    modified.extend(serde_json::to_vec(&header).unwrap());
-    let message = wanglib::open_bytes(&modified).err().expect("deny bypassed");
-    assert!(message.contains("module bigint not allowed"), "{message}");
+fn runtime_policy_cannot_ignore_a_real_import() {
+    let program = build_sources(
+        "main.wang",
+        &[("main.wang".into(), "import bigint as num; fn main() {}".into())],
+    )
+    .unwrap();
+    let policy = ModulePolicy {
+        deny: vec!["bigint".into()],
+        ..ModulePolicy::default()
+    };
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&policy.effective_allow(None)));
+    let errors = vm.load(program, false).unwrap_err();
+    assert!(
+        errors.iter().any(|error| error.message.contains("bigint")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -168,13 +193,9 @@ fn baseenc_strict_binary_codec_does_not_require_crypto_or_text_packages() {
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(errors[0].message.contains("baseenc"));
     let build = script(src, None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["baseenc"]);
-    assert_eq!(pkg.program.modules.len(), 2);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["baseenc"]);
+    assert_eq!(build.program.modules.len(), 2);
+    assert_runs(&build);
 }
 
 #[test]
@@ -188,13 +209,9 @@ fn checksum_is_not_a_crypto_or_transport_wrapper() {
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(errors[0].message.contains("checksum"));
     let build = script(src, Some("no-binary")).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["checksum"]);
-    assert_eq!(pkg.program.modules.len(), 2);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["checksum"]);
+    assert_eq!(build.program.modules.len(), 2);
+    assert_runs(&build);
 }
 
 #[test]
@@ -211,16 +228,13 @@ fn framing_archive_does_not_require_server_or_transport() {
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(errors[0].message.contains("binary"));
     let build = script(src, None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["framing", "binary", "Simd"]);
-    assert_eq!(pkg.program.modules.len(), 3);
+    assert_eq!(capabilities(&build.program), ["framing", "binary", "Simd"]);
+    assert_eq!(build.program.modules.len(), 3);
+    let allowed = build.allowed_modules.as_ref().expect("explicit allow list");
     for name in ["server", "Net", "Sys", "fs"] {
-        assert!(!pkg.policy.is_allowed(name, None));
+        assert!(!allowed.contains(name));
     }
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_runs(&build);
 }
 
 #[test]
@@ -250,22 +264,18 @@ fn uri_archive_keeps_only_its_utf8_dependency_and_obeys_denials() {
         assert!(errors[0].message.contains(name));
     }
     let build = script(src, None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["uri", "utf8"]);
-    assert_eq!(pkg.program.modules.len(), 3);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["uri", "utf8"]);
+    assert_eq!(build.program.modules.len(), 3);
+    assert_runs(&build);
 
     let standalone = script("import utf8; fn main() { Assert(utf8.valid(b\"hi\")); }", None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&standalone, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["utf8"]);
-    assert_eq!(pkg.program.modules.len(), 2);
+    assert_eq!(capabilities(&standalone.program), ["utf8"]);
+    assert_eq!(standalone.program.modules.len(), 2);
+    assert_runs(&standalone);
 }
 
 #[test]
-fn csvstream_is_standalone_and_the_archive_keeps_its_policy() {
+fn csvstream_is_standalone_and_keeps_its_policy() {
     let src = r#"import csvstream as table;
         fn main() {
             let r = table.reader(",", 2, 30, 1);
@@ -280,13 +290,9 @@ fn csvstream_is_standalone_and_the_archive_keeps_its_policy() {
     assert_eq!(errors[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(errors[0].message.contains("csvstream"));
     let build = script(src, None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(pkg.required, vec!["csvstream"]);
-    assert_eq!(pkg.program.modules.len(), 2);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["csvstream"]);
+    assert_eq!(build.program.modules.len(), 2);
+    assert_runs(&build);
 }
 
 #[test]
@@ -334,18 +340,14 @@ fn timer_archive_keeps_only_its_real_dependency_and_enforces_transitive_policy()
         assert!(errors[0].message.contains(name), "{errors:?}");
     }
     let build = script(src, None).unwrap();
-    let pkg = wanglib::open_bytes(&wanglib::encode_for(&build, "server").unwrap()).unwrap();
-    assert_eq!(pkg.program.modules.len(), 3);
-    assert_eq!(pkg.required, vec!["timer", "heap"]);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(pkg.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(build.program.modules.len(), 3);
+    assert_eq!(capabilities(&build.program), ["timer", "heap"]);
+    assert_runs(&build);
 
     let only_heap = script("import heap; fn main() { heap.max_queue(); }", None).unwrap();
-    let archive = wanglib::open_bytes(&wanglib::encode_for(&only_heap, "app").unwrap()).unwrap();
-    assert_eq!(archive.required, vec!["heap"]);
-    assert_eq!(archive.program.modules.len(), 2);
+    assert_eq!(capabilities(&only_heap.program), ["heap"]);
+    assert_eq!(only_heap.program.modules.len(), 2);
+    assert_runs(&only_heap);
 }
 
 #[test]
@@ -375,13 +377,9 @@ fn flags_does_not_pull_in_the_host_or_business_packages() {
     assert_eq!(denied[0].code.as_deref(), Some("E_MODULE_DENIED"));
     assert!(denied[0].message.contains("flags"));
     let build = script(src, None).unwrap();
-    let package = wanglib::open_bytes(&wanglib::encode_for(&build, "app").unwrap()).unwrap();
-    assert_eq!(package.required, vec!["flags"]);
-    assert_eq!(package.program.modules.len(), 2);
-    let mut vm = Vm::new(BufferHost::new());
-    vm.set_allowed_modules(build.allowed_modules.as_ref());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
+    assert_eq!(capabilities(&build.program), ["flags"]);
+    assert_eq!(build.program.modules.len(), 2);
+    assert_runs(&build);
 }
 
 #[test]

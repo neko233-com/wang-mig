@@ -150,7 +150,7 @@ fn unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn check(label: &str, dir: &Path, exe: &Path, args: &str, archive: bool) {
+fn check(label: &str, dir: &Path, exe: &Path, args: &str) {
     let elapsed = Instant::now();
     let start = unix_ms();
     let result = run(dir, exe, args);
@@ -160,7 +160,7 @@ fn check(label: &str, dir: &Path, exe: &Path, args: &str, archive: bool) {
     let pad = elapsed.elapsed().as_millis() as u64 + 32;
     let low = start.min(end).saturating_sub(pad);
     let high = start.max(end) + pad;
-    let stderr = support::app_stderr(&result.stderr, archive);
+    let stderr = result.stderr.as_slice();
     assert!(stderr.is_empty(), "{label}: {stderr:?}");
     let lines = result.stdout.chunks_exact(37);
     assert_eq!(lines.len(), 128);
@@ -195,14 +195,14 @@ fn check(label: &str, dir: &Path, exe: &Path, args: &str, archive: bool) {
 }
 
 #[test]
-fn uuid_fields_in_source_cold_archive_and_win64_pe() {
+fn uuid_fields_in_source_wbc_archive_and_win64_pe() {
     let cli = current_cli();
     let scratch = Scratch(support::exclusive_temp_dir("uuid-windows"));
     let dir = &scratch.0;
     let source = dir.join("main.wang");
     fs::write(&source, include_str!("support/UuidWindows.wang")).unwrap();
-    check("VM", dir, cli, "run main.wang", false);
-    run(dir, cli, "build-lib --format 1 main.wang -o ids.wanglib");
+    check("VM", dir, cli, "run main.wang");
+    support::wbc_archive(dir, "main.wang", "ids.wanglib");
     let exe = build(dir);
 
     let cold = dir.join("cold");
@@ -213,10 +213,8 @@ fn uuid_fields_in_source_cold_archive_and_win64_pe() {
     assert!(!source.try_exists().unwrap());
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     let bytes = fs::read(&archive).unwrap();
-    let header: wang_core::wanglib::LibHeader =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!(header.abi, 2);
-    eprintln!("cold archive ABI 2 SHA-256 {:X}", Sha256::digest(&bytes));
-    check("archive VM", &cold, cli, "run ids.wanglib", true);
-    check("PE", dir, &exe, "", false);
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("archive WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
+    check("archive VM", &cold, cli, "run ids.wanglib");
+    check("PE", dir, &exe, "");
 }

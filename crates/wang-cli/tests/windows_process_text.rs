@@ -129,7 +129,7 @@ enum Route {
 fn verify(out: Output, dir: &Path, args: &[&str], route: Route) {
     assert!(out.status.success(), "{out:?}");
     assert!(
-        support::app_stderr(&out.stderr, route == Route::Cold).is_empty(),
+        out.stderr.as_slice().is_empty(),
         "{out:?}"
     );
     let native = route == Route::Native;
@@ -166,18 +166,10 @@ fn win64_process_text_preserves_unicode_quote_rules_and_read_boundaries() {
     fs::write(dir.join("main.wang"), PROGRAM).unwrap();
     let exe = build(&dir);
     let cli = env!("CARGO_BIN_EXE_wang");
-    let lib = fixture_process::run(command(cli, &dir).args([
-        "build-lib", "--format", "1",
-        "main.wang",
-        "-o",
-        "app.wanglib",
-    ]));
-    assert!(lib.status.success(), "{lib:?}");
+    support::wbc_archive(&dir, "main.wang", "app.wanglib");
     let bytes = fs::read(dir.join("app.wanglib")).unwrap();
-    let header: Value =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!(header["abi"], 2);
-    eprintln!("process-text ABI2 SHA-256 {:X}", Sha256::digest(&bytes));
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("process-text WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
 
     let edge = "a".repeat(1023);
     let over = format!("{edge}x");

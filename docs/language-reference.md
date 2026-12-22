@@ -491,7 +491,7 @@ class Player {
 
 字段声明以 `;` 结束，初始化条目之间用 `,` 分隔。 类和值结构的显式初始化表达式都按字段声明顺序各求值一次，和字面量中书写顺序无关。见[共用构造初始化计划](checked-constructor-execution.md)。
 
-自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/Gc.wang`。
+自引用类型（如树节点、双向关系）可直接写 `class Node { children: List<Node>; }`：检查器先登记类型名再解析字段类型，因此 `List<Node>` / `Node` 字段在同类内可见。示例见 `examples/MemoryModel.wang`。
 
 #### 5.3.1 接口 `interface` 与 `implements`
 
@@ -613,7 +613,7 @@ pub var shared: int = 0;     // 跨模块可见
 
 `byte[]`（`bytes`）全局的默认值是有效的空缓冲区。即使稍后会显式赋值，较早取得的视图也仍指向原来的空缓冲区。空缓冲区没有第一个元素；`Bytes.TryGetOption` 返回 `None`，而不是 `Some(0)`。这不表示 `memview` 自身可以省略初始化。见[批次查询示例](../tests/F2GlobalBufferQuery.test.wang)。
 
-菱形导入中的依赖现在总是先于两个导入者初始化。如果之前先读到共享依赖标量的默认值 `0`，现在会读到其初始化值（例如 `7`）。源码归档采用同一规则。
+菱形导入中的依赖现在总是先于两个导入者初始化。如果之前先读到共享依赖标量的默认值 `0`，现在会读到其初始化值（例如 `7`）。源码检查/运行与 `WANGWBC1` 构建采用同一规则。
 
 已有合法的标量默认值仍可早读。检查不将辅助函数中的写入视为初始化证明，也不推断动态派发、外部/异步效果；宜明确先初始化或将读取移到装载后。
 
@@ -886,7 +886,7 @@ fn label(value: Option<bool>) -> string {
 
 除下文明确支持的普通类字段外，本切片只支持显式初始化的局部值和普通同步 Wang 函数的参数与返回值。VM 内联存放描述、载荷和判别状态，不分配 Optional 堆对象。既有 32 位及以下的 Option 在原生端仍用一个 8 字节内部调用槽（`Option<bool>` 的 0/2/3 编码不变）；`Option<int64>` 和 `Option<uint64>` 都不占用任何载荷位，用独立的存在标记，Windows x64 原生内部复用 128 位寄存器载体。两者都不是外部 ABI 或紧密数组布局。全局、未明确支持的字段、集合、`any`、泛型擦除、异步/任务与 FFI 均不接受此类型；宽载体也不可用于未特化的泛型函数体。嵌套或任意载荷的 Optional 与 Channel 缺失结果迁移仍未实现。
 
-普通非泛型 `class` 的直接字段可显式保存 `Option<bool>`、`Option<int32>` 或 `Option<uint32>`。构造时必须写出类型匹配的值；`Option.None()` 与 `Option.Some(false)` 或 `Option.Some(0)` 不同。读取和普通字段赋值保留完整的单槽标签与载荷；`Reflect.New` 和 `Reflect.FieldSet` 不会为该字段填默认值或绕过类型。ABI 2 含源码重检，不保存活对象；热状态迁移、值结构字段及浮点、其他整数宽度和引用型载荷仍不支持此字段规则。普通类或接口引用字段的反射赋值也不能绕过非空与名义类型检查。在 VM 中，动态写入要求实际值属于该字段声明的类，或实现该确切接口；Windows 原生只保留已检查的具体接收者和字面字段路径。
+普通非泛型 `class` 的直接字段可显式保存 `Option<bool>`、`Option<int32>` 或 `Option<uint32>`。构造时必须写出类型匹配的值；`Option.None()` 与 `Option.Some(false)` 或 `Option.Some(0)` 不同。读取和普通字段赋值保留完整的单槽标签与载荷；`Reflect.New` 和 `Reflect.FieldSet` 不会为该字段填默认值或绕过类型。当前 `.wanglib` 为 `WANGWBC1` WBC 容器（不保存源码/活对象；旧 ABI 2 源码归档重检已移除）；热状态迁移、值结构字段及浮点、其他整数宽度和引用型载荷仍不支持此字段规则。普通类或接口引用字段的反射赋值也不能绕过非空与名义类型检查。在 VM 中，动态写入要求实际值属于该字段声明的类，或实现该确切接口；Windows 原生只保留已检查的具体接收者和字面字段路径。
 
 普通同步的 `Option<float32>` / `Option<float64>` 也可传递采样值；例如物理查询没有采样时返回 `None`，采样结果为零、负零或 NaN 时返回 `Some`。它们分别复用已有 32 位载荷加标签、64 位载荷加独立标签的内部载体，匹配后恢复原宽度和受支持的位表示，不改变 `Math.Float32ToBits` / `Math.Float64ToBits` 的现行 NaN 规范化。两个 `None` 相等，`None` 与 `Some` 不相等；两个 `Some` 按已有浮点相等规则比较（正负零相等，NaN 与自身不相等）。需要明确宽度时，用类型上下文或先生成已标注宽度的浮点值。此切片不拓宽 `Result`、存储、引用权限、泛型擦除、任务或外部 ABI。
 
@@ -925,7 +925,7 @@ fn double_digit(input: Result<int8, uint16>) -> Result<uint32, uint16> {
 }
 ```
 
-也可以直接写 `return Result.Ok(Result.Try(input));`。两条分支都退出当前函数并清理局部变量；`Ok` 按返回类型编码，可以保持原类型，或用通常的同符号整数无损拓宽，例如 `int8` 到 `int32`。错误臂仍必须是完全相同的类型。不支持后缀 `?`、普通调用实参中的传播、其他表达式嵌套、隐式错误类型转换、异步函数或已检查的任务清理/挂起路径。导入同名模块时，其 `Result.Try` 仍是普通限定调用。
+也可以直接写 `return Result.Ok(Result.Try(input));`。两条分支都退出当前函数并清理局部变量；`Ok` 按返回类型编码，可以保持原类型，或用通常的同符号整数无损拓宽，例如 `int8` 到 `int32`。错误臂仍必须是完全相同的类型。支持后缀 `?` 作为 `Result.Try(expr)` 的语法糖，但同样只允许整个局部初始化式或 `return Result.Ok(...)` 的直接载荷；不支持普通调用实参中的传播、其他表达式嵌套、隐式错误类型转换、异步函数或已检查的任务清理/挂起路径。导入同名模块时，其 `Result.Try` 仍是普通限定调用。
 
 如果 `Result.Try` 的输入直接调用普通 Wang 函数，且能证明被调用方只读取整数 `rc` / `arc` 的标量值，内联 `Rc.New`、`Arc.New` 或局部句柄的 `Clone()` 临时值会在该调用结束时释放，再走 Ok 或 Error 分支。无法证明临时借用时会报 `E_RESULT_TEMP_BORROW`；如果被调用方只借用句柄，可先把它绑定到局部变量，按原有作用域管理。此规则不扩大普通调用、外部调用或逃逸句柄的所有权保证。
 
@@ -1167,7 +1167,7 @@ fn main() {
 
 - `Task.Launch` 接受模块级函数引用；匿名闭包尚未支持。
 - native 的 `join()` 会占用当前 worker；在并行度为 1 的池里，协程 join 自己启动的另一个协程会死锁。主流程 join 不受影响。
-- Channel registry 目前不回收；长期运行且频繁创建通道的进程需要复用通道或等待后续 GC 集成。
+- Channel registry 目前不自动回收；长期运行且频繁创建通道的进程应复用/关闭通道，后续提供显式释放或容量上限，不依赖 GC。
 - Cranelift `build-bin` 已原生 lowering `Channel` / `Task` / `Cancellation` 与 `Task.Launch`（见 [`aot-cranelift.md`](aot-cranelift.md)）。不支持的语言构造必须报错，不能通过 VM 回退掩盖。
 
 ## 13. 异步 async/await
@@ -1260,13 +1260,13 @@ error: `await` is only allowed inside an `async fn`
 
 ### 15.1 现状（截至 2026-12-06 构建实测）
 
-当前运行时容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理：无环垃圾在最后一个强引用释放时即时析构。S0 已拆除 trial-deletion 循环收集器、4096 次分配阈值自动清扫与 `gc.collect` 内置函数；运行时不扫描栈/堆引用、不做 mark-sweep、不移动或压缩对象。互相引用形成的环是设计内泄漏，存活至进程结束；环策略属后续所有权/arena 切片。
+当前运行时容器 / 对象经 `Rc<RefCell<..>>` 引用计数管理：无环对象在最后一个强引用释放时即时析构。Wang 没有 tracing GC、mark-sweep、对象移动/压缩或 `gc.collect` API；互相引用形成的环是设计内泄漏，存活至进程结束，需要用 `weak<T>` / 帧 arena / 所有权检查断环。
 
 ### 15.2 目标模型（`[planned]`）
 
 目标方向：值类型 + 所有权 / 借用 + 显式堆 / arena 分配；栈上值类型按值拷贝，arena 随区域整体释放，heap 对象按所有权释放。引用计数仅作为过渡实现，长期由该模型取代。
 
-> 规格：[`../openspec/specs/ownership-memory/spec.md`](../openspec/specs/ownership-memory/spec.md)。当前不具备 tracing GC，也不宣称自动回收全部对象。
+> 规格：[`../openspec/specs/ownership-memory/spec.md`](../openspec/specs/ownership-memory/spec.md)。Wang 明确不提供 tracing GC，也不宣称自动回收全部对象。
 
 ## 16. 当前未实现 / 半实现清单
 
@@ -1424,7 +1424,7 @@ fn main() {
 
 `Simd.LoadFloat32(bytes, int32)` 和 `Simd.StoreFloat32(bytes, int32, float32x4)` 读写连续的 16 个小端字节，无对齐要求。读取复制向量，直接再写回保留四路原始位模式，包括 NaN 载荷。负偏移或范围不足会报错，不部分写入；缓冲区必须是具体 `bytes`，不支持裸指针、`memview` 或 `any`。
 
-检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。通道读取的下标是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权，`.wanglib` 重载也会复查。
+检查器将真实的 `Simd` 原语解析为 VM 与 Cranelift 共用的类型化指令。通道读取的下标是检查期立即数，其余运行时参数从左到右各求值一次。模块别名同名不等于调用原语。真实调用要求 `Simd` 模块授权；`WANGWBC1` 归档在检查/构建期同样要求该授权，并在 section 9 记录所需 capability、在 section 10 记录构建 profile 策略快照，受限 VM 与 Embed 在装载前按宿主策略与归档策略重验；静态路径清单（section 12）与宿主 manifest `host_policy` 预安装检查（`HostPolicy` / `wang_host_run_with_policy` / `wang_host_session_create_with_policy`）已落地；`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 已提供模块 allow-list 准入（见 `module-gating` M7）。
 
 向量不能存入类或值结构字段、全局、集合、泛型、`any`，不能通过接口、任务槽、入口或 extern 签名传递。自定义数值记录使用 §5.3 的 `struct`，它和向量有不同的布局与运算规则。需要持久保存大量整数向量时，用 [soa 分列存储](soa.md) 或 [Simd.Load / Store](stdlib.md) 访问小端字节窗口。
 

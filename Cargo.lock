@@ -2124,7 +2124,6 @@ dependencies = [
 name = "wang-embed"
 version = "1.0.0"
 dependencies = [
- "serde_json",
  "sha2",
  "wang-core",
 ]
@@ -2133,6 +2132,7 @@ dependencies = [
 name = "wang-host"
 version = "1.0.0"
 dependencies = [
+ "sha2",
  "wang-core",
 ]
 

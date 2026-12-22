@@ -26,4 +26,4 @@ pwsh -NoProfile -File ./scripts/integrate-features.ps1 -Lanes 'feat/packet-codec
 
 对单一干净候选记录完整提交 SHA、审查结果和对应范围的实测证据。开发阶段用局部组；Windows 功能和重构全部落地后才跑整仓 Stable／Deep，Windows 签收后才启动 Kiri 与其他平台。存在远端分歧时先集成上游再复验；仅正常快进或按保护分支流程合并，不触发 Actions。
 
-日常验证不启用 GitHub Actions。Linux 使用本地 Kiri/Docker；Darwin 必须由真实 macOS 环境验证，不能用 Linux 容器替代。主线合并不是发布；标签、市场与独立二方库仍按各自授权处理。
+日常验证不启用 GitHub Actions。Linux 使用本地 Kiri/Docker；Darwin 必须由真实 macOS 环境验证，不能用 Linux 容器替代。主线合并不是发布；按长期授权，门禁通过后可自动 commit/push、打标签与发布，独立二方库同授权处理，凭据不入库。

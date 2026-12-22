@@ -15,35 +15,7 @@ fn check_report_size(bytes: u64, kind: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn commit(
-    path: &Path,
-    report: &[u8],
-    publish: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
-    // A report published today must be eligible for rollback on the next build.
-    check_report_size(report.len() as u64, "new")
-        .map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
-    let (mut file, previous) =
-        reserve(path, None).map_err(|err| format!("cannot prepare {}: {err}", path.display()))?;
-    if previous.as_deref() == Some(report) {
-        // Keep the reservation through publication even if the report did
-        // not change (a source-only update is common).
-        return publish();
-    }
-    let result = overwrite(&mut file, report)
-        .map_err(|err| format!("cannot write {}: {err}", path.display()))
-        .and_then(|()| publish());
-    let Err(primary) = result else { return Ok(()) };
-
-    match restore(path, file, previous.as_deref()) {
-        Ok(()) => Err(primary),
-        Err(err) => Err(format!(
-            "{primary}; additionally cannot restore {}: {err}",
-            path.display()
-        )),
-    }
-}
-
+#[cfg(windows)]
 fn restore(path: &Path, mut file: File, previous: Option<&[u8]>) -> io::Result<()> {
     let result = match previous {
         Some(bytes) => overwrite(&mut file, bytes),

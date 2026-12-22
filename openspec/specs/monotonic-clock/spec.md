@@ -13,7 +13,7 @@ Documents the existing checked monotonic microsecond clock and its verified defa
 #### Scenario: Ordinary clock calls execute on the default PE
 
 - **WHEN** a checked ordinary Wang program reads the clock repeatedly before and after a sleep
-- **THEN** the source VM, rechecked archive VM and fresh default Windows x64 PE report nondecreasing readings and an advance after sleep.
+- **THEN** the source VM, WBC archive runtime and fresh default Windows x64 PE report nondecreasing readings and an advance after sleep.
 
 ### Requirement: Private and allocation-free Windows clock
 

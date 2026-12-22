@@ -41,7 +41,7 @@ impl Prepared {
         let compiler = Compiler::capture()?;
         let stage = Stage::reserve()?;
         let runtime = compiler.compile(
-            &stage.0.join("base"), target, &hosted_runtime_source(target, ""),
+            &stage.0.join("base"), target, &hosted_runtime_source(target),
         )?;
         let types = compiler.compile(&stage.0.join("types"), target, &hosted_runtime_types())?;
         if !compiler.is_current() { return Err(unavailable("compiler changed during preparation")); }

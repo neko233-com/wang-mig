@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -43,7 +46,7 @@ fn run(program: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn source_archive_and_actual_default_pe_have_the_same_golden_binary32_cast_bits() {
+fn wbc_archive_and_actual_default_pe_have_the_same_golden_binary32_cast_bits() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let wang = env!("CARGO_BIN_EXE_wang");
@@ -58,12 +61,10 @@ fn source_archive_and_actual_default_pe_have_the_same_golden_binary32_cast_bits(
     assert_eq!(source.stdout, expected);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "cast.wanglib"]);
+    support::wbc_archive(dir, "main.wang", "cast.wanglib");
     let archive = run(wang, dir, &["run", "cast.wanglib"]);
     assert_eq!(archive.stdout, expected);
-    let notice = std::str::from_utf8(&archive.stderr).unwrap();
-    assert!(notice.starts_with("[wanglib] installed main "), "{archive:?}");
-    assert_eq!(notice.lines().count(), 1, "{archive:?}");
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 
     run(wang, dir, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     let native = dir.join("native");

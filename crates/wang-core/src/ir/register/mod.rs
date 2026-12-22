@@ -2,14 +2,17 @@
 mod lower;
 mod verify;
 
+pub(crate) use lower::compile_global_inits;
+
 use crate::ast::{BinOp, UnOp};
 use crate::checker::{CheckedProject, FnDef};
 use crate::ir::{Body, Integer};
-use crate::types::IntTy;
+use crate::layout::ValueFieldKind;
+use crate::types::{FloatTy, InlineSum, InlineVariant, IntTy};
 use crate::{Span, Type, Value};
 
 const MAX_REGISTERS: usize = 128;
-const MAX_OPS: usize = 512;
+const MAX_OPS: usize = 4096;
 const MAX_ARGS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -17,7 +20,21 @@ const MAX_ARGS: usize = 16;
 pub enum Kind {
     /// Source width and signedness, independent of the VM word's storage width.
     Integer(Integer),
+    /// Binary64 scalar. Binary32 is explicitly widened/lowered through casts;
+    /// it has no register kind in this first WBC scalar contract.
+    Float(FloatTy),
     Bool,
+    /// UTF-8 字符串引用；跨 WBC 边界以宿主驻留句柄承载。
+    Str,
+    /// 其他宿主引用（集合 / 字节串等）；WBC 中统一为 Ref 寄存器。
+    Ref,
+    /// Closed named value enum. The register carries its canonical tag/payload
+    /// word; the source checker proves the nominal declaration identity.
+    PayloadEnum,
+    /// Checked inline Option/Result carrier; WBC carries it as a host handle.
+    InlineSum,
+    /// No value; only valid as a void call/builtin result or method result.
+    Void,
 }
 
 impl Kind {
@@ -27,8 +44,36 @@ impl Kind {
         match ty {
             Type::Int(width) => Some(Self::Integer(Integer::Signed(*width))),
             Type::LitInt(_) => Some(Self::SIGNED64),
+            Type::LitFloat(_) => Some(Self::Float(FloatTy::F64)),
             Type::UInt(width) => Some(Self::Integer(Integer::Unsigned(*width))),
+            Type::Float(FloatTy::F32) => Some(Self::Float(FloatTy::F32)),
+            Type::Float(FloatTy::F64) => Some(Self::Float(FloatTy::F64)),
             Type::Bool => Some(Self::Bool),
+            Type::Enum(_) => Some(Self::Integer(Integer::Signed(IntTy::I64))),
+            Type::PayloadEnum(_) => Some(Self::PayloadEnum),
+            Type::InlineSum(_) | Type::RcOption(_) => Some(Self::InlineSum),
+            Type::Str => Some(Self::Str),
+            Type::Any | Type::Fn(_, _) => Some(Self::Ref),
+            Type::Rc(_) | Type::Arc(_) | Type::Weak(_) => Some(Self::Ref),
+            Type::Struct(_) => Some(Self::Ref),
+            Type::Bytes
+            | Type::MemView
+            | Type::Int32x4
+            | Type::Float32x4
+            | Type::Array(_)
+            | Type::List(_)
+            | Type::ReadOnlyList(_)
+            | Type::Map(_, _)
+            | Type::ReadOnlyMap(_, _)
+            | Type::Set(_)
+            | Type::ReadOnlySet(_)
+            | Type::Queue(_)
+            | Type::Json
+            | Type::Task
+            | Type::TaskResult(_)
+            | Type::Cancellation
+            | Type::Channel(_) => Some(Self::Ref),
+            Type::Void => Some(Self::Void),
             _ => None,
         }
     }
@@ -36,21 +81,37 @@ impl Kind {
     pub fn ty(self) -> Type {
         match self {
             Self::Integer(width) => width.ty(),
+            Self::Float(width) => Type::Float(width),
             Self::Bool => Type::Bool,
+            Self::Str => Type::Str,
+            Self::Ref => Type::Any,
+            Self::PayloadEnum => Type::Any,
+            Self::InlineSum => Type::Any,
+            Self::Void => Type::Void,
         }
     }
 
     fn integer(self) -> Option<Integer> {
         match self {
             Self::Integer(width) => Some(width),
-            Self::Bool => None,
+            Self::Float(_)
+            | Self::Bool
+            | Self::Str
+            | Self::Ref
+            | Self::PayloadEnum
+            | Self::InlineSum
+            | Self::Void => None,
         }
     }
 
     pub(crate) fn canonical(self, bits: i64) -> bool {
         match self {
             Self::Integer(width) => width.wrap(bits) == bits,
+            // The register carries the exact IEEE-754 bit pattern, including
+            // signed zero and NaN payloads. There is no integer-style range.
+            Self::Float(_) => true,
             Self::Bool => matches!(bits, 0 | 1),
+            Self::Str | Self::Ref | Self::PayloadEnum | Self::InlineSum | Self::Void => false,
         }
     }
 
@@ -58,6 +119,8 @@ impl Kind {
         let bits = match (self, value) {
             (Self::Integer(Integer::Signed(_)), Value::Int(n)) => *n,
             (Self::Integer(Integer::Unsigned(_)), Value::UInt(n)) => *n as i64,
+            (Self::Float(FloatTy::F32), Value::Float(n)) => i64::from((*n as f32).to_bits()),
+            (Self::Float(FloatTy::F64), Value::Float(n)) => n.to_bits() as i64,
             (Self::Bool, Value::Bool(p)) => i64::from(*p),
             _ => return None,
         };
@@ -65,10 +128,16 @@ impl Kind {
     }
 
     pub(crate) fn value(self, bits: i64) -> Option<Value> {
+        if matches!(self, Self::Str | Self::PayloadEnum | Self::InlineSum) {
+            return None;
+        }
         self.canonical(bits).then(|| match self {
             Self::Integer(Integer::Signed(_)) => Value::Int(bits),
             Self::Integer(Integer::Unsigned(_)) => Value::UInt(bits as u64),
+            Self::Float(FloatTy::F32) => Value::Float(f64::from(f32::from_bits(bits as u32))),
+            Self::Float(FloatTy::F64) => Value::Float(f64::from_bits(bits as u64)),
             Self::Bool => Value::Bool(bits != 0),
+            Self::Str | Self::Ref | Self::PayloadEnum | Self::InlineSum | Self::Void => unreachable!(),
         })
     }
 }
@@ -89,6 +158,181 @@ pub enum Op {
     Statement(Span),
     EndStatement,
     Const(Reg, i64),
+    /// 字符串字面量（仅纯文本段；插值由各自 lowering 处理或拒绝）。
+    StrConst(Reg, Box<str>),
+    /// 字节串字面量（`b"..."`）。
+    BytesConst(Reg, Box<[u8]>),
+    /// 分配一个类实例（按镜像类型句柄创建）。
+    NewObj {
+        dst: Reg,
+        key: Box<str>,
+        span: Span,
+    },
+    /// 生成模块级函数值（引用类型；WBC 中编码为方法句柄）。
+    FnRef {
+        dst: Reg,
+        module: usize,
+        name: Box<str>,
+        span: Span,
+    },
+    /// 启动 Task：`func` 是函数值寄存器，`args` 是工作参数。
+    TaskLaunch {
+        dst: Reg,
+        func: Reg,
+        args: Box<[Reg]>,
+        token: Option<Reg>,
+        span: Span,
+    },
+    /// 读取模块级全局变量。
+    GlobalGet {
+        dst: Reg,
+        module: usize,
+        name: Box<str>,
+        span: Span,
+    },
+    /// 写入模块级全局变量。
+    GlobalSet {
+        module: usize,
+        name: Box<str>,
+        input: Reg,
+        span: Span,
+    },
+    /// Pack a named payload enum's canonical tag/payload word.
+    PayloadPack {
+        dst: Reg,
+        input: Option<Reg>,
+        tag_word: i64,
+        mask: i64,
+        span: Span,
+    },
+    /// Test a named payload enum word against one declared case tag.
+    PayloadTest {
+        dst: Reg,
+        input: Reg,
+        tag_word: i64,
+        mask: i64,
+        span: Span,
+    },
+    /// Extract a declared payload lane from a matched named payload enum word.
+    PayloadExtract {
+        dst: Reg,
+        input: Reg,
+        mask: i64,
+        span: Span,
+    },
+    /// Construct a checked inline Option/Result value.
+    InlineSumPack {
+        dst: Reg,
+        variant: InlineVariant,
+        layout: InlineSum,
+        input: Option<Reg>,
+        span: Span,
+    },
+    /// Test whether an inline sum carries the requested variant.
+    InlineSumVariant {
+        dst: Reg,
+        input: Reg,
+        variant: InlineVariant,
+        layout: InlineSum,
+        span: Span,
+    },
+    /// Extract the payload of a matched inline sum variant.
+    InlineSumPayload {
+        dst: Reg,
+        input: Reg,
+        variant: InlineVariant,
+        layout: InlineSum,
+        span: Span,
+    },
+    /// Structural equality of two checked inline sums of the same layout.
+    InlineSumEquals {
+        dst: Reg,
+        left: Reg,
+        right: Reg,
+        layout: InlineSum,
+        span: Span,
+    },
+    /// Fixed-width integer shift with a checked compile-time count.
+    IntegerShift {
+        dst: Reg,
+        input: Reg,
+        operation: crate::ir::IntegerShiftOp,
+        integer: Integer,
+        count: u8,
+        span: Span,
+    },
+    /// Widen a checked binary32 carrier to binary64 without changing value bits.
+    FloatWiden {
+        dst: Reg,
+        input: Reg,
+    },
+    /// Write one inline fixed-array element of a value record.
+    RecordSetLane {
+        base: Reg,
+        owner: Box<str>,
+        field: Box<str>,
+        lane: u8,
+        kind: ValueFieldKind,
+        input: Reg,
+        span: Span,
+    },
+    /// Read one inline fixed-array element of a value record.
+    RecordGetLane {
+        dst: Reg,
+        base: Reg,
+        owner: Box<str>,
+        field: Box<str>,
+        lane: u8,
+        kind: ValueFieldKind,
+        span: Span,
+    },
+    /// Read a checked runtime inline fixed-array element of a value record.
+    RecordGetLaneDynamic {
+        dst: Reg,
+        base: Reg,
+        index: Reg,
+        owner: Box<str>,
+        field: Box<str>,
+        kind: ValueFieldKind,
+        span: Span,
+    },
+    /// 读取类字段。
+    GetField {
+        dst: Reg,
+        base: Reg,
+        owner: Box<str>,
+        field: Box<str>,
+        span: Span,
+    },
+    /// 写入类字段。
+    SetField {
+        base: Reg,
+        owner: Box<str>,
+        field: Box<str>,
+        input: Reg,
+        span: Span,
+    },
+    /// 直接调用类方法；`args[0]` 是 receiver。
+    CallMethod {
+        dst: Reg,
+        key: Box<str>,
+        args: Box<[Reg]>,
+        span: Span,
+    },
+    /// 接口方法动态分发；`args[0]` 是 receiver。
+    CallInterface {
+        dst: Reg,
+        key: Box<str>,
+        args: Box<[Reg]>,
+        span: Span,
+    },
+    /// 宿主内置调用（字符串/集合等）；`args[0]` 为 receiver。
+    Builtin {
+        dst: Reg,
+        builtin: u32,
+        args: Box<[Reg]>,
+        span: Span,
+    },
     Copy(Reg, Reg),
     /// Explicit integer cast. Both widths and signedness come from the verified
     /// register kinds, not from the containing expression's expected type.
@@ -150,6 +394,7 @@ pub enum Op {
         span: Span,
     },
     Return(Reg),
+    ReturnVoid,
 }
 
 #[derive(Debug)]
@@ -166,7 +411,7 @@ pub(crate) struct Program {
 pub struct ScalarRegisterGraph<'a>(&'a Program);
 
 impl<'a> ScalarRegisterGraph<'a> {
-    pub(super) fn new(program: &'a Program) -> Self {
+    pub(crate) fn new(program: &'a Program) -> Self {
         Self(program)
     }
 
@@ -192,10 +437,17 @@ impl ScalarRegisterGraph<'_> {
     /// graph. Merely importing the same module elsewhere in the caller is
     /// not evidence about this call site.
     pub fn proves_direct_source_file_call(
-        &self, project: &CheckedProject, caller: usize, pc: usize,
+        &self,
+        project: &CheckedProject,
+        caller: usize,
+        pc: usize,
     ) -> bool {
-        let Some(Op::Call { module, name, source_file: Some((owner, alias)), .. }) =
-            self.0.ops.get(pc)
+        let Some(Op::Call {
+            module,
+            name,
+            source_file: Some((owner, alias)),
+            ..
+        }) = self.0.ops.get(pc)
         else {
             return false;
         };
@@ -204,55 +456,111 @@ impl ScalarRegisterGraph<'_> {
 }
 
 fn source_file_call_matches(
-    project: &CheckedProject, caller: usize, module: usize, alias: &str, name: &str,
+    project: &CheckedProject,
+    caller: usize,
+    module: usize,
+    alias: &str,
+    name: &str,
 ) -> bool {
-    let (Some(source), Some(target)) = (project.modules.get(caller), project.modules.get(module)) else {
+    let (Some(source), Some(target)) = (project.modules.get(caller), project.modules.get(module))
+    else {
         return false;
     };
     caller != module
-        && source.id == caller && target.id == module
-        && !source.is_dep && !target.is_dep
-        && !source.ambiguous_link_target && !target.ambiguous_link_target
+        && source.id == caller
+        && target.id == module
+        && !source.is_dep
+        && !target.is_dep
+        && !source.ambiguous_link_target
+        && !target.ambiguous_link_target
         && source.package_root == target.package_root
         && source.source_file_aliases.contains(alias)
         && source.aliases.get(alias) == Some(&module)
         && !source.package_imports.iter().any(|(_, id)| *id == module)
-        && project.functions.get(&format!("m{module}::{name}")).is_some_and(|f| {
-            f.is_pub && f.module == module && f.name == name && signature(f).is_some()
-        })
+        && project
+            .functions
+            .get(&format!("m{module}::{name}"))
+            .is_some_and(|f| {
+                f.is_pub && f.module == module && f.name == name && signature(f).is_some()
+            })
+}
+
+/// 类方法键 `m{module}::{Class}::{method}` → 归属类型键 `m{module}::{Class}`。
+pub(crate) fn method_owner_key(f: &FnDef) -> Option<String> {
+    let rest = f.key.strip_prefix(&format!("m{}::", f.module))?;
+    let (owner, method) = rest.rsplit_once("::")?;
+    if method.is_empty() || owner.is_empty() {
+        return None;
+    }
+    if f.name != format!("{}.{}", owner, method) {
+        return None;
+    }
+    Some(format!("m{}::{}", f.module, owner))
+}
+
+pub(crate) fn is_class_method(f: &FnDef) -> bool {
+    method_owner_key(f).is_some()
+}
+
+fn is_scalar_annotation(name: &str) -> bool {
+    // Reflection/effect annotations are metadata only for the scalar graph;
+    // determinism replay and generic specialization keep their dedicated paths.
+    !matches!(name, "Deterministic" | "Specialize")
 }
 
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
-    if !f.annotations.is_empty() {
+    if f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name)) {
         return None;
     }
     scalar_signature(f)
 }
 
+fn entry_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+    if f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name)) {
+        return None;
+    }
+    scalar_signature_allow_main(f)
+}
+
 fn scalar_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
-    if f.is_extern
-        || f.is_async
-        || f.body.is_none()
-        || f.name == "main"
+    if f.name == "main" {
+        return None;
+    }
+    scalar_signature_allow_main(f)
+}
+
+fn scalar_signature_allow_main(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+    let top_level = f.key == format!("m{}::{}", f.module, f.name);
+    let method = is_class_method(f);
+    if (!f.is_extern && f.body.is_none())
         || !f.type_params.is_empty()
-        || f.generic_instance.is_some()
         || !f.take_params.is_empty()
-        || !f.mutable_params.is_empty()
-        || f.params.len() > MAX_ARGS
-        || f.key != format!("m{}::{}", f.module, f.name)
+        || (!f.mutable_params.is_empty()
+            && !f.mutable_params.iter().all(|&i| {
+                matches!(f.params.get(i), Some((_, Type::MemView)))
+            }))
+        || f.params.len() + usize::from(method) > MAX_ARGS
+        || (!top_level && !method)
     {
         return None;
     }
-    let params = f
-        .params
-        .iter()
-        .map(|(_, ty)| Kind::of(ty))
-        .collect::<Option<Vec<_>>>()?;
+    let mut params = Vec::with_capacity(f.params.len() + usize::from(method));
+    if method {
+        params.push(Kind::Ref);
+    }
+    for (_, ty) in &f.params {
+        params.push(Kind::of(ty)?);
+    }
     Some((params, Kind::of(&f.ret)?))
 }
 
 pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
     compile_with_signature(project, f, body, signature(f)?)
+}
+
+/// Compile the executable entry (`main`), which ordinary library compilation excludes.
+pub(crate) fn compile_entry(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
+    compile_with_signature(project, f, body, entry_signature(f)?)
 }
 
 /// Deliberately not cached in the ordinary register slot: annotation support
@@ -288,9 +596,27 @@ fn compile_with_signature(
     }
     // Cache only a local property of verified code. Resolving bodies here
     // would re-enter the OnceLock for a self or mutually recursive call.
-    // Keep casts on the regular scalar invocation in this first tier.
-    program.direct_leaf = !program.ops.iter()
-        .any(|op| matches!(op, Op::Call { .. } | Op::CastInteger { .. }));
+    // Direct register leaves contain only the word-frame executor's
+    // numeric/control-flow subset (no calls, casts, globals or host ops).
+    program.direct_leaf = program.ops.iter().all(|op| {
+        matches!(
+            op,
+            Op::Statement(_)
+                | Op::EndStatement
+                | Op::Const(..)
+                | Op::Copy(..)
+                | Op::Unary { .. }
+                | Op::Binary { .. }
+                | Op::If { .. }
+                | Op::Jump(_)
+                | Op::RangeStart { .. }
+                | Op::RangeCheck { .. }
+                | Op::WhileHead { .. }
+                | Op::WhileCheck { .. }
+                | Op::LoopNext { .. }
+                | Op::Return(_)
+        )
+    });
     Some(program)
 }
 
@@ -298,6 +624,64 @@ fn compile_with_signature(
 mod tests {
     use super::*;
     use crate::driver::build_sources;
+
+    #[test]
+    fn payload_ops_verify_declared_lane_and_reject_forged_shapes() {
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
+        let make = || Program {
+            direct_leaf: false,
+            params: 0,
+            kinds: Box::new([
+                Kind::PayloadEnum,
+                Kind::Bool,
+                Kind::Integer(Integer::Signed(IntTy::I32)),
+                Kind::PayloadEnum,
+            ]),
+            ops: Box::new([
+                Op::Const(Reg(1), 1),
+                Op::PayloadPack {
+                    dst: Reg(0),
+                    input: None,
+                    tag_word: (1i64) << 32,
+                    mask: -1,
+                    span: Span::default(),
+                },
+                Op::PayloadTest {
+                    dst: Reg(1),
+                    input: Reg(0),
+                    tag_word: (1i64) << 32,
+                    mask: -1,
+                    span: Span::default(),
+                },
+                Op::PayloadExtract {
+                    dst: Reg(2),
+                    input: Reg(0),
+                    mask: 0xffff_ffff,
+                    span: Span::default(),
+                },
+                Op::Copy(Reg(3), Reg(0)),
+                Op::Return(Reg(3)),
+            ]),
+            result: Kind::PayloadEnum,
+        };
+        assert!(make().verify(&project));
+        let mut bad_tag = make();
+        if let Op::PayloadPack { tag_word, .. } = &mut bad_tag.ops[1] {
+            *tag_word = 0;
+        }
+        assert!(!bad_tag.verify(&project));
+        let mut bad_lane = make();
+        bad_lane.kinds[1] = Kind::Integer(Integer::Signed(IntTy::I32));
+        assert!(!bad_lane.verify(&project));
+        let mut bad_extract = make();
+        bad_extract.kinds[2] = Kind::Bool;
+        assert!(!bad_extract.verify(&project));
+        let mut bad_dst = make();
+        bad_dst.kinds[3] = Kind::Integer(Integer::Signed(IntTy::I64));
+        bad_dst.result = Kind::Integer(Integer::Signed(IntTy::I64));
+        assert!(!bad_dst.verify(&project));
+    }
 
     #[test]
     fn native_scalar_cfg_view_requires_this_checked_body_instance() {
@@ -310,8 +694,14 @@ mod tests {
         let cached = crate::ir::register_program(&first, f).unwrap();
         assert!(std::ptr::eq(current.instructions(), cached.ops.as_ref()));
         assert!(crate::ir::checked_scalar_register_graph(&next, f).is_none());
-        assert!(crate::ir::checked_scalar_register_graph(&first, &next.functions["m0::scalar"]).is_none());
-        assert!(crate::ir::checked_scalar_register_graph(&next, &next.functions["m0::scalar"]).is_some());
+        assert!(
+            crate::ir::checked_scalar_register_graph(&first, &next.functions["m0::scalar"])
+                .is_none()
+        );
+        assert!(
+            crate::ir::checked_scalar_register_graph(&next, &next.functions["m0::scalar"])
+                .is_some()
+        );
     }
 
     #[test]
@@ -377,10 +767,11 @@ mod tests {
             }
             fn main() {}
         "#;
-        let project =
-            build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let function = &project.functions["m0::choose"];
-        let body = crate::ir::executable_body(&project, function).unwrap().unwrap();
+        let body = crate::ir::executable_body(&project, function)
+            .unwrap()
+            .unwrap();
         let make = || {
             let (params, result) = signature(function).unwrap();
             lower::compile(&project, function, body, params, result).unwrap()
@@ -631,16 +1022,29 @@ mod tests {
                 params,
                 kinds: Box::new([from, result]),
                 ops: Box::new([
-                    Op::CastInteger { dst: Reg(1), input: Reg(0) },
+                    Op::CastInteger {
+                        dst: Reg(1),
+                        input: Reg(0),
+                    },
                     Op::Return(Reg(1)),
                 ]),
                 result,
-            }.verify(&project)
+            }
+            .verify(&project)
         };
         assert!(check(1, input, result));
-        assert!(!check(0, input, result), "an uninitialized source is not a cast operand");
-        assert!(!check(1, Kind::Bool, result), "Bool is not an integer source");
-        assert!(!check(1, input, Kind::Bool), "Bool is not an integer destination");
+        assert!(
+            !check(0, input, result),
+            "an uninitialized source is not a cast operand"
+        );
+        assert!(
+            !check(1, Kind::Bool, result),
+            "Bool is not an integer source"
+        );
+        assert!(
+            !check(1, input, Kind::Bool),
+            "Bool is not an integer destination"
+        );
     }
 
     #[test]

@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
 use wang_core::{
-    driver::{build_script, build_sources},
-    manifest::{Manifest, Project},
-    parser::ScriptInput,
-    wanglib, BufferHost, CheckedProject, Diagnostic, Vm,
+    driver::build_sources,
+    BufferHost, CheckedProject, Diagnostic, Vm,
 };
 
 const READY: &str = include_str!("../../../tests/fixtures/ColdInitializationOpaqueReady.wang");
@@ -49,7 +47,7 @@ fn run(program: Arc<CheckedProject>, exact: &str) {
 }
 
 #[test]
-fn opaque_cold_interface_refuses_before_ready_and_runs_afterward_in_source_and_abi2() {
+fn opaque_cold_interface_refuses_before_ready_and_runs_afterward_in_source() {
     let source = too_early(ROOT.trim_end());
     let issue = only_error(
         &source,
@@ -66,37 +64,7 @@ fn opaque_cold_interface_refuses_before_ready_and_runs_afterward_in_source_and_a
         + 1;
     assert!(issue.notes[0].contains(&format!(":{callee_line}:")));
 
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let project = Project {
-        entry: root.join("opaque-init-probe.wang"),
-        root,
-        manifest: Manifest::synthetic("opaque-init-probe", "opaque-init-probe.wang"),
-        single_file: true,
-    };
-    let (build, _) = build_script(&project, None, READY.into(), ScriptInput::None).unwrap();
-    let good = wanglib::encode_for(&build, "server").unwrap();
     run(check(READY).unwrap(), "42\n");
-    run(wanglib::open_bytes(&good).unwrap().program, "42\n");
-
-    // Member provenance stays in the shared checker diagnostic after a
-    // complete valid ABI2 envelope is made to carry the too-early source.
-    let magic = b"WANGLIB\x01";
-    let mut header: wanglib::LibHeader = serde_json::from_slice(&good[magic.len()..]).unwrap();
-    assert_eq!(header.files.len(), 1);
-    header.files[0].source = source;
-    let mut candidate = magic.to_vec();
-    candidate.extend(serde_json::to_vec(&header).unwrap());
-    let error = wanglib::open_embed_archive_diagnostics(&candidate, None)
-        .err()
-        .unwrap();
-    let wanglib::EmbedArchiveOpenError::Checked(errors) = error else {
-        panic!("expected structured checked archive diagnostic, got {error:?}");
-    };
-    let [issue] = errors.as_slice() else {
-        panic!("{errors:?}")
-    };
-    assert_eq!(issue.code.as_deref(), Some("E_GLOBAL_INIT_UNPROVEN_CALL"));
-    assert!(issue.file.as_ref().unwrap().path.ends_with(&header.entry));
 }
 
 #[test]

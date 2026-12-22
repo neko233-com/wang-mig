@@ -56,11 +56,11 @@ The checker MUST preserve the payload type for Rc.New and Arc.New even without a
 
 ### Requirement: R3-ownership-borrow — 所有权、借用与跨模块移交 [planned]
 
-目标契约：MUST 定义所有权转移与借用规则；跨模块（含 `.wanglib` 装载）移交对象时，归属 MUST 明确，不允许悬挂借用跨越模块版本边界。
+目标契约：MUST 定义所有权转移与借用规则；跨模块（含 WBC `.wanglib` 容器装载与宿主句柄）移交对象时，归属 MUST 明确，不允许悬挂借用跨越模块版本边界。
 
 - 依据：MainAgent 产品需求（2026-12-06）；当前无借用检查或所有权语法
 - 约束 1：借用有效期 MUST 可在检查期判定；越界借用 MUST 报诊断而非运行期 panic。
-- 约束 2：跨模块移交规则对齐 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R4/R5 的接管与 ABI 校验。
+- 约束 2：跨模块移交规则对齐 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R4/R5 的代际接管、WBC 句柄表与容器校验。
 - 约束 3：与协程交互时，跨执行流传递的值必须满足可移交约束（参照 [`../coroutines/spec.md`](../coroutines/spec.md) R2 的可拷贝限制演进）。
 
 #### Scenario: R3-ownership-borrow 场景（目标，当前不成立）
@@ -68,9 +68,9 @@ The checker MUST preserve the payload type for Rc.New and Arc.New even without a
 
 ### Requirement: R4-arena-unload — 模块卸载时 arena 整体释放 [planned]
 
-目标契约：模块（含热更卸载、`.wanglib` 替换）持有的 arena MUST 在模块卸载时整体释放；heap 对象按所有权判定是否随模块释放或移交。
+目标契约：模块（含热更卸载、WBC `.wanglib` 整代替换）持有的 arena MUST 在模块卸载时整体释放；heap 对象按所有权判定是否随模块释放或移交。
 
-- 依据：MainAgent 产品需求（2026-12-06）；当前 loader 为全量重解析 + VM 重装，无模块级 arena（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6）；已实现的 `.wanglib` 整包替换靠丢弃旧函数/类型/非热全局 + 引用计数即时释放旧对象（无环部分），不是 arena 整体释放；环对象为设计内泄漏
+- 依据：MainAgent 产品需求（2026-12-06）；当前源码 loader 为全量重解析 + VM 重装，WBC 路径为 `HybridRegistry` 整代方法表改绑/旧代库归档，均无模块级 arena（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R6）；已实现的整代替换靠丢弃/归档旧代方法、全局存储与非热对象 + 引用计数即时释放旧对象（无环部分），不是 arena 整体释放；环对象为设计内泄漏
 - 约束 1：arena 整体释放 MUST 可判定边界，不依赖遍历环引用。
 - 约束 2：`hot var` 保留的值不随模块卸载释放（规则见 hot-reload R2/R5），其归属在新模块重载后重定。
 - 约束 3：卸载后残留的旧模块对象 MUST 被诊断或处置，不允许悬挂指针进入新模块。

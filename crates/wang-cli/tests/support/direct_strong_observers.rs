@@ -32,7 +32,7 @@ fn direct_strong_observers_balance_on_vm_cold_and_native() {
     let vm = run(dir, cli, "run main.wang", false);
     assert_eq!(vm.stdout, b"32\ndirect temporary observers passed\n");
     assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
-    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
+    support::wbc_archive(dir, "main.wang", "app.wanglib");
     let exe = build(dir);
 
     let cold = dir.join("cold");
@@ -44,7 +44,7 @@ fn direct_strong_observers_balance_on_vm_cold_and_native() {
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     let packed = run(&cold, cli, "run app.wanglib", false);
     assert_eq!(packed.stdout, vm.stdout);
-    assert!(support::app_stderr(&packed.stderr, true).is_empty());
+    assert!(packed.stderr.as_slice().is_empty());
     eprintln!(
         "cold SHA-256 {:X}",
         Sha256::digest(fs::read(&archive).unwrap())

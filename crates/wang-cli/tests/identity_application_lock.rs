@@ -18,8 +18,6 @@ use std::{env, fs};
 use windows_job::{Capture, Image};
 
 const SOURCE: &str = "stable-symbols app --json";
-const VERIFY: &str = "stable-symbols proof.wanglib --verify-source app --json";
-const PACK: &str = "build-lib --format 1 app --provenance -o proof.wanglib";
 const CLASH: &str = "conflicting wang.lock pins for dependency shared";
 
 struct Case {
@@ -173,7 +171,7 @@ fn row(key: &str, repo: &str, commit: &str) -> String {
 }
 
 #[test]
-fn two_origins_one_key_agree_across_source_and_provenance() {
+fn two_origins_one_key_agree_across_source_queries() {
     let mut f = Case::new();
     f.nested_git = true;
     let west_src = "@WangSymbol(id=\"amount\")\npub fn amount() -> int { return Math.Iabs(-17); }\n";
@@ -213,14 +211,6 @@ fn two_origins_one_key_agree_across_source_and_provenance() {
     }
     assert_ne!(items[0]["symbol_id"], items[1]["symbol_id"]);
     assert_ne!(items[0]["package"]["package_id"], items[1]["package"]["package_id"]);
-    f.cli(PACK, 0);
-    let output = f.root.join("proof.wanglib");
-    let bytes = fs::read(&output).unwrap();
-    let archive_hash = format!("{:x}", Sha256::digest(&bytes));
-    eprintln!("provenance={archive_hash} bytes={} west={west} east={east} bridge={bridge}", bytes.len());
-    let verified = f.symbols(VERIFY, 0);
-    assert_eq!(verified["symbols"], symbols);
-    assert_eq!(verified["archive_sha256"], archive_hash);
     assert_eq!(fs::read_to_string(&lock).unwrap(), matching);
 
     // Neither a second selected origin, an unrelated key nor a spelling
@@ -229,12 +219,9 @@ fn two_origins_one_key_agree_across_source_and_provenance() {
     assert_eq!(f.symbols(SOURCE, 0)["symbols"], symbols);
     let conflict = format!("{direct}{}", row("shared", "west", &east));
     fs::write(&lock, &conflict).unwrap();
-    f.rejects(VERIFY, CLASH);
+    f.rejects(SOURCE, CLASH);
     let ordinary = f.cli("check app", 1);
     assert!(String::from_utf8_lossy(&ordinary.stderr).contains(CLASH));
-    let refused = f.cli(PACK, 1);
-    assert!(String::from_utf8_lossy(&refused.stderr).contains(CLASH));
-    assert_eq!(fs::read(&output).unwrap(), bytes);
     assert_eq!(fs::read_to_string(&lock).unwrap(), conflict);
     assert_eq!(fs::read_to_string(f.repo("bridge").join("wang.lock")).unwrap(), declaring);
 

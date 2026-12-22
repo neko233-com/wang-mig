@@ -83,32 +83,11 @@ pub(crate) fn resolve(
     declaring: Option<&LockFile>,
     application: Option<&LockFile>,
 ) -> Result<(PathBuf, Option<LockedGit>), String> {
-    resolve_with_mode(parent, name, dependency, declaring, application, false)
-}
-
-pub(crate) fn resolve_installed(
-    parent: &Path,
-    name: &str,
-    dependency: &Dependency,
-    declaring: Option<&LockFile>,
-    application: Option<&LockFile>,
-) -> Result<(PathBuf, Option<LockedGit>), String> {
-    resolve_with_mode(parent, name, dependency, declaring, application, true)
-}
-
-fn resolve_with_mode(
-    parent: &Path,
-    name: &str,
-    dependency: &Dependency,
-    declaring: Option<&LockFile>,
-    application: Option<&LockFile>,
-    installed_archive: bool,
-) -> Result<(PathBuf, Option<LockedGit>), String> {
     if dependency.local_package.is_some() {
-        return Err("E_WORKSPACE_LOCAL_SCOPE: installed archives and stable identity queries cannot resolve versioned local workspace edges".into());
+        return Err("E_WORKSPACE_LOCAL_SCOPE: stable identity queries cannot resolve versioned local workspace edges".into());
     }
     if dependency.git_package.is_some() {
-        return Err("E_GIT_PACKAGE_SCOPE: installed archive and stable identity queries do not yet admit Git subdirectory packages".into());
+        return Err("E_GIT_PACKAGE_SCOPE: stable identity queries do not yet admit Git subdirectory packages".into());
     }
     if dependency.path.is_some() {
         return resolve_dependency(parent, dependency).map(|root| (root, None));
@@ -189,17 +168,13 @@ fn resolve_with_mode(
         origin: origin_id,
         commit: commit.clone(),
     };
-    if !installed_archive {
-        verify_file(
-            &cache,
-            &identity,
-            "wang.toml",
-            &std::fs::read(cache.join("wang.toml"))
-                .map_err(|_| "cannot read the locked dependency manifest".to_string())?,
-        )?;
-    }
-    // Installed archive comparison verifies the actual consumed manifest (and
-    // any declaring lock) before using it, rather than an earlier disk read.
+    verify_file(
+        &cache,
+        &identity,
+        "wang.toml",
+        &std::fs::read(cache.join("wang.toml"))
+            .map_err(|_| "cannot read the locked dependency manifest".to_string())?,
+    )?;
     Ok((cache, Some(identity)))
 }
 
@@ -235,8 +210,7 @@ fn installed_relative(root: &Path, file: &Path) -> Result<String, String> {
     Ok(relative.replace('\\', "/"))
 }
 
-/// Check the ordinary worktree file before opening it. An optional absent
-/// lock is also checked against the pinned tree by verify_installed_input.
+/// Check the ordinary worktree file before opening it.
 pub(crate) fn installed_input_present(root: &Path, file: &Path) -> Result<bool, String> {
     let relative = installed_relative(root, file)?;
     match std::fs::symlink_metadata(file) {
@@ -245,31 +219,6 @@ pub(crate) fn installed_input_present(root: &Path, file: &Path) -> Result<bool, 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(format!("cannot inspect installed input {relative}: {error}")),
     }
-}
-
-/// Authenticate the bytes actually consumed, including an absent optional
-/// lock. Only exact regular-file entries are accepted, not symlinks or trees.
-pub(crate) fn verify_installed_input(
-    root: &Path,
-    pin: &LockedGit,
-    file: &Path,
-    consumed: Option<&[u8]>,
-) -> Result<(), String> {
-    let relative = installed_relative(root, file)?;
-    let blob = pinned_regular_blob(root, &pin.commit, &relative)?;
-    if blob.as_deref() != consumed {
-        return Err(format!("installed input {relative} does not match its locked Git entry"));
-    }
-    Ok(())
-}
-
-fn pinned_regular_blob(root: &Path, commit: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
-    pinned_regular_oid(root, commit, relative)?
-        .map(|oid| git_read(root, &["cat-file", "blob", &oid])).transpose()
-}
-
-fn pinned_regular_oid(root: &Path, commit: &str, relative: &str) -> Result<Option<String>, String> {
-    pinned_regular_oid_with(root, commit, relative, git_read)
 }
 
 fn pinned_regular_oid_with(

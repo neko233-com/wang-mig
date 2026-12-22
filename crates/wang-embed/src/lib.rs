@@ -19,11 +19,6 @@ pub mod values_abi;
 
 mod ffi;
 
-#[cfg(all(feature = "protected-app-v1", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-mod protected_ffi;
-#[cfg(all(feature = "protected-app-v1", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use protected_ffi::*;
-
 pub use abi::*;
 pub use engine::WangEngine;
 pub use ffi::*;

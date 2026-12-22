@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -74,7 +77,7 @@ fn native_alloc_events(dir: &Path, source: &str, build_dir: &str) -> u64 {
 }
 
 #[test]
-fn noalloc_simd_position_step_in_source_archive_and_default_pe() {
+fn noalloc_simd_position_step_in_wbc_archive_and_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(
@@ -90,7 +93,7 @@ fn noalloc_simd_position_step_in_source_archive_and_default_pe() {
     assert_eq!(analysis["live_slots"], 0);
     assert_eq!(analysis["stdout"], "");
 
-    wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "positions.wanglib"]);
+    support::wbc_archive(dir, "main.wang", "positions.wanglib");
     let archive = wang(dir, &["run", "positions.wanglib"]);
     assert!(archive.stdout.is_empty(), "{archive:?}");
 

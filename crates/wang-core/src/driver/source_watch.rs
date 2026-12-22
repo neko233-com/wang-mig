@@ -318,7 +318,7 @@ impl SourceWatchSession {
             });
             program
         };
-        Ok(build_from_loaded(project, loaded, program, policy))
+        Ok(build_from_loaded(project, loaded, program, policy, profile))
     }
 
     /// Consume failure observations from the original attempt without a

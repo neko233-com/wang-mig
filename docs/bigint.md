@@ -37,6 +37,6 @@ fn main() {
 
 ## 分发和验收
 
-无模块策略时直接 `import bigint;`。启用 allow 时须允许 `bigint` 及用到的宿主原语（如 `Bytes`、`List`、`ToString`、`Panic`），调用方本身的 `Io` 等另计。无需文件、进程、网络或时钟权限。内置注册不等于把此包加入所有程序：没有导入边的用户模块图和源码归档不应出现该包。VM 宿主仍携带标准库注册表。
+无模块策略时直接 `import bigint;`。启用 allow 时须允许 `bigint` 及用到的宿主原语（如 `Bytes`、`List`、`ToString`、`Panic`），调用方本身的 `Io` 等另计。无需文件、进程、网络或时钟权限。内置注册不等于把此包加入所有程序：没有导入边的用户模块图与 WBC 打包镜像不应出现该包。VM 宿主仍携带标准库注册表。
 
 集中验收输入：[算术与进制](../crates/wang-core/stdlib/tests/BigInt.test.wang)、[导入与归档](../crates/wang-core/tests/package_contracts.rs)、[失败与策略](../crates/wang-core/tests/stdlib_policy.rs)、[综合示例](../examples/Tests.test.wang)。需分别核对 VM、native 及归档重载；Wasm 按实验目标单列。

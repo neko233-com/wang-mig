@@ -1,16 +1,14 @@
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{call, finish, index, install_single_worker, loaded};
 use crate::builtins::{probe_resume, probe_scope, TaskOutcome};
 use crate::checker::CheckedProject;
-use crate::driver::{build_sources, Build};
+use crate::driver::build_sources;
 use crate::ir::{executable_body, ResumeEdge, Statement, RESUME_PRODUCED_DEADLINE};
 use crate::scheduler::ordinary_ownership::{DrainStatus, Event, Ledger, Origin, Route};
 use crate::value::Shared;
-use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
 use crate::{Diagnostic, Span, Value};
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/deadline_start_local.wang.txt");
@@ -45,13 +43,10 @@ fn assert_plan(project: &CheckedProject) {
 }
 
 #[test]
-fn checked_deadline_local_keeps_the_same_layout_after_cold_reproof() {
+fn checked_deadline_local_keeps_the_same_layout_after_recheck() {
     let source = check(SOURCE).unwrap();
     assert_plan(&source);
-    assert_eq!(ABI_VERSION, 2);
-    let build = Build::from_checked(source.clone(), PathBuf::from("."), "deadline-start-local", "1.0.0");
-    let archive = encode_for(&build, "server").unwrap();
-    let rebuilt = open_bytes(&archive).unwrap().program;
+    let rebuilt = check(SOURCE).unwrap();
     assert!(!Arc::ptr_eq(&source, &rebuilt));
     assert_plan(&rebuilt);
 

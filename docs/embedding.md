@@ -193,7 +193,7 @@ Wasm 目标的编译路线、产物结构与不支持清单见 [`./wasm.md`](./w
 - **值映射**：标量与字符串直接走 `WangValue`；容器（array/list/map/set/queue）与 class 实例经不透明句柄 `wang_value_handle_t` 跨边界（引擎注册表持有克隆，宿主用完必须 `wang_embed_value_release`）。当前实现把顶层 JSON 也标为 `OBJ` 并登记不透明结果，不提供 JSON 内部布局；嵌套 JSON 不能显式 retain。函数引用不支持直接映射。
 - **运行时资源不是 class。** `Task`、`CancellationToken`、`Channel<T>` 不交给 C 宿主。直接参数或返回签名在进入函数前拒绝；从 `any` 或容器取出的实际资源也不能读取、迭代交付或登记句柄（状态 6）。失败不移动迭代位置，父对象的其他普通字段仍可读。宿主回调收到这类实参或声明这类返回值时，在派发前报运行时错误。
 
-**C 宿主直接创建唯一运行时。** 宿主加载与头文件配套的库，使用以下入口；如果动态查找时找不到符号，不自动降级。协议标识只用于构建/部署诊断，不是初始化协商参数；它与 .wanglib 的 ABI、WNGR1 记录版本彼此独立。
+**C 宿主直接创建唯一运行时。** 宿主加载与头文件配套的库，使用以下入口；如果动态查找时找不到符号，不自动降级。协议标识只用于构建/部署诊断，不是初始化协商参数；它与 `WANGWBC1` / `wanglib/1` 的 WyABI、WNGR1 记录版本彼此独立。
 
 ```c
 WangConfig cfg = {0};
@@ -252,10 +252,10 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | `wang_embed_init(cfg, out)` | `const WangConfig*`、`WangEngine**` | 状态码，成功时交付一个须关闭的独立实例 | `[implemented]` 唯一 C 初始化入口 |
 | `wang_embed_shutdown(engine)` | `WangEngine*` | void；彻底释放，可再次 init | `[implemented]` |
 | `wang_embed_eval(engine, src, src_len, out)` | 源码字节段；`WangValue* out`（可空） | `int32` 状态码；`out` 接 `main` 返回值 | `[implemented]` |
-| `wang_embed_load_bytecode(engine, buf, len)` | `.wanglib` 归档镜像字节段 | `int32` 状态码 | `[implemented]` |
+| `wang_embed_load_bytecode(engine, buf, len)` | `WANGWBC1`（`wanglib/1`）WBC 镜像字节段；旧 `WANGLIB` 魔数在安装前拒绝 | `int32` 状态码 | `[implemented]` |
 | `wang_embed_call(engine, module, module_len, func, func_len, args, argc, out)` | 模块名（可空 = 入口模块）、函数名、参数数组；`args` 可空当 `argc == 0` | `int32` 状态码；`out` 接返回值 | `[implemented]` |
 | `wang_embed_register_host_fn(engine, name, name_len, fn, user)` | `extern fn` 名、`WangHostFn` 回调、`user` 指针 | `int32` 状态码 | `[implemented]` |
-| `wang_embed_hot_reload(engine, buf, len)` | 新 `.wanglib` 镜像 | `int32` 状态码；失败保留旧程序服务 | `[implemented]` |
+| `wang_embed_hot_reload(engine, buf, len)` | 新 `WANGWBC1` 镜像（整代替换；同镜像同代重复提交为 no-op） | `int32` 状态码；失败保留旧程序、热状态与旧代 | `[implemented]` |
 | `wang_embed_set_error_cb(engine, cb, user)` | 诊断回调、`user` 指针 | void | `[implemented]` |
 
 模块选择优先匹配归档相对路径（可使用 `/` 或 `\`，支持开头的 `./`，`.wang` 可省略）。空值使用入口模块；没有精确匹配时，未限定的短名仅在全归档唯一时有效。如果多个模块同名，使用完整相对路径。歧义返回 `WANG_ERR_NO_FUNCTION`，错误回调列出候选路径，不执行任何函数、不写入结果。
@@ -268,34 +268,34 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | 1 | `WANG_ERR_NULL` | 必需指针为空 |
 | 2 | `WANG_ERR_INVALID` | 配置或参数布局非法（如非 UTF-8 字符串） |
 | 3 | `WANG_ERR_COMPILE` | 解析 / 类型检查失败 |
-| 4 | `WANG_ERR_RUNTIME` | 执行期错误；含热更 schema 不兼容回滚 |
+| 4 | `WANG_ERR_RUNTIME` | 执行期错误；含 WBC 装载/初始化失败与热更拒绝回滚 |
 | 5 | `WANG_ERR_NO_FUNCTION` | 模块不存在、模块短名有歧义或函数不存在 |
 | 6 | `WANG_ERR_UNSUPPORTED_VALUE` | 跨边界值或签名不支持（例如函数引用、内联 Option/Result 签名） |
 | 7 | `WANG_ERR_BLOCKING` | 单线程模式下拒绝阻塞宿主线程的调用（预留） |
 | 8 | `WANG_ERR_UNKNOWN` | 其他内部失败（包括值句柄的编号耗尽） |
 | 9 | `WANG_ERR_STALE_HANDLE` | 给存活引擎传了已释放的值句柄、另一个引擎的值句柄或旧引擎遗留的值句柄 |
 
-`wang_embed_eval` 与 `wang_embed_load_bytecode` 冷装载时，源码检查、归档校验或 VM 预检失败返回 3。已经开始求值的全局初始化式若失败（例如注册的配置回调返回非零），入口与诊断回调均报告 4；不改写 `eval` 的输出槽，旧程序、全局状态和已持有的值句柄仍可用。宿主回调已发生的外部效果不会撤销。应用在 Wang 内处理 `Result.Error` 并正常返回可跨界标量，不产生运行期诊断。这不改变热更、资源签名拒绝或 `main` 执行失败的处理。
+`wang_embed_eval` 与 `wang_embed_load_bytecode` 冷装载时，源码检查失败、归档不是 `WANGWBC1` 魔数（含旧 `WANGLIB` 魔数）的拒绝返回 `Compile` 3。已经通过魔数检查但 WBC 解码/ABI/target/摘要/镜像/初始化失败（如 `DigestMismatch`、装载预检失败）或执行期失败，入口与诊断回调报告 `Runtime` 4；已经开始求值的源码全局初始化式若失败同样报告 4。失败时不改写 `eval` 的输出槽，旧程序、全局状态和已持有的值句柄仍可用。宿主回调已发生的外部效果不会撤销。应用在 Wang 内处理 `Result.Error` 并正常返回可跨界标量，不产生运行期诊断。这不改变热更、资源签名拒绝或 `main` 执行失败的处理。WBC capability admission 拒绝（`allow_ffi` / `allow_native_pointer` 关闭，非空 `allowed_modules` 未包含 `required_capabilities` 某项，或归档 section 10 profile 策略不允许某项）在安装前返回 `Compile` 3，并保留旧镜像与旧状态。
 
 ### 6.4 `WangConfig` 字段
 
 | 字段 | 类型 | 含义 | 状态 |
 |---|---|---|---|
 | `sandbox_root` / `sandbox_root_len` | 字符串段 | 沙箱根目录；空 = 未配置 | `[implemented]`：非空时 FS 内建相对该根解析；逐级 canonicalize 后拒绝根内 symlink/junction 指向根外的逃逸（`SandboxViolation`），Linux/macOS/Windows 行为一致 |
-| `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单启用受限内置包导入；零计数保持普通装载 | 名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out`；准入在源码编译与归档 open 阶段完成，先于初始化式与回调 |
-| `allowed_paths` / `allowed_path_count` | 字符串数组 | 非空名单约束 `Fs.*` 内建可访问的相对虚拟路径；空名单 = 不附加路径限制 | `[implemented]`：路径须相对根、拒绝绝对路径与 `..` 逃逸，且命中名单（目录前缀可放行其子路径）；未命中返回 `Runtime` 诊断，不打开目标文件。归档头不携带静态路径清单，路径访问仍按每次 `Fs.*` 调用经解析器校验（含初始化式阶段） |
-| `allow_ffi` | `int32` | 精确值 `1` 才开放 `extern fn` 注册与派发；其余值（含 0）在注册和派发两处拒绝 | `[implemented]`：除注册/派发外，归档 open 与源码 load 准入阶段拒绝声明 `Ffi` 能力的候选，未执行初始化式或回调 |
-| `allow_native_pointer` | `int32` | 精确值 `1` 开放 `Ptr.*` / `Lib.*` 原生指针与动态库能力；其余值关闭 | `[implemented]`：归档 open 与源码 load 准入阶段按 `NativePointer` 令牌拒绝，派发处再按 `E_MODULE_DENIED` 兜底拒绝 |
+| `allowed_modules` / `allowed_count` | 字符串数组 | 非空名单启用受限内置包导入；零计数保持普通装载 | 名单最多 1024 条，逐项按精确、区分大小写的内置包注册名校验；无效名单在建立引擎前返回 `WANG_ERR_INVALID`，不修改 `out`；源码编译/装载阶段与 WBC 归档安装前均按该名单准入：WBC 通过 `admit_wbc_capabilities` 要求 `Lib2Image.required_capabilities` 的每项都在非空名单内，并同时按归档 section 10 构建 profile 策略快照校验，拒绝返回 `Compile` 3 并保留旧镜像。剩余边界：携带所选 profile 名（section 11，用于 profile 名诊断）与静态路径清单（section 12，安装前按 `allowed_paths` 预检）；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 已提供模块 allow-list 预安装准入（拒绝返回 3，无效名单返回 1），未传名单的 `wang_host_run[_watch]` 与默认 `wang_host_session_create` 保持不限制 |
+| `allowed_paths` / `allowed_path_count` | 字符串数组 | 非空名单约束 `Fs.*` 内建可访问的相对虚拟路径；空名单 = 不附加路径限制 | `[implemented]`：路径须相对根、拒绝绝对路径与 `..` 逃逸，且命中名单（目录前缀可放行其子路径）；未命中返回 `Runtime` 诊断，不打开目标文件。WBC 容器在 section 12 记录可静态判定的 `Fs` 路径清单，Embed 在安装前按 `allowed_paths` 预检并拒绝越界候选；动态路径仍按每次 `Fs.*` 调用经解析器校验（含初始化式阶段） |
+| `allow_ffi` | `int32` | 精确值 `1` 才开放 `extern fn` 注册与派发；其余值（含 0）在注册和派发两处拒绝 | `[implemented]`：除注册/派发外，源码 load 准入阶段拒绝声明 `Ffi` 能力的候选；WBC `install_archive` 在安装前检查 `required_capabilities` 是否含 `Ffi`，拒绝返回 `Compile` 3 并保留旧镜像；注册/派发处仍拒绝。WBC `extern fn` 声明在 `install_archive` 安装时绑定到 `EmbedHost` 回调，`register_host_fn` 刷新绑定；未绑定的 extern 调用返回运行时错误 |
+| `allow_native_pointer` | `int32` | 精确值 `1` 开放 `Ptr.*` / `Lib.*` 原生指针与动态库能力；其余值关闭 | `[implemented]`：源码 load 准入阶段按 `NativePointer` 令牌拒绝，派发处（`Ptr.*` / `Lib.*`）再按 `E_MODULE_DENIED` 拒绝；WBC `install_archive` 在安装前检查 `required_capabilities` 是否含 `NativePointer`，拒绝返回 `Compile` 3 并保留旧镜像 |
 | `single_thread` | `int32` | 非 0 = WebGL / 单线程模式 | `[partial]`：host 阻塞调用（`Time.SleepMs`）降级为非阻塞并记录违规；OS 线程协程池 gating 仍在 core 侧 |
 | `error_cb` / `error_user` | 回调 + 上下文 | 诊断通道 | `[implemented]` |
 
 能力开关只在精确值 `1` 时开启；`0` 与任何其它取值都视为关闭。Rust 侧 `WangConfig` 默认开放 FFI 与原生指针，便于进程内便捷构造；跨 C 宿主构造时必须显式置位。
 
-源码、冷归档与热更都检查实际包边和传递依赖。受限归档中的内置包必须对应本运行时当前嵌入的原始源码，不凭归档目录名、临时编号或别名认定来源；外部包、歧义导入与不能核验的包内相对依赖在这一模式下拒绝。归档 ABI、目标及烘焙权限检查不被替代。受限输入必须提供实际入口源码和主程序引用的相对文件；入口或文件找不到时，不回退到隐式内置包。未经授权的候选以编译错误拒绝，未执行其初始化或回调，不改调用者的输出槽或旧实例状态。此名单不控制内置宿主命名空间、注册的 C 回调、原生 DLL 或文件路径；不是沙箱。
+源码路径（`eval` / 源码 load）检查实际包边和传递依赖：受限输入中的内置包必须对应本运行时当前嵌入的原始源码，不凭目录名、临时编号或别名认定来源；外部包、歧义导入与不能核验的包内相对依赖在这一模式下拒绝。受限源码必须提供实际入口源码和主程序引用的相对文件；入口或文件找不到时，不回退到隐式内置包。未经授权的候选以编译错误拒绝，未执行其初始化或回调，不改调用者的输出槽或旧实例状态。此名单不控制内置宿主命名空间、注册的 C 回调、原生 DLL 或文件路径；不是沙箱。
 
-宿主提供的模块名单只在构造时生效；归档本身不携带可放宽该名单的模块策略，冷装载与热更都不能把授权范围扩大到名单之外。热更失败时保留旧程序、状态与名单；源码求值不重置名单，需要全新名单请新建引擎。
+宿主提供的模块名单只在构造时生效；`WANGWBC1` 归档通过 section 9 `required_capabilities` 携带所需 capability 集合（模块根与 `Ffi` / `NativePointer`，由构建期 `required ∪ referenced` 排序去重生成），并通过可选 section 10 `policy` 携带 `Lib2Image.policy: Option<ModulePolicy>` JSON 快照（`build.allowed_modules` 为 `Some` 时写出排序 allow 与排序裁剪 deny，显式空 profile 通过 `profiles.default` 保留，非法 JSON 以 `Lib2Error::InvalidPolicy` 拒绝）。`load_archive` / `hot_reload` 在解码 `Lib2Image` 后先执行 `admit_wbc_capabilities`：按 `allow_ffi` / `allow_native_pointer`、非空 `allowed_modules` 与归档内 profile 策略（`effective_allow(None)`）校验，拒绝返回 `Compile` 3 且保留旧程序、状态、名单与旧镜像（见 [wbc-full-runtime-target](wbc-full-runtime-target.md)）。现状与剩余缺口：容器携带所选 profile 名（section 11，归档策略拒绝时给出 `module <X> not allowed by profile <Y>` 诊断）与静态路径清单（section 12，Embed 安装前按 `allowed_paths` 预检）；`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 已按 `required_capabilities` 执行模块 allow-list 预安装准入，未传名单的默认入口保持不限制。WBC 归档中的 `extern fn` 声明在 `install_archive` 安装时绑定到 `EmbedHost` 回调，`register_host_fn` 刷新绑定，未绑定的调用返回运行时错误。热更失败时保留旧程序、状态与名单；源码求值不重置名单，需要全新名单请新建引擎。
 
-**能力开关。** `allow_ffi` 在注册（`register_host_fn`）、派发（`call_extern_checked`）两处强制拒绝，并在归档 open / 源码 load 准入阶段拒绝声明 `Ffi` 能力的候选；`allow_native_pointer` 同样在归档 open / 源码 load 准入阶段按 `NativePointer` 令牌拒绝，派发处（`Ptr.*` / `Lib.*`）以 `E_MODULE_DENIED` 兜底；`allowed_paths` 在每个 `Fs.*` 内建打开/写入/列目录前解析并校验路径，逐级 canonicalize 拒绝根内 symlink/junction 逃逸。剩余边界：归档头不记录静态路径清单，无法在装载前穷举候选将访问的文件；宿主模块名单（`allowed_modules`）是内置包导入天花板，不替代 VM 侧 `ModulePolicy` 的完整能力名单。
+**能力开关。** `allow_ffi` 在注册（`register_host_fn`）、派发（`call_extern_checked`）两处强制拒绝，并在源码 load 准入阶段拒绝声明 `Ffi` 能力的候选；WBC 归档则在安装前按 `required_capabilities` 是否含 `Ffi` 拒绝。`allow_native_pointer` 在源码 load 准入阶段按 `NativePointer` 令牌拒绝，WBC 归档安装前按 `required_capabilities` 是否含 `NativePointer` 拒绝，派发处（`Ptr.*` / `Lib.*`）以 `E_MODULE_DENIED` 拒绝；`allowed_paths` 在每个 `Fs.*` 内建打开/写入/列目录前解析并校验路径，逐级 canonicalize 拒绝根内 symlink/junction 逃逸。剩余边界：WBC 容器记录所需 capability 集合、section 10 profile 策略快照、section 11 所选 profile 名与 section 12 静态路径清单，Embed 安装前按 `allowed_paths` 预检静态路径；动态路径仍在每次 `Fs.*` 调用时校验；宿主 manifest 的 profile 策略可通过 `wang-host::HostPolicy` / `wang_host_run_with_policy` / `wang_host_session_create_with_policy` 作为 `host_policy` 传入并在安装前复核；`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 已提供模块 allow-list 准入，未传名单的默认入口保持不限制；宿主 `allowed_modules` 在 WBC 路径按 required capability 名单匹配，与归档内 profile 策略分别独立强制，不替代源码路径的完整 profile 策略。
 
 ### 6.5 单线程 / WebGL 语义
 
@@ -308,7 +308,7 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 
 1. 按目标平台 `cargo build -p wang-embed --release`，原生库放入 `Assets/Plugins/<平台>/`。
 2. 引入 `examples/embed/WangEmbed.cs`；启动时 `Create(singleThread: false)`，每脚本上下文一个实例，不跨线程共享。
-3. 业务代码打成 `.wanglib` 经 `LoadBytecode` 加载；热更走 `HotReload`，失败自动保留旧版。
+3. 业务代码用 `wang build-lib` 打成 `WANGWBC1` `.wanglib`，经 `LoadBytecode`（冷装载）/ `HotReload`（整代替换）加载；失败自动保留旧版。归档必须完整降低 WBC（`build_lib2_format.rs` 的完整 lowering 约束），旧 `WANGLIB` 源码归档被拒绝。
 4. 引擎能力（实体查询、音效、UI）经 `RegisterHostFn` 绑定到 Wang `extern fn`。
 5. 场景退出 `Dispose()`；需要重置全局状态时销毁实例再新建（domain reload）。
 
@@ -326,7 +326,9 @@ Windows 独立 C/DLL 复现：`cargo build --locked --offline -p wang-embed`，�
 | domain reload（shutdown + init 重置） | `[implemented]` | 测试 `domain_reload_drops_old_state` | 旧全局 / 函数不可见 |
 | 结构化错误回调、确定性诊断 | `[implemented]` | `abi.rs` `WangError`；测试 `error_callback_receives_compile_and_runtime_diagnostics` | 同输入同诊断 |
 | 宿主函数注册与回调 | `[implemented]` | `host.rs` `call_extern`；测试 `host_function_registered_and_called` | 逐个名字绑定 |
-| 归档加载与整包热更回滚 | `[implemented]` | `wanglib::open_bytes` + `load(..., true)`；测试 `hot_reload_swaps_and_rolls_back_on_failure` | 失败保留旧版 |
+| WBC 归档加载与整代替换回滚 | `[implemented]` | `WangEngine::load_archive` / `hot_reload`（C：`wang_embed_load_bytecode` / `wang_embed_hot_reload`）→ `Vm::load_hybrid_module` / `reload_hybrid_module`（`HybridRegistry` 方法槽代际改绑）；测试 `embed_test::wbc_archive_loads_calls_exports_and_hot_reloads`、`hot_reload_swaps_and_rolls_back_on_failure`、`d07_client_archive` | 仅接受 `WANGWBC1`；旧 `WANGLIB` 魔数在安装前以 `Compile` 拒绝；兼容 `hot var` 同名同类型保留；失败保留旧代与旧状态 |
+| WBC 归档 capability 元数据与安装前准入 | `[implemented]` | `Lib2Image.required_capabilities`（section 9）、`Lib2Image.policy`（section 10 构建 profile 策略快照）、`Lib2Image.selected_profile`（section 11）与 `Lib2Image.static_paths`（section 12）；`WangEngine::install_archive` 的 `admit_wbc_capabilities` 与 `admit_static_paths`；测试 `embed_test::wbc_capability_metadata_enforces_host_allow_list_before_install`、`wbc_archive_profile_policy_snapshot_is_enforced_by_embed`、`wbc_memory_lifecycle::vm_hybrid_load_enforces_wbc_capability_policy`、`wbc_archive_profile_policy_snapshot_is_enforced_before_load` | 拒绝返回 `Compile` 3 并保留旧镜像；含 section 11 所选 profile 名与 profile 名诊断、section 12 静态路径清单与 `allowed_paths` 预检 |
+| WBC extern 回调绑定 / 宿主策略入参 | `[implemented]` / `[partial]` | WBC `extern fn` 声明以 `MethodFlags::NATIVE` 进入镜像，`install_archive` 绑定 `EmbedHost` 回调、`register_host_fn` 刷新绑定，未绑定调用返回运行时错误（测试 `embed_test::wbc_extern_callback_binds_and_dispatches`、`wbc_memory_lifecycle::wbc_extern_call_lowers_to_call_native_and_dispatches_registered_native`）；`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 已按 `required_capabilities` 执行模块 allow-list 预安装准入（拒绝 3，无效名单 1），未传名单的默认入口保持不限制（测试 `wang-host/tests/wbc_modules.rs`，4 项） | 仍缺静态路径清单与宿主 profile 策略预安装（profile 名诊断已落地）；不得把源码路径的完整 profile 策略结果外推到 WBC 归档 |
 | 单线程阻塞降级 | `[partial]` | `EmbedHost::sleep_ms` 降级 + `blocked` 记录 | 协程线程池 gating 待 core |
 | 容器 / 实例值跨边界 | `[implemented]` | `values_abi.rs` + `wang_embed_value_*` 导出；测试 list/map/obj 往返、句柄回传 Wang、1e4 释放不泄漏 | 句柄引擎本地；宿主必须释放；陈旧句柄返 `WANG_ERR_STALE_HANDLE` |
 | FS 沙箱路径 capability | `[implemented]` | `EmbedHost::resolve_path`、`fs_symlink_escape.rs`、`policy_paths_pointer.rs` | 根内符号链接/junction 逃逸在打开前拒绝 |

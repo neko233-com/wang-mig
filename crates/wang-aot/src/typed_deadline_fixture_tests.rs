@@ -87,11 +87,6 @@ fn authored_deadline_fixture_owns_the_exact_checked_build_and_sites() {
                [producer.id, duration[0].id, pending.id, join.id, receiver.id,
                 assertion.id, condition[0].id, returned.id]);
 
-    // A normal ABI2 serialization is only source bytes, not this proof.
-    let archive = wang_core::wanglib::encode_for(build, "server").unwrap();
-    let refusal = wang_core::wanglib::open_bytes(&archive).err().expect("archive stayed closed");
-    assert!(refusal.contains("E_TYPED_TASK_EXECUTOR"), "{refusal}");
-
     // The model cannot be supplied again from the path or replaced after the
     // seal; a fresh check sees the new source and does not earn a grant.
     std::fs::write(&fixture.source, SOURCE.replace("AfterMs(n)", "AfterMs(0)")).unwrap();

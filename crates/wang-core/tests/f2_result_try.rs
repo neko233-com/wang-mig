@@ -200,3 +200,61 @@ fn main() {
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "8\n");
 }
+
+#[test]
+fn postfix_question_is_result_try_sugar() {
+    let source = r#"
+fn digit(code: uint8, zero: uint8) -> Result<int8, uint16> {
+    let difference = (code as int32) - (zero as int32);
+    if (difference < 0 || difference > 9) {
+        return Result.Error(65535);
+    }
+    return Result.Ok(difference as int8);
+}
+
+fn pair(a: uint8, b: uint8) -> Result<uint32, uint16> {
+    let first = digit(a, 48)?;
+    let second: int8 = digit(b, 48)?;
+    return Result.Ok((first as uint32) * 10 + (second as uint32));
+}
+
+fn forward(x: Result<int32, uint16>) -> Result<int32, uint16> {
+    return Result.Ok(x?);
+}
+
+fn main() {
+    let ok = match (pair(49, 55)) {
+        Result.Ok(value) => value,
+        Result.Error(_) => 0,
+    };
+    Io.Println(ok);
+    let failed = match (pair(49, 123)) {
+        Result.Ok(value) => value,
+        Result.Error(_) => 99,
+    };
+    Io.Println(failed);
+    let forwarded = match (forward(Result.Ok(7))) {
+        Result.Ok(value) => value,
+        Result.Error(_) => 0,
+    };
+    Io.Println(forwarded);
+}
+"#;
+    let program = checked(source).unwrap();
+    let mut vm = Vm::new(BufferHost::new());
+    vm.load(program, false).unwrap();
+    vm.run().unwrap();
+    assert_eq!(vm.host().take_out(), "17\n99\n7\n");
+}
+
+#[test]
+fn postfix_question_rejects_non_initializer_context() {
+    let source = "fn f(x: Result<int8,uint16>) -> Result<int8,uint16> { let y = x? + 1; return Result.Ok(y); }";
+    let errors = checked(source).expect_err(source);
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code.as_deref() == Some("E_RESULT_PROPAGATION_CONTEXT")),
+        "{errors:?}"
+    );
+}

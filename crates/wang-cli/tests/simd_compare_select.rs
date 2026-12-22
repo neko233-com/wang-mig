@@ -49,11 +49,11 @@ fn build_pe(root: &Path, source: &str, dir: &str) -> PathBuf {
 }
 
 #[test]
-fn ordinary_vector_clamp_matches_source_archive_and_default_win64_pe() {
+fn ordinary_vector_clamp_matches_wbc_archive_and_default_win64_pe() {
     let scratch = Scratch(support::exclusive_temp_dir("simd-compare-select"));
     let root = &scratch.0;
     fs::write(root.join("main.wang"), FIXTURE).unwrap();
-    let archive = support::build_archive(root, "main.wang");
+    let archive = support::wbc_archive(root, "main.wang", "app.wanglib");
     let native = build_pe(root, "main.wang", "native");
     for (out, archived) in [
         (wang(root, &["run", "main.wang"]), false),
@@ -62,7 +62,7 @@ fn ordinary_vector_clamp_matches_source_archive_and_default_win64_pe() {
     ] {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, EXPECTED);
-        assert!(support::app_stderr(&out.stderr, archived).is_empty(), "{out:?}");
+        assert!(out.stderr.as_slice().is_empty(), "{out:?}");
     }
 
     let denied = root.join("denied");
@@ -106,7 +106,7 @@ fn main() {{
 }}
 "#, !left);
         fs::write(root.join(source), program).unwrap();
-        let archive = support::build_archive(root, source);
+        let archive = support::wbc_archive(root, source, "app.wanglib");
         let native = build_pe(root, source, out_dir);
         for (out, archived) in [
             (wang(root, &["run", source]), false),
@@ -115,7 +115,7 @@ fn main() {{
         ] {
             assert_eq!(out.status.code(), Some(1), "{out:?}");
             assert_eq!(out.stdout, b"41\n42\n", "{out:?}");
-            let message = String::from_utf8_lossy(support::app_stderr(&out.stderr, archived));
+            let message = String::from_utf8_lossy(out.stderr.as_slice());
             assert_eq!(message.matches("cannot compare NaN").count(), 1, "{out:?}");
         }
     }

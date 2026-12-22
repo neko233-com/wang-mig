@@ -1,0 +1,47 @@
+@Test
+fn int_map_grows_rehashes_and_preserves_order() {
+    let m: Map<int, int> = Map.New();
+    for i in 0..2000 {
+        m.Set(i, i * 3);
+    }
+    AssertEq(m.Len(), 2000);
+    for i in 0..2000 {
+        AssertEq(m.Get(i), i * 3);
+        Assert(m.Has(i));
+    }
+    let keys = m.Keys();
+    AssertEq(keys.Len(), 2000);
+    AssertEq(keys[0], 0);
+    AssertEq(keys[1999], 1999);
+    m.Set(1000, -7);
+    AssertEq(m.Get(1000), -7);
+    AssertEq(m.Len(), 2000);
+    AssertEq(m.Remove(500), 1500);
+    AssertEq(m.Len(), 1999);
+    Assert(!m.Has(500));
+    AssertEq(m.Get(501), 1503);
+    AssertEq(m.Get(1999), 5997);
+    m.Set(500, 42);
+    AssertEq(m.Get(500), 42);
+    AssertEq(m.Len(), 2000);
+}
+
+@Test
+fn string_map_hash_lookup_and_collision_keys() {
+    let m: Map<string, int> = Map.New();
+    for i in 0..300 {
+        m.Set("key-" + ToString(i), i);
+    }
+    AssertEq(m.Len(), 300);
+    for i in 0..300 {
+        AssertEq(m.Get("key-" + ToString(i)), i);
+    }
+    AssertEq(m.Remove("key-150"), 150);
+    AssertEq(m.Get("key-151"), 151);
+    Assert(!m.Has("key-150"));
+    m.Set("key-150", 777);
+    AssertEq(m.Get("key-150"), 777);
+    AssertEq(m.Len(), 300);
+}
+
+fn main() {}

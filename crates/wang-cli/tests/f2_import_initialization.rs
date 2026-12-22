@@ -38,7 +38,7 @@ impl Project {
             expected
         );
         let archive = format!("{case}.wanglib");
-        Self::checked_output(self.command(&["build-lib", "--format", "1", source, "-o", &archive]));
+        support::wbc_archive(&self.0, source, &archive);
         assert_eq!(
             Self::checked_output(self.command(&["run", &archive])),
             expected
@@ -78,7 +78,7 @@ impl Drop for Project {
 }
 
 #[test]
-fn dependency_first_diamond_is_alias_independent_in_source_archive_and_native() {
+fn dependency_first_diamond_is_alias_independent_in_source_wbc_and_native() {
     let p = Project::new("diamond");
     p.write(
         "wang.toml",
@@ -224,7 +224,6 @@ pub let observed: int32 = a.size();
     );
     for args in [
         &["check", "main.wang"][..],
-        &["build-lib", "--format", "1", "main.wang", "-o", "bad.wanglib"],
         &[
             "build-bin",
             "main.wang",
@@ -242,4 +241,11 @@ pub let observed: int32 = a.size();
             "{message}"
         );
     }
+    let message = support::try_wbc_archive_to(&p.0, "main.wang", "bad.wanglib", "server")
+        .unwrap_err();
+    assert!(
+        message.contains("E_GLOBAL_INIT_ORDER") && message.contains("backing"),
+        "{message}"
+    );
+    assert!(!p.0.join("bad.wanglib").exists());
 }

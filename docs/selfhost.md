@@ -175,7 +175,7 @@ in `openspec/specs/module-gating/spec.md`.
 
 See `selfhost/gates/collector_logging.md` and
 `selfhost/gates/collector_logging.ps1`. Summary: collector removal verified
-(`rg` 0 hits, `gc.wang` runs); logging suite 5/5 on interpreter and native;
+(`rg` 0 hits, `MemoryModel.wang` runs); logging suite 5/5 on interpreter and native;
 `info_fields`/`event` key order and native fields are `[partial]`/`[planned]`.
 
 ## Known gaps
@@ -215,7 +215,7 @@ survey:
   `8851CC65D907853EA9392B9AD142A2858A42B79ADBDBE6DB35D93E7FA08598F7`;
 - native AOT build of the same fixture → same SHA256 (cross-backend byte identity);
 - `log.test.wang` 5/5 interpreter and 5/5 native;
-- repeated `wang run examples/Gc.wang` → identical output
+- repeated `wang run examples/MemoryModel.wang` → identical output
   `reachable children=1 | plain len=2`; legacy collector symbols absent from
   `crates/` (0 hits).
 

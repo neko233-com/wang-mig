@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -43,7 +46,7 @@ fn run(exe: impl AsRef<Path>, dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn real_source_archive_and_default_pe_round_before_binary64_widening() {
+fn real_wbc_archive_and_default_pe_round_before_binary64_widening() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let wang = env!("CARGO_BIN_EXE_wang");
@@ -59,12 +62,10 @@ fn real_source_archive_and_default_pe_round_before_binary64_widening() {
     assert_eq!(source.stdout, EXPECTED);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "arithmetic.wanglib"]);
+    support::wbc_archive(dir, "main.wang", "arithmetic.wanglib");
     let archive = run(wang, dir, &["run", "arithmetic.wanglib"]);
     assert_eq!(archive.stdout, EXPECTED);
-    let notice = std::str::from_utf8(&archive.stderr).unwrap();
-    assert!(notice.starts_with("[wanglib] installed main "), "{archive:?}");
-    assert_eq!(notice.lines().count(), 1, "{archive:?}");
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 
     run(wang, dir, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     let out = dir.join("native");

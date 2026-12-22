@@ -1,4 +1,4 @@
-//! 主 Vm 接入 wanglib/2 模块的测试：加载、按导出名分发、热更 rebind。
+//! 主 Vm 接入 wanglib/1 模块的测试：加载、按导出名分发、热更 rebind。
 
 #[cfg(test)]
 mod tests {
@@ -43,10 +43,60 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
     }
 
     #[test]
+    fn hybrid_watch_reloads_and_restarts_main_preserving_hot_globals() {
+        use crate::driver::Build;
+        use crate::hybrid::build::build_wbc_executable;
+        use crate::wanglib::ArchiveTarget;
+
+        let build = |limit: i32| {
+            let source = format!(
+                "hot var total: int = 0;\nfn main() -> int {{\n    while (total < {limit}) {{\n        total += 1;\n        Time.SleepMs(1);\n    }}\n    return total;\n}}\n"
+            );
+            let project = build_sources("main.wang", &[("main.wang".into(), source)]).unwrap();
+            let build = Build::from_checked(project, std::path::PathBuf::from("."), "watch", "0.0.0");
+            let (_image, bytes, report) =
+                build_wbc_executable(&build, ArchiveTarget::Server).unwrap();
+            assert!(report.aot_only.is_empty(), "{report:?}");
+            bytes
+        };
+        let first = build(500);
+        let second = build(20);
+        let mut vm = crate::Vm::new(BufferHost::new());
+        let summary = vm.load_hybrid_module(&first).unwrap();
+        let entry = summary
+            .exports
+            .iter()
+            .find(|name| name.ends_with(".main"))
+            .cloned()
+            .expect("main export");
+        let slot = vm.hybrid_reload_slot();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            *slot.lock().unwrap() = Some(second);
+        });
+        assert_eq!(vm.run_hybrid_main_watch(&entry, &[]).unwrap(), 20);
+    }
+
+    #[test]
     fn main_vm_rejects_bad_hybrid_bytes_and_unknown_export() {
         let mut vm = crate::Vm::new(BufferHost::new());
-        assert!(vm.load_hybrid_module(b"not a wanglib/2 archive").is_err());
+        assert!(vm.load_hybrid_module(b"not a wanglib/1 archive").is_err());
         assert!(vm.call_hybrid_export("missing", &[]).is_err());
+    }
+
+    #[test]
+    fn main_vm_reload_retires_archived_old_generation_without_inflight_frames() {
+        let (bytes, fib) = demo();
+        let mut vm = crate::Vm::new(BufferHost::new());
+        vm.load_hybrid_module(&bytes).unwrap();
+        vm.reload_hybrid_module(&bytes).unwrap();
+        assert_eq!(
+            vm.hybrid_archived_count(),
+            0,
+            "host reload outside WBC frames must retire the archived old generation"
+        );
+        let value = vm.call_hybrid_export(&fib, &[Value::Int(10)]).unwrap();
+        assert!(values_equal(&value, &Value::Int(55)));
     }
 
     #[test]

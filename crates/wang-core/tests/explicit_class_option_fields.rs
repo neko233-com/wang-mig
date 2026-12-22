@@ -1,7 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use wang_core::{
-    driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Diagnostic, Value, Vm,
+    driver::build_sources, BufferHost, CheckedProject, Diagnostic, Value, Vm,
 };
 
 const SOURCE: &str = include_str!("../../../tests/fixtures/explicit-class-option-storage/Main.wang");
@@ -11,18 +11,13 @@ fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
 }
 
 #[test]
-fn explicit_option_cells_persist_through_calls_in_source_and_reopened_abi2() {
+fn explicit_option_cells_persist_through_calls_in_source_and_rechecked_project() {
     assert!(SOURCE.len() < 1024);
     let source = checked(SOURCE).unwrap();
-    let bytes = wanglib::encode_for(
-        &Build::from_checked(source.clone(), PathBuf::from("."), "class-option", "0.1.0"),
-        "server",
-    ).unwrap();
-    assert!(bytes.len() <= 4096);
-    let reopened = wanglib::open_bytes(&bytes).unwrap().program;
-    assert!(!Arc::ptr_eq(&source, &reopened));
+    let rechecked = checked(SOURCE).unwrap();
+    assert!(!Arc::ptr_eq(&source, &rechecked));
 
-    for graph in [source, reopened] {
+    for graph in [source, rechecked] {
         let mut vm = Vm::new(BufferHost::default());
         vm.load(graph, false).unwrap();
         assert_eq!(vm.run().unwrap(), 0);

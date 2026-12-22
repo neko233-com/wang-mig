@@ -1,10 +1,8 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{Declined, Eligibility};
 use crate::checker::CheckedProject;
-use crate::driver::{build_sources, Build};
-use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
+use crate::driver::build_sources;
 
 fn checked(source: &str) -> Arc<CheckedProject> {
     build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap()
@@ -32,22 +30,13 @@ fn main() {
 "#;
 
 #[test]
-fn live_source_and_abi2_import_each_prove_their_own_entry() {
+fn live_source_proves_its_own_entry() {
     let source = checked(ORDINARY);
     let entry = &source.functions[&source.main_key().unwrap()];
     let proof = Eligibility::prove(&source).unwrap();
     assert!(proof.matches(&source, entry));
     let copied_entry = (*entry).clone();
     assert!(!proof.matches(&source, &copied_entry));
-    assert_eq!(ABI_VERSION, 2);
-    let archive = encode_for(
-        &Build::from_checked(source.clone(), PathBuf::from("."), "closed-root", "1.0.0"),
-        "server",
-    ).unwrap();
-    let cold = open_bytes(&archive).unwrap().program;
-    let cold_entry = &cold.functions[&cold.main_key().unwrap()];
-    assert!(!proof.matches(&cold, cold_entry));
-    assert!(Eligibility::prove(&cold).unwrap().matches(&cold, cold_entry));
 }
 
 #[test]

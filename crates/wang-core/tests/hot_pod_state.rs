@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use wang_core::{
-    driver::{build_hosted_sources, build_sources, Build, HostedSources},
+    driver::{build_hosted_sources, build_sources, HostedSources},
     interp::LoadFailure,
-    wanglib, BufferHost, Value, Vm,
+    BufferHost, Value, Vm,
 };
 
 fn checked(source: &str) -> HostedSources {
@@ -71,11 +71,6 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
     let denied = untouched.load(altered.clone(), false).unwrap_err();
     assert_eq!(denied[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
     assert!(untouched.project().is_none() && untouched.globals().is_empty());
-    let impostor = Build::from_checked(altered, ".".into(), "unmarked-state", "1.0.0");
-    assert_eq!(
-        wanglib::encode_for(&impostor, "server").unwrap_err(),
-        "global value structs cannot be packed as archives"
-    );
 
     let next = first
         .replace("x: 7, y: 31", "x: 87, y: 99")
@@ -102,23 +97,12 @@ fn direct_flat_pod_hot_state_keeps_exact_bits_and_rejects_a_reordered_layout() {
     let mut outsider = Vm::new(BufferHost::new());
     let denied = outsider.load(escaped.clone(), false).unwrap_err();
     assert_eq!(denied[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
-    for denial in [
-        outsider.load_for_embedding(escaped.clone()).unwrap_err(),
-        outsider
-            .load_for_owned_archive(escaped.clone())
-            .unwrap_err(),
-    ] {
-        let LoadFailure::Preflight(diags) = denial else {
-            panic!("outside load reached initialization")
-        };
-        assert_eq!(diags[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
-    }
+    let denial = outsider.load_for_embedding(escaped.clone()).unwrap_err();
+    let LoadFailure::Preflight(diags) = denial else {
+        panic!("outside load reached initialization")
+    };
+    assert_eq!(diags[0].code.as_deref(), Some("E_HOSTED_SOURCE_ADMISSION"));
     assert!(outsider.project().is_none() && outsider.globals().is_empty());
-    let artifact = Build::from_checked(escaped, ".".into(), "hosted-only", "1.0.0");
-    assert_eq!(
-        wanglib::encode_for(&artifact, "server").unwrap_err(),
-        "hosted VM source programs cannot be packed as archives"
-    );
     vm.run().unwrap();
     assert_eq!(vm.host().take_out(), "first\n7\n31\n");
 

@@ -10,4 +10,5 @@ authors.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+sha2 = "0.10"
 wang-core = { path = "../wang-core" }

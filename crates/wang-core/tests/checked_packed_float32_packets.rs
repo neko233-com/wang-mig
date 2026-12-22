@@ -2,9 +2,9 @@ use wang_core::{
     checker::Res,
     driver::{build_script, build_sources},
     ir::{PackedReadWindow, PACKED_F32_PACKET_LANES},
-    manifest::{Manifest, ModulePolicy, Project},
+    manifest::{Manifest, Project},
     parser::ScriptInput,
-    wanglib, Build, Diagnostic,
+    Build, Diagnostic,
 };
 
 const HEALTHY: &str = include_str!("../../../tests/fixtures/CheckedPackedFloat32Packets.wang");
@@ -20,21 +20,16 @@ fn check(source: &str, allow: &[&str]) -> Result<Build, Vec<Diagnostic>> {
 }
 
 #[test]
-fn checked_packed_float_packets_keep_exact_loan_and_archive_authority() {
+fn checked_packed_float_packets_keep_exact_loan_and_authority() {
     let permitted = ["Bytes", "List", "Simd"];
     build_sources("main.wang", &[("main.wang".into(), HEALTHY.into())]).unwrap();
 
     // No direct call to a Simd namespace builtin: the packed span site alone
-    // must retain Simd in the wire requirements.
+    // must retain Simd in the effective capability requirement.
     let read = format!("fn main() {{ {PREP} {{ let r: PackedRead<float32> = rows.ReadSpan(0, 4);
         let packet = r.Load4(0); }} }}");
     let build = check(&read, &permitted).unwrap();
     assert!(!build.program.resolutions.iter().any(|res| matches!(res, Res::Simd { .. })));
-    let bytes = wanglib::encode_for(&build, "server").unwrap();
-    let reopened = wanglib::open_bytes(&bytes).unwrap();
-    assert_eq!(reopened.required, ["Simd", "Bytes", "List"]);
-    let policy = ModulePolicy { deny: vec!["Simd".into()], ..Default::default() };
-    assert!(reopened.check_capabilities(Some(&policy), None).is_err());
     let errors = check(&read, &["Bytes", "List"]).err().unwrap();
     assert!(errors.iter().any(|e| e.code.as_deref() == Some("E_MODULE_DENIED")));
 

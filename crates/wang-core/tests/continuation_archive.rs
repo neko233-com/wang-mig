@@ -1,12 +1,11 @@
-use std::path::PathBuf;
+use std::sync::Arc;
 
 use wang_core::ast::ExprKind;
 use wang_core::checker::{CheckedProject, Res};
-use wang_core::driver::{build_sources, Build};
+use wang_core::driver::build_sources;
 use wang_core::ir::{
     executable_body, Code, Inputs, ResumeEdge, ResumeSlot, Statement, TaskJoinForm,
 };
-use wang_core::wanglib::{encode_for, open_bytes, LibHeader};
 use wang_core::Type;
 
 const SOURCE: &str = r#"
@@ -40,24 +39,8 @@ fn main() {
 }
 "#;
 
-fn archive() -> Vec<u8> {
-    let program = build_sources("entry.wang", &[("entry.wang".into(), SOURCE.into())]).unwrap();
-    assert_plan(&program, [0, 1]);
-    let build = Build::from_checked(program, PathBuf::from("."), "ordered", "1.0.0");
-    encode_for(&build, "server").unwrap()
-}
-
-// Keep the same archive identity, metadata and entry. Only the source changes:
-// neither producer expression IDs nor a previously valid plan are authoritative.
-fn rewrite(image: &[u8], source: String) -> Vec<u8> {
-    let (magic, payload) = image.split_at(b"WANGLIB\x01".len());
-    let mut header: LibHeader = serde_json::from_slice(payload).unwrap();
-    assert_eq!(header.files.len(), 1);
-    assert_eq!(header.files[0].source, SOURCE);
-    header.files[0].source = source;
-    let mut changed = magic.to_vec();
-    serde_json::to_writer(&mut changed, &header).unwrap();
-    changed
+fn source(text: &str) -> Arc<CheckedProject> {
+    build_sources("entry.wang", &[("entry.wang".into(), text.into())]).unwrap()
 }
 
 fn assert_plan(project: &CheckedProject, targets: [usize; 2]) {
@@ -105,30 +88,28 @@ fn assert_plan(project: &CheckedProject, targets: [usize; 2]) {
 }
 
 #[test]
-fn cold_archive_rebinds_waits_and_live_spills_to_its_own_executable_body() {
-    let bytes = archive();
-    let original = open_bytes(&bytes).unwrap();
-    assert_plan(&original.program, [0, 1]);
+fn rechecked_source_rebinds_waits_and_live_spills_to_its_own_executable_body() {
+    let original = source(SOURCE);
+    assert_plan(&original, [0, 1]);
 
     let swapped = SOURCE
         .replace("first.Join()", "second.Await()")
         .replace("Task.Join(second)", "Task.Join(first)");
-    let changed = open_bytes(&rewrite(&bytes, swapped)).unwrap();
-    assert_plan(&changed.program, [1, 0]);
-    assert_plan(&original.program, [0, 1]);
+    let changed = source(&swapped);
+    assert_plan(&changed, [1, 0]);
+    assert_plan(&original, [0, 1]);
 }
 
 #[test]
-fn cold_archive_rejects_unproved_bool_instead_of_reusing_an_old_wait() {
-    let bytes = archive();
+fn rechecked_source_rejects_unproved_bool_instead_of_reusing_an_old_wait() {
     for (operand, position) in [
         ("first.Join()", "first"),
         ("Task.Join(second)", "sequential"),
     ] {
         let invalid = SOURCE.replace(operand, "true");
-        let err = open_bytes(&rewrite(&bytes, invalid))
-            .err()
-            .expect("ordinary bool is not a proven suspension");
+        let errors = build_sources("entry.wang", &[("entry.wang".into(), invalid)])
+            .expect_err("ordinary bool is not a proven suspension");
+        let err = wang_core::render_diagnostics(&errors);
         assert!(err.contains("E_TASK_RESUME_UNPROVEN"), "{err}");
         assert!(
             err.contains(&format!(

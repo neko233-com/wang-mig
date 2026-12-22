@@ -1,27 +1,26 @@
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 use wang_core::{
-    driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Value, Vm,
+    driver::build_sources, BufferHost, CheckedProject, Value, Vm,
 };
 
 const VALID: &str = include_str!("../../../tests/fixtures/nominal-reference-field-write/Main.wang");
 
-fn both(source: Arc<CheckedProject>) -> [Arc<CheckedProject>; 2] {
-    let bytes = wanglib::encode_for(
-        &Build::from_checked(source.clone(), PathBuf::from("."), "nominal-field", "0.1.0"),
-        "server",
-    ).unwrap();
-    assert!(bytes.len() <= 8192);
-    let reopened = wanglib::open_bytes(&bytes).unwrap().program;
-    assert!(!Arc::ptr_eq(&source, &reopened));
-    [source, reopened]
+fn build(sources: &[(&str, &str)]) -> Arc<CheckedProject> {
+    let owned: Vec<(String, String)> = sources
+        .iter()
+        .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
+        .collect();
+    build_sources("main.wang", &owned).unwrap()
 }
 
 #[test]
-fn checked_reflected_references_work_in_source_and_reopened_abi2() {
+fn checked_reflected_references_work_in_source_and_rechecked_project() {
     assert!(VALID.len() <= 1024);
-    let source = build_sources("main.wang", &[("main.wang".into(), VALID.into())]).unwrap();
-    for project in both(source) {
+    let source = build(&[("main.wang", VALID)]);
+    let rechecked = build(&[("main.wang", VALID)]);
+    assert!(!Arc::ptr_eq(&source, &rechecked));
+    for project in [source, rechecked] {
         let mut vm = Vm::new(BufferHost::default());
         vm.load(project, false).unwrap();
         assert_eq!(vm.run().unwrap(), 0);
@@ -64,12 +63,10 @@ fn nominal_class_and_interface_field_guards_refuse_before_mutation() {
             fn read_value() -> int32 { return self.amount; }
         }
     "#;
-    let source = build_sources("main.wang", &[
-        ("main.wang".into(), main.into()),
-        ("other.wang".into(), other.into()),
-    ]).unwrap();
-
-    for project in both(source) {
+    let source = build(&[("main.wang", main), ("other.wang", other)]);
+    let rechecked = build(&[("main.wang", main), ("other.wang", other)]);
+    assert!(!Arc::ptr_eq(&source, &rechecked));
+    for project in [source, rechecked] {
         let entry = project.entry;
         let mut vm = Vm::new(BufferHost::default());
         vm.load(project, false).unwrap();

@@ -37,18 +37,28 @@ if (!$NoDocker) {
                 docker --context kiri pull --platform linux/amd64 $image
                 $owned = docker --context kiri image inspect --format '{{.Id}}' $image
             }
-            $opts = @('--context','kiri','run','--rm','--pull=never','--platform','linux/amd64','--network=none')
-            $arch = docker @opts $image uname -sm
+            $arch = docker --context kiri run --rm --pull=never --platform linux/amd64 --network=none $image uname -sm
             $arch
             Expect $arch 'Linux x86_64'
-            # Share just the disposable tree. Test programs need a writable scratch directory.
-            $opts += @('--mount',"type=bind,src=$PWD,dst=/src",'-w','/src','-i',$image,'/src/target/kiri-check/x86_64-unknown-linux-musl/debug/wang')
-            Expect (docker @opts run examples/Hello.wang) 'hello wang, total = 10'
-            Expect (docker @opts script -e '6 * 7') '42'
-            Expect (' 你好 ' | docker @opts script --input -e 'input.Trim()') '你好'
-            Expect ('{"k":42}' | docker @opts script --each scripts/JsonField.script.wang -- k) '42'
-            docker @opts format . --check
-            docker @opts test . --strict -q -j 8
+            # Kiri bind mounts can wedge the guest VM; copy the disposable
+            # binary and source tar into one isolated container instead.
+            $cid = docker --context kiri run -d --rm --pull=never --platform linux/amd64 --network=none $image sleep 7200
+            try {
+                $tar = Join-Path $env:TMPDIR 'kiri-source.tgz'
+                $env:COPYFILE_DISABLE = '1'
+                tar -czf $tar --exclude=./target --exclude=./build --exclude=./.git --exclude='*/._*' .
+                docker --context kiri cp $bin "${cid}:/tmp/wang"
+                docker --context kiri cp $tar "${cid}:/tmp/source.tgz"
+                docker --context kiri exec $cid sh -ec 'mkdir -p /work && tar -xzf /tmp/source.tgz -C /work'
+                Expect (docker --context kiri exec -w /work $cid /tmp/wang run examples/Hello.wang) 'hello wang, total = 10'
+                Expect (docker --context kiri exec -w /work $cid /tmp/wang script -e '6 * 7') '42'
+                Expect (' 你好 ' | docker --context kiri exec -i -w /work $cid /tmp/wang script --input -e 'input.Trim()') '你好'
+                Expect ('{"k":42}' | docker --context kiri exec -i -w /work $cid /tmp/wang script --each scripts/JsonField.script.wang -- k) '42'
+                docker --context kiri exec -w /work $cid /tmp/wang format . --check
+                docker --context kiri exec -w /work $cid /tmp/wang test . --strict -q -j 8
+            } finally {
+                docker --context kiri rm -f $cid | Out-Null
+            }
         } finally {
             if ($owned -and (docker --context kiri image inspect --format '{{.Id}}' $image) -ceq $owned) {
                 docker --context kiri image rm $image
@@ -75,12 +85,11 @@ if (Test-Path $cli) {
     Gate 'Darwin VM suite' { & $cli test . -j 8 --strict -q }
     Gate 'Darwin serial/parallel' { pwsh -NoProfile -File ./scripts/verify-conformance.ps1 -Wang $cli -VmOnly }
     Gate 'Darwin scripts' { pwsh -NoProfile -File ./scripts/script-smoke.ps1 -Wang $cli }
-    Gate 'Darwin archive' {
-        & $cli build-lib examples/Tour.wang --format 1 -o build/tour.wanglib
-        Expect (& $cli run build/tour.wanglib) ((& $cli run examples/Tour.wang) -join [char]10)
-        & $cli build-lib examples/Tour.wang -o build/tour-v2.wanglib
-        $head = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path build/tour-v2.wanglib))[0..7])
-        if ($head -cne 'WANGLIB' + [char]2) { throw 'default build-lib did not emit WANGLIB v2 container' }
+    Gate 'Darwin WBC bundle' {
+        & $cli build-bin examples/Hello.wang --backend vm --no-plugins -o build/wbc-hello
+        $bundle = Join-Path (Resolve-Path build/wbc-hello).Path 'Hello'
+        $wbcOut = & $bundle
+        if (($wbcOut -join [char]10) -cne 'hello wang, total = 10') { throw 'WBC bundle output mismatch' }
     }
     Gate 'Darwin Cranelift parity' { pwsh -NoProfile -File ./scripts/verify-aot.ps1 -Wang $cli }
     Gate 'Darwin native suite' {

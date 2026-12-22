@@ -1,6 +1,6 @@
 # `Log` 官方日志包
 
-> Windows x64 上的[固定时钟房间日志专项](../openspec/changes/verify-structured-timer-journal/verification.md)已通过源码 VM、隔离 ABI 2 归档和自链接原生程序对照。示例见 [logging.wang](../examples/Logging.wang)，固定时钟回归见 [structured-log.test.wang](../tests/StructuredLog.test.wang)。
+> Windows x64 上的[固定时钟房间日志专项](../openspec/changes/verify-structured-timer-journal/verification.md)曾通过源码 VM、隔离 ABI 2 源码归档和自链接原生程序对照（旧源码归档格式已移除；当前 `WANGWBC1` 归档需按新套件复验）。示例见 [logging.wang](../examples/Logging.wang)，固定时钟回归见 [structured-log.test.wang](../tests/StructuredLog.test.wang)。
 
 `Log` 是零托管运行时依赖的结构化日志门面：层级过滤、`{}` 占位符、可选结构化字段、console / file / rolling-file appender、两种输出格式。所有格式化与滚动由运行时自身实现，不引入任何日志 crate。
 

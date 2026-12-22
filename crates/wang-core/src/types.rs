@@ -209,6 +209,44 @@ impl SumPayload {
     }
 
     pub const fn mask(self) -> u64 { u64::MAX >> (64 - self.bits()) }
+
+    /// Stable wire codec for inline-sum layout descriptors in WBC immediates.
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Bool => 0,
+            Self::Signed(SumWidth::W8) => 1,
+            Self::Signed(SumWidth::W16) => 2,
+            Self::Signed(SumWidth::W32) => 3,
+            Self::Signed(SumWidth::W64) => 4,
+            Self::Unsigned(SumWidth::W8) => 5,
+            Self::Unsigned(SumWidth::W16) => 6,
+            Self::Unsigned(SumWidth::W32) => 7,
+            Self::Unsigned(SumWidth::W64) => 8,
+            Self::Float(FloatTy::F32) => 9,
+            Self::Float(FloatTy::F64) => 10,
+            Self::OwnedStr => 11,
+            Self::OwnedBytes => 12,
+        }
+    }
+
+    pub const fn from_code(code: u32) -> Option<Self> {
+        Some(match code {
+            0 => Self::Bool,
+            1 => Self::Signed(SumWidth::W8),
+            2 => Self::Signed(SumWidth::W16),
+            3 => Self::Signed(SumWidth::W32),
+            4 => Self::Signed(SumWidth::W64),
+            5 => Self::Unsigned(SumWidth::W8),
+            6 => Self::Unsigned(SumWidth::W16),
+            7 => Self::Unsigned(SumWidth::W32),
+            8 => Self::Unsigned(SumWidth::W64),
+            9 => Self::Float(FloatTy::F32),
+            10 => Self::Float(FloatTy::F64),
+            11 => Self::OwnedStr,
+            12 => Self::OwnedBytes,
+            _ => return None,
+        })
+    }
 }
 
 /// Shape is independent of storage: both backends consume the checked carrier,
@@ -407,6 +445,54 @@ impl InlineSum {
                 | (Self::Result(_, p), InlineVariant::Err) => Some(p),
             _ => None,
         }
+    }
+
+    /// Stable wire codec used by WBC sum opcodes. The layout is always
+    /// decoded and revalidated before a host value is constructed.
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::Option(payload) => 1 + payload.code(),
+            Self::RcOptionI64 => 14,
+            Self::Result(ok, err) => 15 + ok.code() * 13 + err.code(),
+        }
+    }
+
+    pub const fn from_code(code: u32) -> Option<Self> {
+        if code >= 1 && code <= 13 {
+            let Some(payload) = SumPayload::from_code(code - 1) else {
+                return None;
+            };
+            if payload.is_owned() {
+                return None;
+            }
+            return Some(Self::Option(payload));
+        }
+        if code == 14 {
+            return Some(Self::RcOptionI64);
+        }
+        if code < 15 || code > 15 + 12 * 13 + 12 {
+            return None;
+        }
+        let packed = code - 15;
+        let Some(ok) = SumPayload::from_code(packed / 13) else {
+            return None;
+        };
+        let Some(err) = SumPayload::from_code(packed % 13) else {
+            return None;
+        };
+        if ok.is_owned() && err.is_owned() {
+            return None;
+        }
+        let has_float = matches!(ok, SumPayload::Float(_)) || matches!(err, SumPayload::Float(_));
+        if has_float
+            && !matches!(
+                (ok, err),
+                (SumPayload::Float(FloatTy::F32), SumPayload::Signed(SumWidth::W32))
+            )
+        {
+            return None;
+        }
+        Some(Self::Result(ok, err))
     }
 }
 

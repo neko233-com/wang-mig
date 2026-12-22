@@ -275,3 +275,101 @@ Observation checks:
 .\target\release\wang.exe pprof benchmarks\wang\Recursion.wang --json
 .\target\release\wang.exe pprof benchmarks\wang\Concurrency.wang --json
 ```
+
+## WBC / VM / native compute probe (2026-12-22)
+
+Focused probe on the macOS Darwin arm64 development host with the release CLI
+(`cargo build --release -p wang-cli`), using a 2,000,000-iteration int64
+recurrence loop with a 100,000-iteration warm-up (`sum = sum * 31 + i % 10007`):
+
+| Path | Command | Median internal ms (5 runs) | Peak RSS | Artifact |
+|---|---|---:|---:|---:|
+| Source VM (`wang run`) | `wang run ComputeInt.wang` | 527 | 9.5 MB | — |
+| WBC executable (`build-bin --backend vm --no-plugins`) | `./ComputeInt` | 47 | 7.2 MB | 21 MB |
+| Native AOT (`build-bin --backend native --no-plugins`) | `./ComputeInt` | 4 | 1.6 MB | 205 KB |
+
+The WBC path is ~11× faster than the source VM on this loop and the native AOT
+path is ~12× faster than WBC. This probe also exposed and fixed a scalar
+register lowering bug: a hidden `for`-range cursor of type `int32` widened to
+`int64` inside a loop body emitted `CastInteger` directly on the cursor, and a
+later loop reused that cursor/limit register as a temporary. Range
+cursor/limit registers are now allocated fresh and pinned, and identifier
+coercion snapshots the hidden cursor via `Copy` before casting. Regression:
+`wbc_memory_lifecycle::wbc_lowers_mixed_width_range_cursor_coercion_without_direct_cursor_reads`.
+
+Reproduce (from repo root after `cargo build --release -p wang-cli`):
+
+```sh
+mkdir -p build/bench-check
+cat > build/bench-check/ComputeInt.wang <<'WANG'
+fn main() {
+    var n: int64 = 2000000;
+    var sum: int64 = 0;
+    for i in 0..100000 {
+        sum = sum * 31 + (i % 10007);
+    }
+    let start = Time.NowMs();
+    for i in 0..n {
+        sum = sum * 31 + (i % 10007);
+    }
+    Io.Println("compute n={n} sum={sum} ms={Time.NowMs() - start}");
+}
+WANG
+./target/release/wang run build/bench-check/ComputeInt.wang
+./target/release/wang build-bin build/bench-check/ComputeInt.wang --backend vm --no-plugins -o build/bench-check/wbc-int
+./build/bench-check/wbc-int/ComputeInt
+./target/release/wang build-bin build/bench-check/ComputeInt.wang --backend native --no-plugins -o build/bench-check/native-int
+./build/bench-check/native-int/ComputeInt
+```
+
+## Script process benchmark (2026-12-22)
+
+`pwsh -NoProfile -File benchmarks/script/run.ps1 -Wang ./target/release/wang -Runs 3 -OutDir ./build/script-bench/2026-12-22`
+on macOS 27.3.0 / Apple M4 / `wang 1.0.0` produced:
+
+| Task | Wang Script ms | Rust ms | Go ms | TypeScript ms | pwsh ms |
+|---|---:|---:|---:|---:|---:|
+| `start` (print 42) | 5.96 | 3.19 | 3.32 | 45.72 | 202.46 |
+| `compute` | 58.38 | 3.58 | 4.00 | 49.96 | 388.35 |
+| `filter` | 26.30 | 6.07 | 5.48 | 56.27 | 230.56 |
+
+Wang Script peak RSS was 8.64 / 8.75 / 9.41 MiB for the three tasks. Full
+samples, CSV, and comparison SVG are under `build/script-bench/2026-12-22/`.
+
+## Full suite on macOS arm64 (2026-12-22)
+
+`benchmarks/run.ps1` now selects the host executable suffix, cross-platform
+machine info, and forward-slash paths, so the same runner works on Windows,
+macOS, and Linux. Full run on macOS 27.3 / Apple M4 (10 logical) / 24 GB RAM,
+Go 1.27.5, `wang 1.0.0` release, default 5 runs:
+
+- Table A (median ms): compute Go 94 / AOT 201 / interpreter 4,196; strings Go
+  2,925 / AOT 15 / interpreter 47; collections Go 73 / AOT 59 / interpreter
+  17,888; recursion Go 3 / AOT 6 / interpreter 429; concurrency Go 17 / AOT
+  355 / interpreter 6,681; JSON Go 9 / AOT 9 / interpreter 1; alloc Go 14 / AOT
+  32 / interpreter 23.
+- Table B (peak RSS MB): AOT 1.39 / 5.05 / 64.66 / 1.39 / 1.44 / 11.59 / 1.77
+  for compute / strings / collections / recursion / concurrency / json_rt /
+  alloc (Go alloc peak 8.69 MB). The earlier 91.11 MB `alloc` peak exposed an
+  AOT local-container/string lifetime gap. The AOT backend now emits
+  `wang_list_free` / `wang_map_free` at lexical scope exit for fresh locals
+  that never escape, tracks fresh non-escaping string locals with
+  `wang_rt_free_str`, and makes codegen `Map.Set` copy string keys into
+  map-owned storage (`wang_map_set_copy`, freed by `wang_map_free`/`Clear`/
+  `Remove`; `Keys()` clones owned keys so snapshots survive). `alloc` peak
+  dropped from 91.11 MB to **1.77 MB**. Alias/return/call/field/array/struct
+  stores conservatively mark locals escaped and keep them alive. Regressions:
+  `tests/AotContainerLifetime.test.wang` (VM + native 4/4) and
+  `tests/MapHashIndex.test.wang` (VM + native 2/2).
+- Table C (P=2/4/8/16): AOT 2 / 4 / 15 / 53 ms vs Go 0 / 2 / 4 / 6 ms.
+- Table D: build-bin m1/m10/m50 median 32.6 / 33.8 / 35.1 ms; `wang check`
+  cold/warm/touched 7.1 / 4.1 / 4.0 ms; `wang test -j 1/4/8` 45.0 / 44.9 /
+  44.8 ms.
+
+During this run the AOT `Map` implementation was found to use a linear scan
+(`t_map_find`), making `collections` O(n²) (100k iterations took 7.4 s). It was
+replaced with an insertion-ordered open-addressing hash index (`index` +
+`key_tag` in `WangMap`, rehash/remove/clear updates); 1,000,000 iterations now
+run in ~59 ms. Regression: `tests/MapHashIndex.test.wang` (VM + native AOT
+2/2 passed). Win64 COFF runtime assets were regenerated with
+`scripts/build-aot-runtime-cross.sh`.

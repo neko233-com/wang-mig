@@ -45,6 +45,15 @@ int32_t wang_host_session_create(
     const uint8_t *archive, size_t archive_len, const uint8_t *entry,
     size_t entry_len, wang_host_session *out_session);
 
+/* Additive policy-aware creation: module spans are UTF-8 capability names
+   (for example "Io" or "Net"); zero modules keeps the unrestricted default.
+   Duplicate/empty/oversized entries and null pointers are INVALID. */
+int32_t wang_host_session_create_with_modules(
+    const uint8_t *archive, size_t archive_len, const uint8_t *entry,
+    size_t entry_len, const uint8_t *const *modules,
+    const size_t *module_lens, size_t module_count,
+    wang_host_session *out_session);
+
 /* Invokes one checked public synchronous () -> int32; out_value is required,
    aligned and writable, and untouched on failure. */
 int32_t wang_host_session_tick(wang_host_session session, int32_t *out_value);

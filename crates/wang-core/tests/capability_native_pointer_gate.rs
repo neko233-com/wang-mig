@@ -12,9 +12,8 @@ use wang_core::driver::{build_script, build_sources, Build};
 use wang_core::host::BufferHost;
 use wang_core::manifest::{Manifest, ModulePolicy, Project};
 use wang_core::parser::ScriptInput;
-use wang_core::wanglib::LibPackage;
 use wang_core::Diagnostic;
-use wang_core::{CheckedProject, Value, Vm};
+use wang_core::{CheckedProject, Vm};
 
 fn policy_build(source: &str, allow: &[&str]) -> Result<Build, Vec<Diagnostic>> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -101,35 +100,31 @@ fn execution_backstop_denies_ptr_after_policy_narrowed() {
 }
 
 #[test]
-fn archive_with_ptr_is_rejected_by_host_policy_without_token() {
+fn source_with_ptr_is_rejected_by_host_policy_without_token() {
     let program = open_project("fn probe() -> int32 { let p = Ptr.Null(); return 0; }");
-    let package = LibPackage {
-        target: "server".into(),
-        name: "ptr-archive".into(),
-        version: "0.1.0".into(),
-        package_version: None,
-        entry: "main.wang".into(),
-        program,
-        required: Vec::new(),
-        policy: ModulePolicy::default(),
-    };
 
     let denied = ModulePolicy {
         allow: vec!["Io".into()],
         deny: Vec::new(),
         profiles: Default::default(),
     };
-    let err = package
-        .check_host_admission(Some(&denied), None)
-        .expect_err("host policy without NativePointer must reject the archive");
-    assert!(err.contains("module NativePointer"), "{err}");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&denied.effective_allow(None)));
+    let errors = vm
+        .load(program.clone(), false)
+        .expect_err("host policy without NativePointer must reject the program");
+    assert!(
+        errors.iter().any(|error| error.message.contains("NativePointer")),
+        "{errors:?}"
+    );
 
     let permitted = ModulePolicy {
         allow: vec!["NativePointer".into()],
         deny: Vec::new(),
         profiles: Default::default(),
     };
-    package
-        .check_host_admission(Some(&permitted), None)
-        .expect("token in host allow list must admit the archive");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&permitted.effective_allow(None)));
+    vm.load(program, false)
+        .expect("token in host allow list must admit the program");
 }

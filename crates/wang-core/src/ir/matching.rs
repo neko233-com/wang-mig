@@ -13,8 +13,10 @@ pub struct MatchPlan<'a> {
     arms: &'a [MatchArm],
     resolutions: Option<&'a [Res]>,
     // Only the checked exact-scalar view may replace a proven final Bool
-    // literal with an unconditional edge. Raw match plans never set this.
+    // literal or closed-enum variant with an unconditional edge. Raw match
+    // plans never set this.
     exact_bool_tail: bool,
+    exact_enum_tail: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -76,7 +78,7 @@ impl<'a> MatchPlan<'a> {
         let ExprKind::Match { subject, arms } = &expr.kind else {
             return None;
         };
-        Some(Self { subject, arms, resolutions: None, exact_bool_tail: false })
+        Some(Self { subject, arms, resolutions: None, exact_bool_tail: false, exact_enum_tail: false })
     }
 
     pub fn checked(expr: &'a Expr, resolutions: &'a [Res]) -> Option<Self> {
@@ -129,7 +131,7 @@ impl<'a> MatchPlan<'a> {
     /// the only subject left after an earlier unguarded complementary literal.
     pub(crate) fn exact_scalar(mut self, types: &[Type], result: &Type) -> Option<Self> {
         fn scalar(ty: &Type) -> bool {
-            matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_))
+            matches!(ty, Type::Bool | Type::Int(_) | Type::UInt(_) | Type::Enum(_))
         }
         let subject = types.get(self.subject.id as usize)?;
         if !scalar(subject) || !scalar(result) || self.arms.is_empty() {
@@ -139,8 +141,11 @@ impl<'a> MatchPlan<'a> {
         // Always derive the proof from the written arms, never from a
         // previously specialized view of this plan.
         self.exact_bool_tail = false;
+        self.exact_enum_tail = false;
+        let enum_subject = matches!(subject, Type::Enum(_));
         let mut covered = [false; 2];
         let mut exact_bool_tail = false;
+        let mut exact_enum_tail = false;
         for (index, arm) in self.arms().enumerate() {
             let literal = match arm.pattern {
                 PatternPlan::Any => None,
@@ -160,11 +165,22 @@ impl<'a> MatchPlan<'a> {
 
             if index + 1 == self.arms.len() {
                 if !arm.is_fallback() {
-                    let tail = literal?;
-                    if arm.guard.is_some() || covered[usize::from(tail)] || !covered[usize::from(!tail)] {
-                        return None;
+                    if enum_subject {
+                        // Closed-set exhaustive enum matches are proven by the
+                        // checker; the final variant is the residual arm.
+                        if arm.guard.is_some()
+                            || !matches!(arm.pattern, PatternPlan::Constant(_))
+                        {
+                            return None;
+                        }
+                        exact_enum_tail = true;
+                    } else {
+                        let tail = literal?;
+                        if arm.guard.is_some() || covered[usize::from(tail)] || !covered[usize::from(!tail)] {
+                            return None;
+                        }
+                        exact_bool_tail = true;
                     }
-                    exact_bool_tail = true;
                 }
             } else if arm.is_fallback() {
                 return None;
@@ -175,12 +191,14 @@ impl<'a> MatchPlan<'a> {
             }
         }
         self.exact_bool_tail = exact_bool_tail;
+        self.exact_enum_tail = exact_enum_tail;
         Some(self)
     }
 
     pub fn arms(&self) -> impl Iterator<Item = MatchArmPlan<'a>> {
         let resolutions = self.resolutions;
-        let proven_tail = self.exact_bool_tail.then(|| self.arms.len() - 1);
+        let proven_tail = (self.exact_bool_tail || self.exact_enum_tail)
+            .then(|| self.arms.len() - 1);
         self.arms.iter().enumerate().map(move |(index, arm)| MatchArmPlan {
             pattern: if proven_tail == Some(index) {
                 PatternPlan::Any

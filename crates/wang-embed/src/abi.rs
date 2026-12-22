@@ -162,11 +162,14 @@ pub struct WangConfig {
     pub allowed_path_count: usize,
     /// `1` permits `extern fn` host callbacks and bound dynamic-library imports
     /// (the `Ffi` capability token). `0` refuses registration, dispatch, and
-    /// rejects a candidate declaring `Ffi` at archive open / source load.
+    /// rejects a source candidate declaring `Ffi` at source load. WBC image
+    /// metadata does not carry capability tokens yet, so archive-level
+    /// pre-install admission is not enforced for `WANGWBC1` images.
     pub allow_ffi: i32,
     /// `1` permits the raw native pointer surface (`Ptr.*`, `Lib.*`; the
-    /// `NativePointer` token). `0` rejects such a candidate at archive open /
-    /// source load and refuses dispatch with `E_MODULE_DENIED`.
+    /// `NativePointer` token). `0` rejects a source candidate at source load
+    /// and refuses dispatch with `E_MODULE_DENIED`. WBC image metadata does
+    /// not carry capability tokens yet.
     pub allow_native_pointer: i32,
     /// Non-zero = WebGL / single-thread mode: no blocking host calls,
     /// cooperative degradation. OS-thread coroutine pool gating is core-side.

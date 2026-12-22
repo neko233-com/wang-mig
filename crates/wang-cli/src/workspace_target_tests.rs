@@ -2,6 +2,7 @@
 //! The tests only check, list groups and inspect archives; no Wang code runs.
 use super::{cmd_build, cmd_check, cmd_test};
 use std::{fs, io::ErrorKind, path::PathBuf};
+use wang_core::hybrid::{Lib2Image, WBC_MAGIC};
 use wang_core::{testing::TestOptions, wanglib};
 
 struct Fixture(PathBuf);
@@ -72,7 +73,6 @@ impl Fixture {
             all,
             None,
             "text",
-            Some("1"),
         )
     }
 
@@ -148,8 +148,13 @@ fn build_refuses_a_bad_entry_and_packs_only_the_explicit_file() {
 
     f.build("chosen.wang", false).unwrap();
     let normal = fs::read(&archive).unwrap();
+    assert_eq!(&normal[..8], WBC_MAGIC.as_slice());
+    let image = Lib2Image::decode(&normal).unwrap();
+    assert_eq!(image.target, wanglib::ArchiveTarget::Server);
+    let program = image.program.as_ref().expect("wbc-program/1 section");
+    let entry = program.modules.iter().find(|module| module.is_entry).unwrap();
+    assert!(entry.name.ends_with("chosen.wang"), "{}", entry.name);
     f.build("chosen.wang", true).unwrap();
-    assert_eq!(wanglib::open(&archive).unwrap().entry, "chosen.wang");
     assert_eq!(fs::read(&archive).unwrap(), normal);
 }
 
@@ -174,10 +179,11 @@ fn real_workspace_still_selects_declared_members_for_all_three_commands() {
     assert!(f.check("broken.wang", false).is_err());
     f.check("broken.wang", true).unwrap();
     f.build("chosen.wang", true).unwrap();
-    assert_eq!(
-        wanglib::open(&f.0.join("probe.wanglib")).unwrap().entry,
-        "main.wang"
-    );
+    let archive = fs::read(f.0.join("probe.wanglib")).unwrap();
+    let image = Lib2Image::decode(&archive).unwrap();
+    let program = image.program.as_ref().expect("wbc-program/1 section");
+    let entry = program.modules.iter().find(|module| module.is_entry).unwrap();
+    assert!(entry.name.ends_with("main.wang"), "{}", entry.name);
     f.list("unit/one.test.wang", "other", true).unwrap();
 
     f.workspace("[workspace]\nmembers = []\n");
@@ -196,16 +202,18 @@ fn implicit_workspace_libraries_match_independent_member_builds() {
             fs::canonicalize(&member.root).unwrap().join("build")
         );
     }
-    cmd_build(&f.0, "native", None, "LiB", false, true, None, "text", Some("1")).unwrap();
+    cmd_build(&f.0, "native", None, "LiB", false, true, None, "text").unwrap();
     for (member, version) in [("", "1.0.0"), ("unit", "2.0.0")] {
         let dir = f.0.join(member).join("build");
         let archive = dir.join("pair.wanglib");
         let sidecar = dir.join("pair.pack.json");
-        let package = wanglib::open(&archive).unwrap();
-        assert_eq!(package.package_version.as_deref(), Some(version));
+        let bytes = fs::read(&archive).unwrap();
+        assert_eq!(&bytes[..8], WBC_MAGIC.as_slice());
+        assert_eq!(Lib2Image::decode(&bytes).unwrap().target, wanglib::ArchiveTarget::Server);
         let metadata: serde_json::Value =
             serde_json::from_slice(&fs::read(&sidecar).unwrap()).unwrap();
         assert_eq!(metadata["package_version"], version);
+        assert_eq!(metadata["archive_format"], 1);
         f.build(member, false).unwrap();
         for (local, reference) in [(archive, "probe.wanglib"), (sidecar, "probe.pack.json")] {
             assert_eq!(
@@ -242,7 +250,7 @@ fn implicit_library_preflight_rejects_blocked_or_duplicate_slots_before_writes()
     .unwrap();
     let blocked = f.0.join("unit/build");
     fs::write(&blocked, "keep").unwrap();
-    let err = cmd_build(&f.0, "native", None, "lib", false, true, None, "text", Some("1")).unwrap_err();
+    let err = cmd_build(&f.0, "native", None, "lib", false, true, None, "text").unwrap_err();
     assert!(err.contains("not a plain directory"), "{err}");
     assert_eq!(fs::read_to_string(&blocked).unwrap(), "keep");
     assert!(!f.0.join("build").try_exists().unwrap());

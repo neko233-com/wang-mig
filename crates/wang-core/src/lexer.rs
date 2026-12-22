@@ -64,6 +64,7 @@ pub enum TokenKind {
     EqEq,
     Bang,
     BangEq,
+    Question,
     Lt,
     LtEq,
     Gt,
@@ -144,6 +145,7 @@ impl TokenKind {
             TokenKind::EqEq => "==",
             TokenKind::Bang => "!",
             TokenKind::BangEq => "!=",
+            TokenKind::Question => "?",
             TokenKind::Lt => "<",
             TokenKind::LtEq => "<=",
             TokenKind::Gt => ">",
@@ -866,6 +868,7 @@ impl Lexer {
                     TokenKind::Bang
                 }
             }
+            '?' => TokenKind::Question,
             '<' => {
                 if self.peek_byte() == Some(b'=') {
                     self.bump();

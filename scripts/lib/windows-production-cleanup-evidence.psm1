@@ -73,14 +73,9 @@ function Disjoint-Names([string[]]$Paths) {
     }
 }
 
-function Check-Targets($Node, [string]$Role, [string]$Stage, [string]$Warm) {
-    $layout = if ($Role -ceq 'cli') {
-        @{ core = @('wang-core', 'lib.rs', ''); aot = @('wang-aot', 'lib.rs', '');
-            stock_cli = @('wang-cli', 'main.rs', '') }
-    } else {
-        @{ core = @('wang-core', 'lib.rs', 'publisher-archives');
-            opt_in_embed = @('wang-embed', 'lib.rs', 'protected-app-v1') }
-    }
+function Check-Targets($Node, [string]$Stage, [string]$Warm) {
+    $layout = @{ core = @('wang-core', 'lib.rs', ''); aot = @('wang-aot', 'lib.rs', '');
+        stock_cli = @('wang-cli', 'main.rs', '') }
     $rows = Exact-Object $Node @($layout.Keys)
     foreach ($key in $layout.Keys) {
         $row = Exact-Object $rows[$key] @('manifest','source','features','fresh','profile_test','filenames')
@@ -150,10 +145,10 @@ function ConvertTo-WangProductionCleanupEvidence {
             $stage[0] -ceq $bank[0] -and $stage[0] -ceq $warm[0])
         $volume = Json-String $owner['ntfs_volume']
         Need ($volume -cmatch '\A[A-F0-9]{8}\z' -and $volume -cne '00000000')
-        $leafPaths = @($bank, ($bank + '\tmp'), ($bank + '\empty-hooks'), ($bank + '\cli'), ($bank + '\embed'))
-        $logicalDirs = @('bank','tmp','empty_hooks','cli_receipts','embed_receipts')
+        $leafPaths = @($bank, ($bank + '\tmp'), ($bank + '\empty-hooks'), ($bank + '\cli'))
+        $logicalDirs = @('bank','tmp','empty_hooks','cli_receipts')
         $recordedDirs = Exact-Object $setup['dirs'] $leafPaths
-        $currentDirs = Exact-Object $owner['directory_ids'] @('worktree','bank','tmp','empty_hooks','cli_receipts','embed_receipts')
+        $currentDirs = Exact-Object $owner['directory_ids'] @('worktree','bank','tmp','empty_hooks','cli_receipts')
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $stageID = Json-String $setup['worktree_id']
         Need ($stageID -cmatch '\A[A-F0-9]{32}\z' -and $stageID -cne ('0' * 32) -and
@@ -165,10 +160,10 @@ function ConvertTo-WangProductionCleanupEvidence {
         }
 
         $phase = 'retired_jobs'
-        $roles = Exact-Object $term['terminal'] @('cli','embed')
-        $ownerRoles = Exact-Object $owner['terminal_roles'] @('cli','embed')
+        $roles = Exact-Object $term['terminal'] @('cli')
+        $ownerRoles = Exact-Object $owner['terminal_roles'] @('cli')
         $pids = [Collections.Generic.HashSet[long]]::new()
-        foreach ($name in @('cli','embed')) {
+        foreach ($name in @('cli')) {
             $r = Exact-Object $roles[$name] @('pid','exit','run_after_containment','natural','ancillary_pid','active','dual_eof',
                 'wall_ms','cache_delta_bytes','job_sha','targets','fresh_units','rebuilt_units','receipt_sha')
             $o = Exact-Object $ownerRoles[$name] @('job_sha','receipt_sha','terminal_class')
@@ -191,7 +186,7 @@ function ConvertTo-WangProductionCleanupEvidence {
                 $auxId = Json-Int $r['ancillary_pid']
                 Need ($auxId -gt 0 -and $auxId -le [uint32]::MaxValue -and $pids.Add($auxId))
             }
-            Check-Targets $r['targets'] $name $stage $warm
+            Check-Targets $r['targets'] $stage $warm
         }
         $absent = $owner['absent_pids']
         Need ($absent.ValueKind -eq [Text.Json.JsonValueKind]::Array -and $absent.GetArrayLength() -eq $pids.Count)

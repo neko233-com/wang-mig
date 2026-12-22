@@ -17,7 +17,7 @@
 
 - **Rider 优先**，IntelliJ IDEA 共用 JetBrains 插件；同时维护 VS Code 和独立的 [OpenIDEA](https://openidea.sh/en)（不是 Open VSX，不加载 IntelliJ ZIP）。入口见 `editors/README.md`、`openspec/specs/tooling-lsp/spec.md`、`docs/editor-plugins.md`。
 - 改动 Wang 版本、词法、类型、语法、格式化器或 CLI 时，同步检查三套插件。唯一格式基准是 `wang format` / `wang_core::formatter`，不得分叉风格。工作区版本驱动打包；按文档运行插件测试与构建，优先复核最新稳定 Rider。
-- 区分构建通过、宿主实测、市场上架和用户端更新。自动构建不代表已发布；未授权不签名、推送或上架。GitHub Linguist 收录单独评估，使用真实公开项目证据。
+- 区分构建通过、宿主实测、市场上架和用户端更新。自动构建不代表已发布；长期授权允许门禁通过后自动 commit/push、打标签与发布，凭据不入库；无商店凭据时市场上架不作为门禁。GitHub Linguist 收录单独评估，使用真实公开项目证据。
 - 四个 Git 子模块固定在 `editors/{jetbrains,vscode,openidea,typescript}`。先推子仓库，再更新主仓 gitlink；与禁止子模块的 `libraries/` 无关。跳转、引用、重命名和 TypeScript 网页 API 共用 `crates/wang-core/src/editor.rs`。单文档不是跨项目 LSP；扩展重构必须验证同名遮蔽、插值、Unicode 偏移、冲突和撤销。
 
 ## 官方库与独立仓库
@@ -32,7 +32,7 @@
 - 新增外部库必须同步三处：`libraries/libraries.json`、`libraries/README.md`、`docs/libraries.md`。
 - 纯 Wang 库的完成定义包含解释器与 AOT smoke；依赖解释器专用 builtin 的库必须标 `partial`，不得写成已支持。
 - 修改 Cranelift 原生运行时 后，必须重建 CLI 并重跑受影响库的 AOT smoke。
-- 禁止把外部库内容直接 commit 进主仓库；内置包源码必须留在 `crates/wang-core/stdlib/`。子库自己的 commit / push / tag 只在明确授权后执行。
+- 禁止把外部库内容直接 commit 进主仓库；内置包源码必须留在 `crates/wang-core/stdlib/`。子库自己的 commit / push / tag 按长期授权在验证通过后自动执行。
 
 ## 文件所有权与并行开发
 
@@ -93,7 +93,7 @@ cargo test
 
 - **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时导入按调用绑定与[保留证据](native-retention.md)已写待验，不等同于最终链接器已剔除未用运行时节；按 module 增量 AST 替换仍为 `[planned]`。
 
-- **嵌入 ABI（Unity/宿主）**：`crates/wang-embed` 导出 `wang_embed_*`（Abi v1，9 个函数：init/shutdown/eval/load_bytecode/call/register_host_fn/hot_reload/set_error_cb/abi_version）。无全局可变状态、可多实例、`shutdown+init` 即 domain reload；`single_thread=true` 下线程池与阻塞 API 降级为协作调度并返回明确错误码。`[planned]`：容器/实例值跨边界、真 Unity WebGL 构建。ABI 表见 `docs/embedding.md`。
+- **嵌入 ABI（Unity/宿主）**：`crates/wang-embed` 导出 `wang_embed_*`（当前 ABI **2**：init/shutdown/eval/load_bytecode/call/register_host_fn/hot_reload/set_error_cb/abi_version 以及值句柄、便携记录等增量导出）。`load_bytecode`/`hot_reload` 只接受 `WANGWBC1` 镜像并做整代替换回滚，旧 `WANGLIB` 魔数在安装前拒绝。无全局可变状态、可多实例、`shutdown+init` 即 domain reload；`single_thread=true` 下线程池与阻塞 API 降级为协作调度并返回明确错误码。`[implemented]`：`WANGWBC1` section 9 `required_capabilities`、section 10 构建 profile 策略快照（`Lib2Image.policy`）与 section 11 所选 profile 名（`Lib2Image.selected_profile`）及 `wang-embed::WangEngine::install_archive` 安装前 `allow_ffi` / `allow_native_pointer` / 非空 `allowed_modules` / 归档内 profile 策略准入（拒绝返回 `Compile` 并保留旧镜像）；WBC `extern fn` 声明以 `NATIVE` 方法进入镜像，`install_archive` 绑定 `EmbedHost` 回调、`register_host_fn` 刷新绑定，未绑定调用返回运行时错误；`wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules`（默认 `wang_host_session_create` 保持不限制）在安装前按模块 allow-list 校验 `required_capabilities`（拒绝返回 3，无效名单返回 1），未传名单的 `wang_host_run[_watch]` 保持不限制。`[implemented]`：section 12 `static_paths` 与 `allowed_paths` 安装前预检；`[planned]`：真 Unity WebGL 构建、性能基准。ABI 表见 `docs/embedding.md`。
 
 - **可观测性**：`wang pprof <file> --json` 输出 `wang-pprof/1`；profiler sink 需跨 worker 聚合（单 Vm 隔离会丢 worker 帧）。AOT 产物目前无插桩（`[blocked]`），接入点设计见 `docs/observability.md`。
 - **Rust fmt / clippy 当前非门禁**：`cargo fmt --all --check` 当前失败，源码尚未 rustfmt 化；不得在文档或 CI 中声称 `cargo fmt` 通过。Wang 源码格式化命令统一为 `wang format`，已实现且 `wang format . --check` 通过；禁止新增 `fmt` 子命令或 `[tasks.fmt]`。后续计划：先补 Rust 格式化并单独提交一次纯格式改动，再将 `cargo fmt --all --check` 与 `cargo clippy --workspace -- -D warnings` 收紧为门禁。
@@ -117,14 +117,15 @@ cargo test
   .\target\debug\wang.exe run examples\Async.wang
   ```
 
-- **`.wanglib` 冒烟**：`build-lib` 归档后 `run` 装载执行，输出须与解释器 tour 7 行一致：
+- **`.wanglib` 冒烟**：`build-lib` / `build --mode lib` 产出 WBC 库归档（`WANGWBC1`，不导出 `main`）；可执行 WBC 包使用 `build-bin --backend vm`（测试夹具通过 `support::wbc_archive_to` 构造含 `main` 的可执行归档）。`examples/hotpatch` 库归档的格式与 sidecar 由 `crates/wang-cli/tests/cli_tools.rs::build_lib_mode_writes_archive_and_manifest` 验证，可执行 WBC 输出 `server room-42 generation=1`：
 
   ```powershell
-  .\target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib
-  .\target\debug\wang.exe run build\tour.wanglib
+  .\target\debug\wang.exe build-lib examples\hotpatch -o build\hotpatch.wanglib
+  .\target\debug\wang.exe build-bin examples\Hello.wang --backend vm --no-plugins -o build\pack-vm
+  .\build\pack-vm\Hello.exe
   ```
 
-- **`.wanglib` target 门禁**：`--target android` / `--target ios` 必须写入归档头；未知 target 必须报错。移动端宿主桥接（JNI / Objective-C）未生成，文档不得写成已提供端到端热更 SDK。
+- **`.wanglib` target 门禁**：`--target android` / `--target ios` 必须把目标写入 `WANGWBC1` 头部 target 字段并通过严格完整 WBC 降低（`ExecutionContract::require_strict_wbc`）；未知 target 必须报错且无输出。移动端宿主桥接（JNI / Objective-C）的本地 Simulator/Emulator/APK/JNI 证据可作为验收；物理真机/Play 签名不作为门禁，文档不得把本地证据写成商店已上架。`--format` 已移除，作为未知参数拒绝。
 
 - **docker 冒烟**：`wang docker init` 只写 `Dockerfile` / `.dockerignore`，不得覆盖已有 Dockerfile；`wang docker build` / `run` 仅调外部 `docker`。测试生成物不得提交。
 
@@ -161,7 +162,7 @@ cargo test
   ```
 
   修改 `crates/wang-wasm` 后必须重建并更新内嵌运行时资产：`cargo build -p wang-wasm --target wasm32-unknown-unknown --release`，再把 `target\wasm32-unknown-unknown\release\wang_wasm.wasm` 复制到 `crates\wang-core\assets\wang_wasm.wasm`。
-- **内存冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples\Gc.wang` 必须输出：
+- **内存冒烟**：改动 `value.rs` / `builtins.rs` / `interp.rs` 后，`run examples/MemoryModel.wang` 必须输出：
 
   ```text
   reachable children=1
@@ -182,9 +183,9 @@ cargo test
 
   客户端须输出 `reply=echo:hello`，服务端须输出 `recv=hello`。`wss://` 若改 rustls 依赖，必须用公网 TLS 端点复测，不能只验证 `ws://`。
 
-- **`.wanglib` 卸载冒烟**：`cargo test -p wang-core --test language wanglib_reload_unloads_old_module_code` 必须通过；该测试断言旧模块函数消失、新模块函数可用、`hot var` 值保留。
+- **`.wanglib` 卸载冒烟**：`cargo test -p wang-core --test language reload_unloads_old_module_code` 与 `cargo test -p wang-core --lib interp::hybrid::tests` 必须通过；前者断言旧模块函数消失、新模块函数可用、`hot var` 值保留，后者断言 WBC 模块加载、导出调用、热更 rebind 与旧代拒绝。
 
-- **构建入口**：`build-bin --backend native` 使用 Cranelift；`--backend vm` 打包解释器；`build-lib` 生成 `.wanglib`。`build --target native` 也直接使用 Cranelift。`build --mode lib` 等价 `build-lib`。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`。
+- **构建入口**：`build-bin --backend native` 使用 Cranelift；`--backend vm` 打包内嵌完整 WBC 的解释器包；`build-lib` 生成 `WANGWBC1` `.wanglib`。`build --target native` 也直接使用 Cranelift。`build --mode lib` 等价 `build-lib`（server 容器 + sidecar native_target 可选）。`build-bin --mode lib` 必须显式拒绝并提示改用 `build-lib`。
 - **打包模式冒烟**：主线验证 build-bin、build-lib 与以下 Cranelift server / app 样例：
 
   ```powershell
@@ -193,12 +194,11 @@ cargo test
   .\build\pack-server\Hello.exe
   .\build\pack-app\Hello.exe | Out-Host # 管道明确重定向 GUI 产物的 stdout
   .\target\debug\wang.exe build-lib examples\hotpatch -o build\pack-lib.wanglib
-  .\target\debug\wang.exe run build\pack-lib.wanglib
   ```
 
-  捕获 stdout 时 server 与 app 的输出必须一致（`hello wang, total = 10`）；lib 必须输出 `server room-42 generation=1`；三者均应生成 `wang.pack.json` / `<stem>.pack.json`。Windows 子系统专项使用 `cargo test -p wang-cli --test native_windows_subsystem -- --include-ignored` 验证实际 PE 与无控制台启动。
+  捕获 stdout 时 server 与 app 的输出必须一致（`hello wang, total = 10`）；`build-lib` 产出 WBC 库归档（不含 `main`）并生成 sidecar；可执行 VM 包使用 `build-bin --backend vm`。Windows 子系统专项使用 `cargo test -p wang-cli --test native_windows_subsystem -- --include-ignored` 验证实际 PE 与无控制台启动。
 
-- **`build-bin` 冒烟**：改动 `bundle.rs` / `wanglib::encode_for` 后显式测试 VM 包；默认原生产物使用独立目录。以下目录应为本次新建，任一步失败就停止，不读取上次产物。
+- **`build-bin` 冒烟**：改动 `bundle.rs` / `hybrid::build` 后显式测试 VM 包；默认原生产物使用独立目录。以下目录应为本次新建，任一步失败就停止，不读取上次产物。
 
   ```powershell
   .\target\debug\wang.exe build-bin examples\Hello.wang --backend vm -o build\bin-smoke
@@ -219,7 +219,7 @@ cargo test
 
   JSON 必须含 `"format": "wang-pprof/1"` 与 `m0::main`；普通 `wang run` 不得出现 `profile:` 行。
 
-- **`wang analysis` 冒烟**：改动解释器调用链或 GC 后必须验证：
+- **`wang analysis` 冒烟**：改动解释器调用链或内存回收逻辑后必须验证：
 
   ```powershell
   .\target\debug\wang.exe analysis examples\Tour.wang --json --top 5
@@ -288,7 +288,7 @@ feat(aot): align native codegen output with interpreter
 ## 禁止清单
 
 - 不得引入未在 spec 中声明的语法糖。
-- 不得把仍为 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；`async fn`/`await` 同步求值、`.wanglib` 整包模块卸载/装载、`build-bin --backend vm`（运行时内嵌包，非 AOT）/`build-lib`、引用计数（无收集器）、`wang pprof`、server/app/lib 打包模式已落地，但其边界（仅实验性八个以内的顺序 Task Join 挂起点、无通用 async 调度器、无按单 module 增量 AST 替换、无完整所有权模型、app 模式无窗口/GPU 宿主、pprof 仅解释器）须如实标注。
+- 不得把仍为 `[planned]` 的 async 状态机/调度器、所有权/借用/arena、GPU/window 宿主写成已支持；物理设备与商店签名不是强制门禁，本机/Kiri/Simulator/Emulator 可复现证据即可；`async fn`/`await` 同步求值、`WANGWBC1` `.wanglib` 整代替换/`build-lib`、`build-bin --backend vm`（运行时内嵌 WBC 包，非 AOT）、引用计数（无收集器）、`wang pprof`、server/app/lib 打包模式已落地，但其边界（仅实验性八个以内的顺序 Task Join 挂起点、无通用 async 调度器、无按单 module 增量 AST 替换、无完整所有权模型、WBC lowering 覆盖缺口、WBC 归档携带 required capability 集合、section 10 构建 profile 策略快照、section 11 所选 profile 名（归档策略拒绝时给出 profile 名诊断）与 section 12 静态路径清单（宿主安装前可预检）、WBC extern 回调在安装时捕获宿主回调并由 `register_host_fn` 刷新且未绑定报错、`wang-host` 路径式 C ABI 的 `with_modules` / `wang_host_run_with_policy` 入口带模块 allow-list 且默认入口不限制、C 会话 ABI 的 `with_modules` / `wang_host_session_create_with_policy` 入口带模块与路径准入而默认 `create` 保持不限制、WBC 路径不执行字段级 schema 迁移、app 模式无窗口/GPU 宿主、pprof 仅解释器、旧 `WANGLIB\x01/\x02` 与 `--format` 已移除）须如实标注。
 - 修改实验性 [Task Join 续体](resumable-task-join.md) 时，运行 `pwsh -NoProfile -File scripts/verify-windows-resumable-tasks.ps1 -Wang target/debug/wang.exe`；仅通过 Rust 测试不证明原生线程数未增加。
 - 不得让 `extern` 声明或未知注解静默失败：未实现 / 未识别项必须显式报错。
 - 不得在 stdlib 新增命名空间而不更新 `docs/stdlib.md`。
@@ -296,4 +296,4 @@ feat(aot): align native codegen output with interpreter
 - `wang-mysql` 保持 `partial`。SQL 构建与实服门禁分开：在隔离、仅回环的临时 MySQL 上运行独立库的 `tests/live.wang`，另用一次性账号运行 `tests/rotate.wang`；不得使用业务库、保留凭据或将本地验证写成历史 tag 已发布。完整 SHA-2 认证、TLS 与连接池仍未实现。
 - 不得把 `wang-redis` 的 RESP2 子集写成完整 Redis 客户端；RESP3 / cluster / Sentinel / 连接池未实现前必须如实标注。
 - 不得改动 `.rs` / `Cargo.toml` / `Cargo.lock` / 构建脚本（文档类任务期间）。
-- 不得执行未经授权的 `git init` / `commit` / `push`；发布由维护者通过 tag 触发 `.github/workflows/release.yml`，或明确授权后执行。
+- 门禁通过后按长期授权自动执行 `git init` / `commit` / `push`、打标签与发布；凭据与认证材料不得写入仓库。

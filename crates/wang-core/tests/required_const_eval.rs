@@ -1,4 +1,3 @@
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use wang_core::analysis::AnalysisSink;
@@ -6,21 +5,14 @@ use wang_core::ast::Stmt;
 use wang_core::driver::build_sources;
 use wang_core::ir::{ConstantScalar, Integer, CONSTANT_CALL_DEPTH_LIMIT, CONSTANT_CALL_STEP_LIMIT};
 use wang_core::types::IntTy;
-use wang_core::{wanglib, BufferHost, Build, CheckedProject, Diagnostic, Value, Vm};
+use wang_core::{BufferHost, CheckedProject, Diagnostic, Value, Vm};
 
 fn check(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
 }
 
-fn archived(source: &str) -> Arc<CheckedProject> {
-    let build = Build::from_checked(
-        check(source).unwrap(),
-        PathBuf::from("."),
-        "const-proof",
-        "1.0.0",
-    );
-    let bytes = wanglib::encode_for(&build, "server").unwrap();
-    wanglib::open_bytes(&bytes).unwrap().program
+fn rechecked(source: &str) -> Arc<CheckedProject> {
+    check(source).unwrap()
 }
 
 fn at(diagnostic: &Diagnostic) -> &str {
@@ -29,13 +21,13 @@ fn at(diagnostic: &Diagnostic) -> &str {
 }
 
 #[test]
-fn archives_recheck_and_vm_returns_the_scalar_without_invoking_its_helper() {
+fn rechecked_source_vm_returns_the_scalar_without_invoking_its_helper() {
     let src = r#"
 fn add(n: int32) -> int32 { return n + 1; }
 @ConstEval fn answer() -> int32 { return add(2147483647); }
 @ConstEval fn main() -> int32 { return 7; }
 "#;
-    let project = archived(src);
+    let project = rechecked(src);
     let f = &project.functions["m0::answer"];
     let [Stmt::Return {
         value: Some(root), ..
@@ -64,7 +56,7 @@ fn add(n: int32) -> int32 { return n + 1; }
     );
 
     // A required return must still be a real restartable main statement.
-    let replacement = archived(&src.replace("return 7;", "return 8;"));
+    let replacement = rechecked(&src.replace("return 7;", "return 8;"));
     Vm::<BufferHost>::publish_reload(&vm.reload_slot(), replacement);
     assert_eq!(vm.run().unwrap(), 8);
     assert_eq!(vm.reload_count, 1);

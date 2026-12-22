@@ -1,7 +1,7 @@
 //! AOT 侧 WyABI v1 入口描述符与逐方法发射。
 //!
 //! 方法身份、签名 hash、参数 / 返回分类严格复用 [`wang_core::hybrid::abi`] 的 WyABI v1
-//! 规则，本模块只做 AOT 产物侧的描述符收集、跳板编码，以及可被 `wanglib/2` 运行时
+//! 规则，本模块只做 AOT 产物侧的描述符收集、跳板编码，以及可被 `wanglib/1` 运行时
 //! （轨道 2）直接消费的二进制段。分类结果由 [`AbiSignature::plan`] 产出，不在本模块内
 //! 重新推导。
 
@@ -81,7 +81,7 @@ impl MethodAotEntry {
     }
 }
 
-/// 逐方法入口描述符表：按 `MethodKey` 稳定分配槽位，供 AOT 产物与 `wanglib/2` 运行时对齐。
+/// 逐方法入口描述符表：按 `MethodKey` 稳定分配槽位，供 AOT 产物与 `wanglib/1` 运行时对齐。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AotEntryTable {
     entries: Vec<MethodAotEntry>,
@@ -176,7 +176,7 @@ impl AotEntryTable {
         self.entries.is_empty()
     }
 
-    /// 编码为入口描述符二进制段，供 `wanglib/2` 运行时装载。
+    /// 编码为入口描述符二进制段，供 `wanglib/1` 运行时装载。
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(16);
         out.extend_from_slice(ENTRY_MAGIC);

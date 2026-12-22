@@ -226,7 +226,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let payload = b"WANGLIB\x01{\"format\":\"wanglib/1\"}";
+        let payload = b"WANGWBC1\x01{\"format\":\"wanglib/1\"}";
         let size = write_bundle(&runtime, payload, &output).unwrap();
         assert!(size > payload.len() as u64);
         #[cfg(unix)]

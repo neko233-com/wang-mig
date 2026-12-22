@@ -1,27 +1,12 @@
-# Wang 归档来源核验 V1
+# Wang 归档来源声明
 
-`wang build-lib --provenance` 可为新的 **server** 归档附加确定性的来源声明。默认归档为 wanglib/2 混合容器，来源声明写入 `.pack.json` sidecar；显式 `--format 1`（已废弃）时仍写入旧 V1 源码归档来源声明。声明是未认证数据，不是签名、授权、远端账号所有权证明或可直接信任的稳定 ID。需要使用调用方明确选择的本机源项目，离线重新检查后才能得到已核验的符号。
-
-默认 wanglib/2 归档不含来源字段；旧 V1 源码归档仅在显式 `--format 1 --provenance` 时包含来源声明。若只需确认本地源码现在还能否复现相同字节，使用 [`wang verify-lib`](verify-lib.md)，无需安装归档。
+`wang build-lib --provenance` 为 **server** 目标在 `.pack.json` sidecar 中记录确定性的来源声明（`format = "wang-archive-provenance/2-sidecar"`）。声明包含目标、归档镜像 SHA-256，以及每个参与检查的模块路径、源码 SHA-256 与 `local-source` 所有者标记。声明是未认证数据，不是签名、授权、远端账号所有权证明或可直接信任的稳定 ID；普通运行与装载不验证它。
 
 ```powershell
 wang build-lib ./game --provenance -o ./game.wanglib
-wang stable-symbols ./game.wanglib --verify-source ./game --json
 ```
 
-## 写入与核验
-
-1. 写入方用实际 `wang.toml`、默认模块策略和已安装的严格 Git 锁重做检查。根与外部包需要有效的 `[package].stable_id`。外部包须有唯一匹配的清单/锁、正确的仓库 origin 与 HEAD，源文件字节须等于锁定 blob。标准库只标为嵌入目录或库条目，逐文件比较当前内嵌字节，不给它伪造 Git 绑定。未锁的 Git 或本地 path 包不进入 V1 证明归档。
-   对传递 Git 边，写入和核验均遵守[稳定符号的双锁约束](./stable-symbols.md#来源边界)：声明包锁必需，应用锁有同一键和原始来源的行时提交必须一致。冲突在访问该边的目标检出前拒绝，不发布新归档、不输出部分 ID。
-2. 写入方从检查视图生成运输文件名；根包用其包内路径，外部包使用锁定包绑定及规范模块路径，标准库使用专用命名空间。记录每个文件的精确 UTF-8 SHA-256、包内路径、显式包 namespace 和版本，以及外部包的精确 Git origin/commit。多种导入别名映射到同一已检查包边时只存一条边，别名仍保存在源码里。不会在归档里存已核验 symbol ID。
-3. 核验方用 `--verify-source` 明确提供其授权的本机源项目。工具只把归档当数据读取，重做参考源的严格检查，比较真实来源声明之外的运行输入：逐文件源码、入口、唯一链接、权限和所需模块、目标与归档 ABI。来源声明不能代替这些比对。仅在全部一致且本机重建的运输结构可由普通解包器检查后，从本机检查视图生成持久 ID，并返回实际归档 SHA-256。展示用的编译器版本不被认证；外层 JSON 的排版或字段顺序并不视作代码变化。
-4. 不执行归档或本机程序，不运行 build 生命周期钩子，不联网、不修缓存。一个没有对应授权本机源和匹配 Git 锁的归档，即使自带看起来正确的声明，也不能输出持久 ID。
-
-## 明确边界
-
-- V1 仍使用 `wanglib/1`、现有 ABI 2 和原打包行为，可选 `provenance` 数据只做检查用。普通 `wang build-lib` 不写入声明；普通运行/装载也不验证它。开启证明模式仅产出 `.wanglib`，不执行普通打包钩子或生成 `.pack.json`。
-- 无来源声明的旧归档、无参照源、未来证明格式、伪造来源或重新计算但不匹配的哈希、重复/歧义文件和链接、修改实际源码或权限均拒绝。源归档总长上限 16 MiB；不支持移动端目标、非默认 profile 或仅凭归档离线自行核验真伪。
-- 核验是“与给定本机可信输入匹配”，不是验证发布者。若本机参照源及锁也被换掉，信任基础已不同。没有密钥、签名、联网校验、供应链认证或跨进程热状态承诺。
-- 新模式的依赖运输路径不同于旧的 `deps/pkgN`，Git 包绑定变更也会改变外部模块路径。不能宣称可对依赖类热状态无缝从旧归档切到新模式或换锁；首次采用请冷装载。符号身份与 VM 热迁移本来就是不同边界。
-
-复现：`cargo test --locked --offline -p wang-cli --test stable_symbols`。测试构造实际可解包执行格式的归档和本地 Git 对象，不接触外部仓库。
+- 只有 server 目标支持 `--provenance`；该路径不运行普通 build 生命周期钩子。
+- 旧 `--format 1` 源码归档不再接受 `--provenance`。
+- 旧 `WANGLIB\x01` 归档来源核验、`wang stable-symbols --verify-source`、`wang verify-lib` 与 `wang archive-interface` 工具已移除；来源声明不能替代对源码项目和 Git 锁的直接检查。
+- 稳定符号身份只由 `wang stable-symbols <源项目> --json` 从本机检查结果生成；参见 [稳定符号身份](./stable-symbols.md)。

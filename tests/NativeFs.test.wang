@@ -32,6 +32,31 @@ fn native_exec_arguments_cwd_and_two_streams() {
     if (os.platform() != "windows") {
         return;
     }
+    // Minimal Windows images (for example Wine-based CI) may not ship pwsh.
+    // Always exercise the native pipe/exit-code path with cmd; run the
+    // PowerShell-specific quoting check when pwsh is actually available.
+    let probe_args: List<string> = List.New();
+    probe_args.Push("/C");
+    probe_args.Push("echo hello & exit /b 7");
+    let probe = os.exec("cmd", probe_args, "");
+    AssertEq(Json.AsI64(Json.Get(probe, "code")), 7);
+    AssertEq(Json.AsString(Json.Get(probe, "stdout")).Trim(), "hello");
+    AssertEq(Json.AsString(Json.Get(probe, "stderr")), "");
+
+    let err_args: List<string> = List.New();
+    err_args.Push("/C");
+    err_args.Push("echo boom 1>&2");
+    let err_result = os.exec("cmd", err_args, "");
+    AssertEq(Json.AsI64(Json.Get(err_result, "code")), 0);
+    AssertEq(Json.AsString(Json.Get(err_result, "stderr")).Trim(), "boom");
+
+    let pwsh_probe: List<string> = List.New();
+    pwsh_probe.Push("-NoProfile");
+    pwsh_probe.Push("-Command");
+    pwsh_probe.Push("exit 0");
+    if (Json.AsI64(Json.Get(os.exec("pwsh", pwsh_probe, ""), "code")) != 0) {
+        return;
+    }
     let root = fs.temp_dir("native exec");
     let script = root + "/probe child.ps1";
     fs.write_text(script, "[Console]::Write($args.Count.ToString() + ':' + ($args -join '|'))\n[Console]::Error.Write('error output')\n[IO.File]::WriteAllText([IO.Path]::Combine($pwd,'原生.txt'),'ok')\nexit 23\n");

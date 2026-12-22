@@ -22,7 +22,7 @@ pub enum FieldDefault {
 }
 
 impl FieldDefault {
-    fn check(ty: &Type) -> Option<Self> {
+    pub(crate) fn check(ty: &Type) -> Option<Self> {
         Some(match ty {
             Type::Bool => Self::Bool,
             Type::Int(_) => Self::SignedZero,

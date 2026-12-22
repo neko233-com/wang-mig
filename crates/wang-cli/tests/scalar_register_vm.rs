@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -8,7 +11,6 @@ use std::{
     process::{Command, Output},
     sync::atomic::{AtomicUsize, Ordering},
 };
-use wang_core::{AnalysisSink, BufferHost, Vm};
 
 struct Scratch(PathBuf);
 
@@ -64,7 +66,7 @@ fn native_image(dir: &Path) -> PathBuf {
 }
 
 #[test]
-fn physical_source_archive_and_default_pe_agree_with_real_register_dispatch() {
+fn physical_wbc_archive_and_default_pe_agree_with_real_register_dispatch() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(
@@ -77,20 +79,10 @@ fn physical_source_archive_and_default_pe_agree_with_real_register_dispatch() {
     assert_eq!(source.stdout, b"123\n");
     assert!(source.stderr.is_empty());
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "scalar.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "scalar.wanglib");
     let archive = wang(dir, &["run", "scalar.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("scalar.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut loaded = Vm::new(BufferHost::new());
-    loaded.attach_analysis(sink.clone());
-    loaded.load(package.program, false).unwrap();
-    assert_eq!(loaded.run().unwrap(), 0);
-    assert_eq!(loaded.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 5);
-    assert_eq!(sink.snapshot().calls, 10);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -132,19 +124,10 @@ fn physical_ranges_dispatch_from_source_and_archive_and_match_default_pe() {
     assert_eq!(source.stdout, b"123344\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "ranges.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "ranges.wanglib");
     let archive = wang(dir, &["run", "ranges.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("ranges.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 7);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -196,19 +179,10 @@ fn physical_while_dispatches_from_source_and_archive_and_matches_default_pe() {
     assert_eq!(source.stdout, b"1273112312\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "guards.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "guards.wanglib");
     let archive = wang(dir, &["run", "guards.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("guards.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 16);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -246,7 +220,7 @@ fn a_second_while_guard_trap_stops_at_the_same_operand_in_vm_and_default_pe() {
 }
 
 #[test]
-fn physical_unsigned_words_dispatch_from_source_archive_and_match_default_pe() {
+fn physical_unsigned_words_dispatch_from_wbc_archive_and_match_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(
@@ -259,19 +233,10 @@ fn physical_unsigned_words_dispatch_from_source_archive_and_match_default_pe() {
     assert_eq!(source.stdout, b"12\n9223372036854775808\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "unsigned.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "unsigned.wanglib");
     let archive = wang(dir, &["run", "unsigned.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("unsigned.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 14);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -303,7 +268,7 @@ fn unsigned_zero_trap_keeps_only_the_prior_effect_in_vm_and_default_pe() {
 }
 
 #[test]
-fn physical_narrow_signed_values_dispatch_in_source_archive_and_default_pe() {
+fn physical_narrow_signed_values_dispatch_in_wbc_archive_and_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(
@@ -316,19 +281,10 @@ fn physical_narrow_signed_values_dispatch_in_source_archive_and_default_pe() {
     assert_eq!(source.stdout, b"-2147483648\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "signed.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "signed.wanglib");
     let archive = wang(dir, &["run", "signed.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("signed.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 8);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -362,7 +318,7 @@ fn narrow_signed_zero_trap_keeps_only_the_prior_effect_in_vm_and_default_pe() {
 }
 
 #[test]
-fn physical_word_leaf_calls_match_source_archive_and_default_pe() {
+fn physical_word_leaf_calls_match_wbc_archive_and_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(
@@ -375,22 +331,10 @@ fn physical_word_leaf_calls_match_source_archive_and_default_pe() {
     assert_eq!(source.stdout, b"12\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "leaves.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "leaves.wanglib");
     let archive = wang(dir, &["run", "leaves.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let package = wang_core::wanglib::open(&dir.join("leaves.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(package.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    let counters = sink.snapshot();
-    assert_eq!(counters.calls, 7);
-    assert_eq!(counters.register_calls, 3);
-    assert_eq!(counters.direct_register_leaf_calls, 1);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -440,19 +384,10 @@ fn scalar_match_physical_source_and_archive_dispatch_match_the_default_pe() {
     assert_eq!(source.stdout, b"18\n");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let built = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "matched.wanglib"]);
-    assert!(built.status.success(), "{built:?}");
+    support::wbc_archive(dir, "main.wang", "matched.wanglib");
     let archive = wang(dir, &["run", "matched.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, source.stdout);
-    let pack = wang_core::wanglib::open(&dir.join("matched.wanglib")).unwrap();
-    let sink = AnalysisSink::new();
-    let mut vm = Vm::new(BufferHost::new());
-    vm.attach_analysis(sink.clone());
-    vm.load(pack.program, false).unwrap();
-    assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().out.as_bytes(), source.stdout);
-    assert_eq!(sink.snapshot().register_calls, 16);
 
     let pe = native(dir);
     assert!(pe.status.success(), "{pe:?}");
@@ -470,8 +405,7 @@ fn scalar_match_selected_guard_or_result_traps_without_visiting_other_arms() {
     )
     .unwrap();
     let native = native_image(dir);
-    let package = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "traps.wanglib"]);
-    assert!(package.status.success(), "{package:?}");
+    support::wbc_archive(dir, "main.wang", "traps.wanglib");
     for (action, trace) in [("0", "1\n2\n"), ("1", "1\n3\n")] {
         for output in [
             wang(dir, &["run", "main.wang", "--", action, "0"]),

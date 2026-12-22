@@ -39,7 +39,7 @@ fn wang(root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn source_only_payload_calls_agree_on_source_archive_and_fresh_win64_pe() {
+fn source_only_payload_calls_agree_on_wbc_archive_and_fresh_win64_pe() {
     let scratch = Scratch(support::exclusive_temp_dir("source-payload-calls"));
     let root = &scratch.0;
     let fixtures = root.join("fixtures/b05-source-payload-call");
@@ -47,7 +47,7 @@ fn source_only_payload_calls_agree_on_source_archive_and_fresh_win64_pe() {
     fs::write(root.join("main.wang"), MAIN).unwrap();
     fs::write(fixtures.join("motion.wang"), MOTION).unwrap();
     fs::write(fixtures.join("physics.wang"), PHYSICS).unwrap();
-    let lib = support::build_archive(root, "main.wang");
+    let lib = support::wbc_archive(root, "main.wang", "app.wanglib");
     let build = wang(root, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     assert!(build.status.success(), "{build:?}");
     let native = root.join("native");
@@ -79,7 +79,7 @@ fn source_only_payload_calls_agree_on_source_archive_and_fresh_win64_pe() {
     ] {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, EXPECTED);
-        assert!(support::app_stderr(&output.stderr, archive).is_empty(), "{output:?}");
+        assert!(output.stderr.as_slice().is_empty(), "{output:?}");
     }
     let pruned = wang(root, &[
         "build-bin", "main.wang", "--no-plugins", "--prune", "physics", "-o", "pruned",

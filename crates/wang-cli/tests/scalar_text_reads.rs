@@ -154,7 +154,6 @@ fn fresh_scalar_text_inputs_balance_without_retiring_aliases() {
 fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
     const OUT: &str = "begin\ncalled\n王\0茶🍵\nend\n";
     const ERR: &str = "\n王\0茶🍵\nagain:王\0茶🍵\n王\0茶🍵:suffix\ntail\n\n";
-    const NOTICE: &[u8] = b"[wanglib] installed main v0.1.0 (1 module(s), entry main.wang)\n";
 
     let scratch = Scratch(support::exclusive_temp_dir("stderr-text"));
     let dir = &scratch.0;
@@ -171,11 +170,11 @@ fn win64_eprintln_writes_only_the_checked_line_to_stderr() {
     assert_eq!(source.stdout, OUT.as_bytes());
     assert_eq!(source.stderr, ERR.as_bytes());
 
-    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
+    support::wbc_archive(dir, "main.wang", "app.wanglib");
     fs::copy(dir.join("app.wanglib"), cold.join("app.wanglib")).unwrap();
     let archive = run(&cold, cli, "run app.wanglib", false);
     assert_eq!(archive.stdout, OUT.as_bytes());
-    assert_eq!(archive.stderr.strip_prefix(NOTICE), Some(ERR.as_bytes()));
+    assert_eq!(archive.stderr.as_slice(), ERR.as_bytes());
 
     let image = build(dir);
     let native = run(dir, &image, "", false);
@@ -210,7 +209,7 @@ fn while_result_try_ownership_matches_vm_abi2_and_native() {
     let vm = run(dir, cli, "run main.wang", false);
     assert_eq!(vm.stdout, expected);
     assert!(vm.stderr.is_empty(), "{:?}", vm.stderr);
-    run(dir, cli, "build-lib --format 1 main.wang -o app.wanglib", false);
+    support::wbc_archive(dir, "main.wang", "app.wanglib");
     let exe = build(dir);
 
     let cold = dir.join("cold");
@@ -222,15 +221,12 @@ fn while_result_try_ownership_matches_vm_abi2_and_native() {
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     assert!(fs::metadata(&app).unwrap().len() <= 256 * 1024);
     let bytes = fs::read(&app).unwrap();
-    let header: wang_core::wanglib::LibHeader =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!((header.format.as_str(), header.abi), ("wanglib/1", 2));
-    let embedded = header.files.iter().find(|file| file.name == header.entry).unwrap();
-    assert_eq!(embedded.source, source);
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("text archive WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
 
     let packed = run(&cold, cli, "run app.wanglib", false);
     assert_eq!(packed.stdout, expected);
-    assert!(support::app_stderr(&packed.stderr, true).is_empty());
+    assert!(packed.stderr.as_slice().is_empty());
     let pe = run(dir, &exe, "", false);
     assert_eq!(pe.stdout, expected);
     assert!(pe.stderr.is_empty(), "{:?}", pe.stderr);

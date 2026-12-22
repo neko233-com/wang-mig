@@ -325,6 +325,7 @@ pub(crate) fn check_source(
             allowed_modules: allowed.cloned(),
             pruned_modules: project.manifest.modules.effective_deny(profile),
             explicit_pruned_modules: Default::default(),
+            profile: profile.map(str::to_owned),
         },
         inputs,
     })

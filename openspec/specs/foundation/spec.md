@@ -82,7 +82,7 @@ Eligible synchronous signed int64 and bool helpers MUST execute from verified pr
 
 #### Scenario: Native and VM evaluation parity
 
-- **WHEN** source and a checked archive run a supported helper with branches and direct calls
+- **WHEN** source and a WBC archive run a supported helper with branches and direct calls
 - **THEN** the private VM dispatch performs the same short circuit, argument order, scalar results, and failure propagation as the checked source and native executable.
 
 #### Scenario: Unsupported body or mode
@@ -282,7 +282,7 @@ Eligible synchronous scalar helpers SHALL execute signed int64 exclusive ranges 
 
 #### Scenario: Signed range, shadowing and transfers
 
-- **WHEN** source and its checked archive execute a supported signed int64 range with local copies, writes, guarded break/continue and nested scopes
+- **WHEN** source and its WBC archive execute a supported signed int64 range with local copies, writes, guarded break/continue and nested scopes
 - **THEN** both perform the same ordered bound and body effects and produce the same results as the checked Windows PE, including empty/descending ranges and a bound equal to the largest int64.
 
 #### Scenario: Loop operand fails
@@ -304,7 +304,7 @@ Eligible synchronous scalar helpers SHALL execute typed Bool while guards and th
 #### Scenario: Guard evaluation and loop transfers
 
 - **WHEN** an eligible while guard reads mutable scalar locals or calls checked scalar helpers
-- **THEN** source, checked archive and native execution evaluate the condition once per attempted iteration in short-circuit order, including the final false check unless a prior break or return exited.
+- **THEN** source, WBC archive and native execution evaluate the condition once per attempted iteration in short-circuit order, including the final false check unless a prior break or return exited.
 - **AND** nested counted and while loops resume or exit only their checked lexical destinations.
 
 #### Scenario: Guard failure
@@ -325,7 +325,7 @@ Eligible synchronous Wang scalar helpers SHALL execute same-width uint8, uint16,
 #### Scenario: Words at each unsigned width
 
 - **WHEN** a helper performs same-width unsigned operations and returns their values
-- **THEN** source, rechecked archive and native execution agree on exact wrap, division, remainder and ordering, including a uint64 value above int64 maximum.
+- **THEN** source, WBC archive and native execution agree on exact wrap, division, remainder and ordering, including a uint64 value above int64 maximum.
 
 #### Scenario: Unsigned trap after an effect
 
@@ -346,7 +346,7 @@ Eligible synchronous Wang scalar helpers SHALL use the verified private register
 #### Scenario: Narrow signed machine boundary
 
 - **WHEN** checked code adds, subtracts, multiplies, divides, takes a remainder, or compares two operands of the same narrow signed width
-- **THEN** source, rechecked archive and native execution agree on width wrap, negative comparisons and the signed minimum divided/taken modulo minus one.
+- **THEN** source, WBC archive and native execution agree on width wrap, negative comparisons and the signed minimum divided/taken modulo minus one.
 - **AND** chained remainder keeps the parsed association and the sign of its dividend.
 
 #### Scenario: Traps and unproved values
@@ -363,7 +363,7 @@ In ordinary synchronous mode an eligible same-module register call to an indepen
 #### Scenario: Private word edge and ordinary siblings
 
 - **WHEN** checked code evaluates scalar arguments with ordered effects and calls a verified same-module leaf through an eligible register caller
-- **THEN** source, rechecked archive, and fresh native execution preserve results and effects, and actual VM observation distinguishes the direct word edge from the bridged calls.
+- **THEN** source, WBC archive, and fresh native execution preserve results and effects, and actual VM observation distinguishes the direct word edge from the bridged calls.
 
 #### Scenario: Failure and depth
 
@@ -385,7 +385,7 @@ One explicit immutable outer-local array of a checked POD record, with one throu
 - **AND** a 3-word parent frame, frame reuse, or a failing index cannot change that alignment or write a row.
 
 #### Scenario: Nested record stride and measured storage
-- **WHEN** source, a checked archive and the default Windows native executable index two and eight nested 12-byte Point records
+- **WHEN** source, a WBC archive and the default Windows native executable index two and eight nested 12-byte Point records
 - **THEN** the shared plan reports row stride 12, alignment 4 and payloads 24 and 96, with the same results and evaluation order and no per-element allocation.
 
 #### Scenario: Out of bounds and rejected operations
@@ -415,7 +415,7 @@ An eligible register function MAY lower a checked match with exact bool or concr
 #### Scenario: Ordered guarded action routing
 
 - **WHEN** a synchronous integer action selector matches, fails its first guard then succeeds at a later arm
-- **THEN** source and rechecked archives execute the checked register path and reproduce native effects and result, without rerunning any passed operand.
+- **THEN** source and WBC archives execute the checked register path and reproduce native effects and result, without rerunning any passed operand.
 
 #### Scenario: Trap in the selected path
 

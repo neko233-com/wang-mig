@@ -28,7 +28,7 @@ fn main() {
 - 同宽数值及 binary16 读取保留有限值（包括次正规值）、正负无穷和零的正负号。数值 NaN 采用正向静默 NaN：binary16 为 `0x7e00`，binary32 为 `0x7fc00000`，binary64 为 `0x7ff8000000000000`。若要原样转发任意 NaN 位型，用 [binary](binary.md) 的两、四字节整数读写或全宽 uint64 入口，不要转成浮点。
 - 负偏移、缓冲空间不足或超出范围时，read 和 write 都报 `binary: invalid field`。写入先检查整个窗口，失败时不修改目标，成功时只改两、四或八个目标字节。
 - `binary_float` 以原 `binary` 的定宽字段和 `Math` 的对应宽度位转换实现，不经 float64 转换 binary32。禁用 `Math` 时不可导入 `binary_float`；只导入整数 `binary` 不需要 `Math`。
-- 已验证 Windows x64 的源码 VM、源码归档和默认 Cranelift PE；未对其他平台或 Wasm 作验证声明。
+- 已验证 Windows x64 的源码 VM 和默认 Cranelift PE；旧源码归档证据仅见历史记录。WBC 归档覆盖随当前 `WANGWBC1` 套件核对，未对其他平台或 Wasm 作验证声明。
 
 ## 顶点坐标等两字节字段
 

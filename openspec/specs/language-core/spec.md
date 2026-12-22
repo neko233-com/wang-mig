@@ -77,7 +77,7 @@ implements import in interface let new pub readonly return struct true val var w
 - **THEN** 检查时拒绝并指出需要 `async fn`。
 
 ### Requirement: Nominal integer enum constants
-The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, source archives and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
+The checker MUST register all enum declarations before resolving signatures, require at least one explicitly valued variant, and reject duplicate names and values. VM, WBC lowering/runtime and Cranelift MUST use the same signed integer representation for a resolved constant without executing its qualifier.
 
 #### Scenario: Forward and imported access
 - **WHEN** a function uses a later local enum or an exported enum through `alias.Type.Variant`
@@ -397,7 +397,7 @@ Windows 自研链接器 MUST 在生成 EXE 之前拒绝未解析的内部 wang_ 
 - **THEN** 链接失败并提示更新资产，不能产生加载失败的可执行文件。
 
 ### Requirement: Contextual match expressions
-Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, archives and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
+Wang MUST recognize `match (subject) { pattern [if (guard)] => expression, ... }` as a value expression without reserving the identifier `match`. VM, WBC archives and Cranelift SHALL preserve a single subject evaluation, ordered pattern/guard tests, and evaluation of only the winning expression. All arms participate in type checking and retention analysis.
 
 #### Scenario: Exhaustiveness and reachability
 - **WHEN** matching a boolean or nominal enum without a wildcard
@@ -513,7 +513,7 @@ A checked read-window reader SHALL admit a Boolean or concrete integer match wit
 #### Scenario: Decode a borrowed byte tag
 
 - **WHEN** a checked reader evaluates a guarded match of the first byte of a nonzero-offset window
-- **THEN** source, rechecked archive and native execution choose the same arm and same window-relative byte without copying the backing payload.
+- **THEN** source, WBC archive and native execution choose the same arm and same window-relative byte without copying the backing payload.
 
 #### Scenario: Unselected arms still have no additional effects
 
@@ -527,7 +527,7 @@ A same-module value enum with explicit parenthesized unit and int32 cases SHALL 
 #### Scenario: Private motion transition
 
 - **WHEN** ordinary local values transition through an idle case and a moving case with an int32 payload
-- **THEN** source, rechecked archive and default Windows PE preserve zero versus the unit case, int32 sign, lazy guard order and selected result.
+- **THEN** source, WBC archive and default Windows PE preserve zero versus the unit case, int32 sign, lazy guard order and selected result.
 
 #### Scenario: Scope and nominal type refusal
 
@@ -541,12 +541,12 @@ A source-visible named payload enum SHALL be usable through a checked relative s
 #### Scenario: State shared by independent source modules
 
 - **WHEN** gameplay modules import the same source enum under distinct aliases and construct or match its cases locally
-- **THEN** the aliases have one declaration identity, selected payloads bind after the tag check, and source, rechecked archive and default Windows PE agree on output and guard order.
+- **THEN** the aliases have one declaration identity, selected payloads bind after the tag check, and source, WBC archive and default Windows PE agree on output and guard order.
 
 #### Scenario: Provenance and privacy remain closed
 
-- **WHEN** a named case is requested through a private declaration, a package or otherwise unproven edge, an ambiguous archive import graph, or a different declaration with the same cases
-- **THEN** no named case may be checked by that use. Ordinary integral enum semantics and unrelated legacy archive alias resolution remain unchanged.
+- **WHEN** a named case is requested through a private declaration, a package or otherwise unproven edge, an ambiguous WBC archive module graph, or a different declaration with the same cases
+- **THEN** no named case may be checked by that use. Ordinary integral enum semantics remain unchanged; legacy source archive alias resolution has been removed.
 
 #### Scenario: Native product exclusions
 
@@ -560,7 +560,7 @@ An unannotated synchronous source-public free function SHALL admit one supported
 #### Scenario: Third-module motion transitions
 
 - **WHEN** a caller and its imported transition function each directly import the same state declaration, and the caller passes and receives it through a resolved Wang source call
-- **THEN** source, rechecked archive and default Windows PE evaluate explicit operands once in order and preserve the original value, the selected transition and its signed payload. A return-only factory uses the same rule.
+- **THEN** source, WBC archive and default Windows PE evaluate explicit operands once in order and preserve the original value, the selected transition and its signed payload. A return-only factory uses the same rule.
 
 #### Scenario: No implicit enum re-export
 
@@ -579,7 +579,7 @@ A named value enum SHALL accept explicit unit cases and exact bool, int32, or ui
 #### Scenario: Unobserved and false sensor samples differ
 
 - **WHEN** a named enum carries a unit pending state and a sampled bool, including false
-- **THEN** source, rechecked archive and default Windows PE distinguish their tags and bind a Boolean only after the matched case test; a guarded match keeps its normal lazy order and requires unguarded exhaustiveness.
+- **THEN** source, WBC archive and default Windows PE distinguish their tags and bind a Boolean only after the matched case test; a guarded match keeps its normal lazy order and requires unguarded exhaustiveness.
 
 #### Scenario: All contact-layer bits survive a call
 

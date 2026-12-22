@@ -17,6 +17,6 @@ fn wrapped() -> int32 {
 
 未被调用的声明也必须证明。标注对象/形式不合约分别报告 `E_CONSTEVAL_TARGET`、`E_CONSTEVAL_ANNOTATION`；不支持的操作、预算上限、数值陷阱分别使用 `E_CONSTEVAL_UNSUPPORTED`、`E_CONSTEVAL_BUDGET`、`E_CONSTEVAL_TRAP`。诊断指向实际表达式（包括导入辅助函数所在文件）或不合约的声明体，不会降级为运行时执行。
 
-通过后 VM 和 Cranelift 使用同一个已检查的标量返回值。原始源码、依赖和裁剪规则继续保留；调用、返回、任务取消和热重载检查点的协议不变。源码归档重新检查并计算，不携带可信缓存。普通 `@Pure` 调用仍可使用[可选折叠和回退](bounded-constant-calls.md)。
+通过后 VM 和 Cranelift 使用同一个已检查的标量返回值。原始源码、依赖和裁剪规则继续保留；调用、返回、任务取消和热重载检查点的协议不变。检查与 WBC/lowering 构建在编译期重新求值并计算，不携带可信缓存；`WANGWBC1` 容器只承载已检查降低结果，旧源码归档路径已移除。普通 `@Pure` 调用仍可使用[可选折叠和回退](bounded-constant-calls.md)。
 
 Windows 定向验证：`cargo test --locked --offline -p wang-core --test required_const_eval --test constant_call`，`wang test tests/P1RequiredConstEval.test.wang --strict` 及同用例的 `--native --strict`。

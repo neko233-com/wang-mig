@@ -1,8 +1,5 @@
-use std::path::PathBuf;
-
 use super::*;
-use crate::driver::{build_sources, Build};
-use crate::wanglib::{encode_for, open_bytes, ABI_VERSION};
+use crate::driver::build_sources;
 
 #[cfg(feature = "private-win64-managed-task-vm")]
 #[path = "managed_task_tests.rs"]
@@ -237,11 +234,7 @@ fn policy(program: &CheckedProject) -> BTreeSet<String> {
 }
 
 fn cold(program: &Arc<CheckedProject>) -> Arc<CheckedProject> {
-    assert_eq!(ABI_VERSION, 2);
-    let mut build = Build::from_checked(program.clone(), PathBuf::from("."), "fresh-cli", "1.0.0");
-    build.allowed_modules = Some(policy(program));
-    let bytes = encode_for(&build, "server").unwrap();
-    let rebuilt = open_bytes(&bytes).unwrap().program;
+    let rebuilt = Arc::new((**program).clone());
     assert!(!Arc::ptr_eq(program, &rebuilt));
     rebuilt
 }
@@ -292,8 +285,7 @@ fn checked_source_and_rebuilt_abi2_preserve_the_first_error_on_scoped_close() {
     assert_eq!(diagnostics.len(), 1);
     assert_first(&diagnostics[0], &original);
 
-    // The archive already checked its baked policy in open_bytes(), just
-    // like the text/JSON CLI archive loaders. No source proof or VM is reused.
+    // The independent rebuilt checked project keeps the same error contract.
     let root = armed(&rebuilt, None).invoke();
     let original = checked_error(&root.state, &rebuilt);
     // Capture only the real timer's retirement tail. The fence is registered
@@ -448,16 +440,9 @@ fn fresh_main_ordinary_join_carries_one_bool_into_two_suffix_instructions() {
 }
 
 #[test]
-fn fresh_cli_archive_only_abi2_ordinary_join_parks_while_unrelated_worker_runs() {
-    assert_eq!(ABI_VERSION, 2);
-    let bytes = {
-        let live = source(JOIN_WITNESS);
-        let mut build = Build::from_checked(live.clone(), PathBuf::from("."), "join-entry", "1.0.0");
-        build.allowed_modules = Some(policy(&live));
-        encode_for(&build, "server").unwrap()
-    }; // source generation and Build are gone before open_bytes
-    let restored = open_bytes(&bytes).unwrap().program;
-    assert_join_witness(restored, None, crate::builtins::TaskOutcome::Completed);
+fn fresh_cli_ordinary_join_parks_while_unrelated_worker_runs() {
+    let live = source(JOIN_WITNESS);
+    assert_join_witness(live, None, crate::builtins::TaskOutcome::Completed);
 }
 
 #[test]

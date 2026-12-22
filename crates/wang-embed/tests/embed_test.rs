@@ -2,10 +2,13 @@
 //! wrapper of the same C ABI the cdylib exposes; each case maps to one of
 //! the acceptance requirements.
 
+mod support;
+
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use support::{corrupt_digest, wbc_single};
 use wang_embed::abi::{WangError, WangHostFn, WangStatus, WangValue, WangValueKind};
 use wang_embed::host::EmbedHost;
 use wang_embed::WangEngine;
@@ -13,21 +16,6 @@ use wang_embed::WangEngine;
 fn engine(single_thread: bool) -> Box<WangEngine> {
     let host = EmbedHost::new(single_thread);
     WangEngine::new(host, None, std::ptr::null_mut())
-}
-
-fn archive_bytes(src: &str, name: &str) -> Vec<u8> {
-    let program = wang_core::driver::build_sources(
-        "main.wang",
-        &[("main.wang".to_string(), src.to_string())],
-    )
-    .expect("fixture source must compile");
-    let build = wang_core::driver::Build::from_checked(
-        program,
-        std::path::PathBuf::from("."),
-        name,
-        "0.1.0",
-    );
-    wang_core::wanglib::encode_for(&build, "server").expect("encode fixture archive")
 }
 
 fn read_str(out: &WangValue) -> String {
@@ -201,22 +189,17 @@ fn host_function_registered_and_called() {
     assert_eq!(out.i, 42);
 }
 
-// ---- 6. hot reload: success swaps, incompatible schema rolls back --------
+// ---- 6. hot reload: success swaps, corrupted WBC image rolls back -------
 
 #[test]
 fn hot_reload_swaps_and_rolls_back_on_failure() {
-    let v1 = archive_bytes(
-        "hot var counter: int64 = 10;\nfn version() -> string { return \"v1\"; }\nfn bump() -> int64 { counter = counter + 1; return counter; }",
-        "hot",
+    let v1 = wbc_single(
+        "hot var counter: int64 = 10;\npub fn version() -> string { return \"v1\"; }\npub fn bump() -> int64 { counter = counter + 1; return counter; }\nfn main() {}",
     );
-    let v2 = archive_bytes(
-        "hot var counter: int64 = 0;\nfn version() -> string { return \"v2\"; }\nfn bump() -> int64 { counter = counter + 1; return counter; }",
-        "hot",
+    let v2 = wbc_single(
+        "hot var counter: int64 = 0;\npub fn version() -> string { return \"v2\"; }\npub fn bump() -> int64 { counter = counter + 1; return counter; }\nfn main() {}",
     );
-    let bad = archive_bytes(
-        "hot var counter: string = \"x\";\nfn version() -> string { return \"v3\"; }\nfn bump() -> int64 { return 0; }",
-        "hot",
-    );
+    let bad = corrupt_digest(v2.clone());
 
     let mut e = engine(false);
     assert_eq!(e.load_archive(&v1), WangStatus::Ok);
@@ -234,8 +217,9 @@ fn hot_reload_swaps_and_rolls_back_on_failure() {
     assert_eq!(e.call(None, "bump", &[], &mut out), WangStatus::Ok);
     assert_eq!(out.i, 12);
 
-    // Incompatible swap: rejected, old program keeps serving.
+    // Rejected WBC candidate: old program keeps serving and its state stays.
     assert_eq!(e.hot_reload(&bad), WangStatus::Runtime);
+    assert!(e.last_message().contains("DigestMismatch"), "{}", e.last_message());
     assert_eq!(e.call(None, "version", &[], &mut out), WangStatus::Ok);
     assert_eq!(read_str(&out), "v2");
     assert_eq!(e.call(None, "bump", &[], &mut out), WangStatus::Ok);
@@ -577,3 +561,244 @@ fn current_rss_mb() -> f64 {
 // Keep the host fn type referenced for documentation / future tests.
 #[allow(dead_code)]
 fn _signature(_: WangHostFn) {}
+
+
+#[test]
+fn wbc_archive_loads_calls_exports_and_hot_reloads() {
+    let mut e = engine(false);
+    let first = wbc_single(
+        "pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() {}",
+    );
+    assert_eq!(e.load_archive(&first), WangStatus::Ok);
+    let args = [
+        WangValue { kind: WangValueKind::Int as i32, i: 20, ..WangValue::default() },
+        WangValue { kind: WangValueKind::Int as i32, i: 22, ..WangValue::default() },
+    ];
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "add", &args, &mut out), WangStatus::Ok);
+    assert_eq!(out.kind, WangValueKind::Int as i32);
+    assert_eq!(out.i, 42);
+
+    let second = wbc_single(
+        "pub fn add(a: int, b: int) -> int { return a * b; }\nfn main() {}",
+    );
+    assert_eq!(e.hot_reload(&second), WangStatus::Ok);
+    assert_eq!(e.call(None, "add", &args, &mut out), WangStatus::Ok);
+    assert_eq!(out.i, 440);
+}
+
+#[test]
+fn wbc_archive_main_export_returns_the_program_status() {
+    let mut e = engine(false);
+    let first = wbc_single("fn main() -> int64 { return 17; }");
+    assert_eq!(e.load_archive(&first), WangStatus::Ok);
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "main", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.kind, WangValueKind::Int as i32);
+    assert_eq!(out.i, 17);
+
+    let second = wbc_single("fn main() -> int64 { return 23; }");
+    assert_eq!(e.hot_reload(&second), WangStatus::Ok);
+    assert_eq!(e.call(None, "main", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.i, 23);
+}
+
+#[test]
+fn wbc_extern_callback_binds_and_dispatches() {
+    extern "C" fn host_add(
+        _user: *mut c_void,
+        args: *const WangValue,
+        argc: usize,
+        out: *mut WangValue,
+    ) -> i32 {
+        if argc != 2 || args.is_null() || out.is_null() {
+            return 1;
+        }
+        let args = unsafe { std::slice::from_raw_parts(args, argc) };
+        let sum = args[0].i + args[1].i;
+        unsafe {
+            *out = WangValue {
+                kind: WangValueKind::Int as i32,
+                i: sum,
+                ..Default::default()
+            };
+        }
+        0
+    }
+
+    let mut e = engine(false);
+    let callback: wang_embed::abi::WangHostFn = Some(host_add);
+    assert_eq!(
+        e.register_host_fn("host_add", callback, std::ptr::null_mut()),
+        WangStatus::Ok
+    );
+    let image = wbc_single(
+        "extern fn host_add(a: int, b: int) -> int;\n\
+pub fn run() -> int { return host_add(20, 22); }\n\
+fn main() {}\n",
+    );
+    assert_eq!(e.load_archive(&image), WangStatus::Ok);
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "run", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.kind, WangValueKind::Int as i32);
+    assert_eq!(out.i, 42);
+
+    // Rebinding after load refreshes the WBC native closure.
+    assert_eq!(
+        e.register_host_fn("host_add", None, std::ptr::null_mut()),
+        WangStatus::Ok
+    );
+    assert_eq!(e.call(None, "run", &[], &mut out), WangStatus::Runtime);
+    assert!(e.last_message().contains("not bound"), "{}", e.last_message());
+}
+
+#[test]
+fn wbc_archive_profile_policy_snapshot_is_enforced_by_embed() {
+    let project = wang_core::driver::build_sources(
+        "main.wang",
+        &[("main.wang".into(), "pub fn value() -> int64 { return 7; }\nfn main() { Io.Println(\"x\"); }\n".into())],
+    )
+    .unwrap();
+    let mut build = wang_core::driver::Build::from_checked(project, ".".into(), "policy", "0.1.0");
+    build.allowed_modules = Some(std::collections::BTreeSet::from(["Net".to_string()]));
+    let (_image, bytes, report) = wang_core::hybrid::build::build_wbc_executable(
+        &build,
+        wang_core::wanglib::ArchiveTarget::Server,
+    )
+    .unwrap();
+    assert!(report.aot_only.is_empty(), "{:?}", report.aot_only);
+    let mut e = engine(false);
+    assert_eq!(e.load_archive(&bytes), WangStatus::Compile);
+    assert!(e.last_message().contains("exceeds the archive profile policy"), "{}", e.last_message());
+
+    let project = wang_core::driver::build_sources(
+        "main.wang",
+        &[("main.wang".into(), "pub fn value() -> int64 { return 7; }\nfn main() { Io.Println(\"x\"); }\n".into())],
+    )
+    .unwrap();
+    let mut named = wang_core::driver::Build::from_checked(project, ".".into(), "policy-named", "0.1.0");
+    named.allowed_modules = Some(std::collections::BTreeSet::from(["Net".to_string()]));
+    named.profile = Some("locked".into());
+    let (_image, named_bytes, report) = wang_core::hybrid::build::build_wbc_executable(
+        &named,
+        wang_core::wanglib::ArchiveTarget::Server,
+    )
+    .unwrap();
+    assert!(report.aot_only.is_empty(), "{:?}", report.aot_only);
+    let mut e = engine(false);
+    assert_eq!(e.load_archive(&named_bytes), WangStatus::Compile);
+    assert!(
+        e.last_message().contains("module `Io` not allowed by profile `locked`"),
+        "{}",
+        e.last_message()
+    );
+}
+
+#[test]
+fn wbc_static_paths_are_prechecked_against_embed_allowed_paths() {
+    let mut host = EmbedHost::new(false);
+    host.allowed_paths = vec!["data".into()];
+    let mut e = WangEngine::new(host, None, std::ptr::null_mut());
+    let allowed = wbc_single(
+        "pub fn value() -> int64 { return 7; }\n\
+fn main() { let _ = Fs.Exists(\"data/save.json\"); }",
+    );
+    assert_eq!(e.load_archive(&allowed), WangStatus::Ok);
+
+    let denied = wbc_single(
+        "pub fn value() -> int64 { return 9; }\n\
+fn main() { let _ = Fs.Exists(\"secrets/key.txt\"); }",
+    );
+    assert_eq!(e.load_archive(&denied), WangStatus::Compile);
+    assert!(
+        e.last_message().contains("secrets/key.txt")
+            && e.last_message().contains("E_MODULE_DENIED"),
+        "{}",
+        e.last_message()
+    );
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "value", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.i, 7, "denied static path candidate must keep the old image");
+}
+
+#[test]
+fn wbc_capability_metadata_enforces_host_allow_list_before_install() {
+    let mut host = EmbedHost::new(false);
+    host.allowed_modules = vec!["Net".into()];
+    let mut e = WangEngine::new(host, None, std::ptr::null_mut());
+    let good = wbc_single("pub fn value() -> int64 { return 7; }\nfn main() {}");
+    assert_eq!(e.load_archive(&good), WangStatus::Ok);
+
+    let io = wbc_single(
+        "pub fn say() -> int64 { Io.Println(\"io\"); return 1; }\nfn main() {}",
+    );
+    let image = wang_core::hybrid::Lib2Image::decode(&io).unwrap();
+    assert!(image.required_capabilities.iter().any(|name| name == "Io"));
+    assert_eq!(e.load_archive(&io), WangStatus::Compile);
+    assert!(e.last_message().contains("Io"), "{}", e.last_message());
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "value", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.i, 7, "denied candidate must keep the previous WBC image");
+}
+
+#[test]
+fn wbc_archive_accepts_host_container_handle_arguments() {
+    let mut e = engine(false);
+    let image = wbc_single(
+        "pub fn count(items: List<int>) -> int { return items.Len(); }\nfn main() {}",
+    );
+    assert_eq!(e.load_archive(&image), WangStatus::Ok);
+    let handle = e
+        .value_register(wang_core::value::Value::list(vec![
+            wang_core::value::Value::Int(1),
+            wang_core::value::Value::Int(2),
+            wang_core::value::Value::Int(3),
+        ]))
+        .unwrap();
+    let arg = WangValue {
+        kind: WangValueKind::Handle as i32,
+        u: handle,
+        ..Default::default()
+    };
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "count", &[arg], &mut out), WangStatus::Ok);
+    assert_eq!(out.kind, WangValueKind::Int as i32);
+    assert_eq!(out.i, 3);
+    assert_eq!(e.value_release(handle), Ok(()));
+}
+
+#[test]
+fn legacy_source_archives_are_rejected_before_installing() {
+    let mut e = engine(false);
+    let good = wbc_single("pub fn value() -> int64 { return 7; }\nfn main() {}");
+    assert_eq!(e.load_archive(&good), WangStatus::Ok);
+    let mut out = WangValue::default();
+    assert_eq!(e.call(None, "value", &[], &mut out), WangStatus::Ok);
+    assert_eq!(out.i, 7);
+
+    let legacy_v1 = b"WANGLIB\x01{\"format\":\"wanglib/1\",\"abi\":2}";
+    let legacy_v2 = b"WANGLIB\x02binary-hybrid-payload";
+    let other = b"not a WANGWBC1 archive";
+    for bytes in [legacy_v1.as_slice(), legacy_v2.as_slice(), other.as_slice()] {
+        for hot in [false, true] {
+            let status = if hot { e.hot_reload(bytes) } else { e.load_archive(bytes) };
+            assert_eq!(status, WangStatus::Compile, "hot={hot}");
+            let message = e.last_message();
+            assert!(message.contains("WANGWBC1"), "{message}");
+            if bytes.starts_with(b"WANGLIB") {
+                assert!(message.contains("legacy WANGLIB source archives"), "{message}");
+            }
+            assert_eq!(e.call(None, "value", &[], &mut out), WangStatus::Ok);
+            assert_eq!(out.i, 7, "rejected candidate must not replace the live WBC image");
+        }
+    }
+
+    let corrupt = corrupt_digest(good.clone());
+    for hot in [false, true] {
+        let status = if hot { e.hot_reload(&corrupt) } else { e.load_archive(&corrupt) };
+        assert_eq!(status, WangStatus::Runtime, "hot={hot}");
+        assert!(e.last_message().contains("DigestMismatch"), "{}", e.last_message());
+        assert_eq!(e.call(None, "value", &[], &mut out), WangStatus::Ok);
+        assert_eq!(out.i, 7);
+    }
+}

@@ -15,7 +15,6 @@ use wang_core::Diagnostic;
 use wang_core::host::BufferHost;
 use wang_core::manifest::{Manifest, ModulePolicy, ModuleProfile, Project};
 use wang_core::parser::ScriptInput;
-use wang_core::wanglib::LibPackage;
 use wang_core::{CheckedProject, Vm};
 
 fn policy_build(source: &str, allow: &[&str]) -> Result<Build, Vec<Diagnostic>> {
@@ -106,52 +105,38 @@ fn execution_backstop_denies_extern_after_policy_narrowed() {
 }
 
 #[test]
-fn archive_carrying_extern_is_rejected_by_host_policy_without_ffi() {
+fn source_carrying_extern_is_rejected_by_host_policy_without_ffi() {
     let program = extern_project("extern fn host_value() -> int32; fn main() {}");
-    let package = LibPackage {
-        target: "server".into(),
-        name: "ffi-archive".into(),
-        version: "0.1.0".into(),
-        package_version: None,
-        entry: "main.wang".into(),
-        program,
-        required: Vec::new(),
-        policy: ModulePolicy::default(),
-    };
 
     let denied = ModulePolicy {
         allow: vec!["Io".into()],
         deny: Vec::new(),
         profiles: BTreeMap::new(),
     };
-    let err = package
-        .check_capabilities(Some(&denied), None)
-        .expect_err("host policy without Ffi must reject the archive");
-    assert!(err.contains("module Ffi"), "{err}");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&denied.effective_allow(None)));
+    let errors = vm
+        .load(program.clone(), false)
+        .expect_err("host policy without Ffi must reject the program");
+    assert!(
+        errors.iter().any(|error| error.message.contains("Ffi")),
+        "{errors:?}"
+    );
 
     let permitted = ModulePolicy {
         allow: vec!["Ffi".into()],
         deny: Vec::new(),
         profiles: BTreeMap::new(),
     };
-    package
-        .check_capabilities(Some(&permitted), None)
-        .expect("Ffi in host allow list must admit the archive");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&permitted.effective_allow(None)));
+    vm.load(program, false)
+        .expect("Ffi in host allow list must admit the program");
 }
 
 #[test]
-fn archive_ffi_capability_survives_a_named_profile() {
+fn ffi_capability_survives_a_named_profile() {
     let program = extern_project("extern fn host_value() -> int32; fn main() {}");
-    let package = LibPackage {
-        target: "server".into(),
-        name: "ffi-archive-profile".into(),
-        version: "0.1.0".into(),
-        package_version: None,
-        entry: "main.wang".into(),
-        program,
-        required: Vec::new(),
-        policy: ModulePolicy::default(),
-    };
     let mut host = ModulePolicy::default();
     host.profiles.insert(
         "headless".into(),
@@ -160,7 +145,8 @@ fn archive_ffi_capability_survives_a_named_profile() {
             ..ModuleProfile::default()
         },
     );
-    package
-        .check_capabilities(Some(&host), Some("headless"))
-        .expect("named profile listing Ffi must admit the archive");
+    let mut vm = Vm::new(BufferHost::new());
+    vm.set_allowed_modules(Some(&host.effective_allow(Some("headless"))));
+    vm.load(program, false)
+        .expect("named profile listing Ffi must admit the program");
 }

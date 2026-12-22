@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -45,7 +48,7 @@ fn run(exe: impl AsRef<Path>, root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn concrete_equality_matches_source_archive_and_default_win64_pe() {
+fn concrete_equality_matches_wbc_archive_and_default_win64_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let wang = env!("CARGO_BIN_EXE_wang");
@@ -56,12 +59,7 @@ fn concrete_equality_matches_source_archive_and_default_win64_pe() {
     assert_eq!(vm.stdout, EXPECTED);
     assert!(vm.stderr.is_empty(), "{vm:?}");
 
-    let archive = run(
-        wang,
-        dir,
-        &["build-lib", "--format", "1", "main.wang", "-o", "source.wanglib"],
-    );
-    assert!(archive.status.success(), "{archive:?}");
+    support::wbc_archive(dir, "main.wang", "source.wanglib");
     let restored = run(wang, dir, &["run", "source.wanglib"]);
     assert!(restored.status.success(), "{restored:?}");
     assert_eq!(restored.stdout, EXPECTED);

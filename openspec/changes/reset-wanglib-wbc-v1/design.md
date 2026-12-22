@@ -16,7 +16,7 @@
 1. manifest：入口、target、最低 host ABI、WBC ABI、能力、模块策略和源码哈希；
 2. wangmeta：类型、字段、方法、布局、泛型和接口；
 3. WBC program：模块/函数/常量/导入/异常/异步恢复表和指令流；
-4. stackmap：GC safepoint；
+4. stackmap：调用帧与引用槽 safepoint（无 tracing GC）；
 5. 可选 debug/source-map；
 6. 可选 native slab；
 7. 可选 assets；
@@ -28,7 +28,7 @@
 
 - WBC + WangMeta + 解释器承担 HybridCLR 的可移植热更 IL/元数据角色。
 - Cranelift/native backend 承担 IL2CPP 式 AOT 性能角色，但 WBC 是兼容基线。
-- 泛型、异常、async、热更代际和宿主句柄使用 Wang 自己的运行时模型，不引入 C# assembly/metadata 历史包袱。v1 不实现 tracing GC、GC stackmap 或 STW safepoint；`Ref(u64)` 是宿主对象表句柄，统一帧表只描述调用帧、异常展开和未来 ARC/确定性析构所需的句柄释放槽。
+- 泛型、异常、async、热更代际和宿主句柄使用 Wang 自己的运行时模型，不引入 C# assembly/metadata 历史包袱。v1 不实现 tracing GC、标记清扫或 STW 停顿；`Ref(u64)` 是宿主对象表句柄，统一帧表描述调用帧、异常展开和显式 ARC/确定性析构所需的句柄释放槽；safepoint 只服务于显式所有权与热更代际边界，不用于追踪回收。
 - iOS/macOS 下载热更以纯解释 WBC 为主；native slab 只随 App 本体签名发布，热更通道不得携带原生代码、动态库、JIT 映像或可执行内存段。
 - Wang 核心不绑定通用下载器或游戏资源分包器。BlackEngine 与各平台层可按 YooAsset 类方案、原生资源系统或微信/抖音小游戏平台包实现下载、缓存、分包、断点续传和跨语言绑定（如小游戏侧 `BlackEngine-{libName}`）；任何来源的更新进入 Wang 运行时前都必须通过同一签名、解密、ABI、能力、epoch 与 anti-rollback 门禁。
 

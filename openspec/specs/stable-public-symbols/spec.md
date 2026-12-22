@@ -28,8 +28,8 @@ A durable binding MUST encode the declared package namespace and version, the lo
 
 ### Requirement: SI3-read-only-provenance — Reject unsupported or unverified identity
 
-The query MUST verify unique pins and actual installed Git origin and commit without executing Wang code, fetching, switching cache state or rewriting package locks. It MUST refuse identity claims from unlocked/path dependencies or V1 source archives lacking provenance, rather than guessing from their display fields.
+The query MUST verify unique pins and actual installed Git origin and commit without executing Wang code, fetching, switching cache state or rewriting package locks. It MUST refuse identity claims from unlocked/path dependencies or from archive-only inputs (including `.wanglib` / sidecar provenance claims) that lack checked local source, rather than guessing from their display fields.
 
 #### Scenario: Cache or archive cannot prove the declared binding
-- **WHEN** the cache is uninstalled, dirty, on another commit, ambiguous, or a source archive omits provenance
-- **THEN** stable identity is refused without mutating the cache or emitting a partial result
+- **WHEN** the cache is uninstalled, dirty, on another commit or ambiguous, or the input is a `.wanglib` / sidecar claim without checked local source
+- **THEN** stable identity is refused without mutating the cache or emitting a partial result (archive input reports `E_STABLE_SYMBOL_ARCHIVE`)

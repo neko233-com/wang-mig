@@ -49,7 +49,7 @@ fn named_enum_source_imports_match_rechecked_archive_and_real_native_with_prunin
     fs::write(modules.join("motion.wang"), MOTION).unwrap();
     fs::write(modules.join("physics.wang"), PHYSICS).unwrap();
 
-    let archive = support::build_archive(root, "main.wang");
+    let archive = support::wbc_archive(root, "main.wang", "app.wanglib");
     let bin = wang(root, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     assert!(bin.status.success(), "{bin:?}");
     let native = root.join("native");
@@ -77,7 +77,7 @@ fn named_enum_source_imports_match_rechecked_archive_and_real_native_with_prunin
     ] {
         assert!(out.status.success(), "{out:?}");
         assert_eq!(out.stdout, EXPECTED);
-        assert!(support::app_stderr(&out.stderr, archive).is_empty(), "{out:?}");
+        assert!(out.stderr.as_slice().is_empty(), "{out:?}");
     }
 
     // This pruned fixture has no unrelated ordinary integral dependency.

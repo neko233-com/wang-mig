@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -43,7 +46,7 @@ fn run(exe: impl AsRef<Path>, cwd: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn checked_nontrapping_float_has_source_archive_and_standalone_win64_pe_parity() {
+fn checked_nontrapping_float_has_wbc_archive_and_standalone_win64_pe_parity() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     let wang = env!("CARGO_BIN_EXE_wang");
@@ -58,11 +61,10 @@ fn checked_nontrapping_float_has_source_archive_and_standalone_win64_pe_parity()
     assert_eq!(source.stdout, EXPECTED);
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    run(wang, dir, &["build-lib", "--format", "1", "main.wang", "-o", "float-proof.wanglib"]);
+    support::wbc_archive(dir, "main.wang", "float-proof.wanglib");
     let archive = run(wang, dir, &["run", "float-proof.wanglib"]);
     assert_eq!(archive.stdout, EXPECTED);
-    let notice = std::str::from_utf8(&archive.stderr).unwrap();
-    assert!(notice.starts_with("[wanglib] installed main "), "{archive:?}");
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 
     run(wang, dir, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     let out = dir.join("native");

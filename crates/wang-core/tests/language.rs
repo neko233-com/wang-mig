@@ -3,7 +3,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wang_core::driver::{build, build_sources};
 use wang_core::host::BufferHost;
-use wang_core::{wanglib, Vm};
+use wang_core::Vm;
 
 fn run_source(source: &str) -> (i32, String) {
     let files = vec![("main.wang".to_string(), source.to_string())];
@@ -529,7 +529,7 @@ fn await_outside_async_is_rejected() {
 }
 
 #[test]
-fn wanglib_roundtrip_runs_the_archive() {
+fn built_project_runs() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -544,13 +544,8 @@ fn wanglib_roundtrip_runs_the_archive() {
     .unwrap();
 
     let build = build(&source).expect("build failed");
-    let archive = dir.join("app.wanglib");
-    let written = wanglib::pack(&build, Some(&archive)).expect("pack failed");
-    assert_eq!(written, archive);
-
-    let package = wanglib::open(&archive).expect("open failed");
     let mut vm = Vm::new(BufferHost::new());
-    vm.load(package.program, false).expect("load failed");
+    vm.load(build.program, false).expect("load failed");
     assert_eq!(vm.run().expect("run failed"), 0);
     assert_eq!(vm.host().take_out(), "gen=7\n");
 
@@ -558,7 +553,7 @@ fn wanglib_roundtrip_runs_the_archive() {
 }
 
 #[test]
-fn wanglib_survives_a_multi_file_project() {
+fn multi_file_project_builds_and_runs() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -582,19 +577,16 @@ fn wanglib_survives_a_multi_file_project() {
     .unwrap();
 
     let build = build(&dir).expect("build failed");
-    let archive = dir.join("multi.wanglib");
-    wanglib::pack(&build, Some(&archive)).expect("pack failed");
-    let package = wanglib::open(&archive).expect("open failed");
-    assert_eq!(package.program.modules.len(), 2);
+    assert_eq!(build.program.modules.len(), 2);
     let mut vm = Vm::new(BufferHost::new());
-    vm.load(package.program, false).expect("load failed");
+    vm.load(build.program, false).expect("load failed");
     assert_eq!(vm.run().expect("run failed"), 0);
     assert_eq!(vm.host().take_out(), "room-42\n");
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn wanglib_reload_unloads_old_module_code() {
+fn reload_unloads_old_module_code() {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -609,9 +601,6 @@ fn wanglib_reload_unloads_old_module_code() {
     )
     .unwrap();
     let first = build(&source).expect("first build failed");
-    let first_lib = dir.join("first.wanglib");
-    wanglib::pack(&first, Some(&first_lib)).expect("first pack failed");
-    let first = wanglib::open(&first_lib).expect("first open failed");
     let mut vm = Vm::new(BufferHost::new());
     vm.load(first.program, false).expect("first load failed");
     assert_eq!(vm.run().expect("first run failed"), 0);
@@ -629,9 +618,6 @@ fn wanglib_reload_unloads_old_module_code() {
     )
     .unwrap();
     let second = build(&source).expect("second build failed");
-    let second_lib = dir.join("second.wanglib");
-    wanglib::pack(&second, Some(&second_lib)).expect("second pack failed");
-    let second = wanglib::open(&second_lib).expect("second open failed");
     vm.load(second.program, true).expect("second load failed");
     assert_eq!(vm.run().expect("second run failed"), 0);
     // `generation` is a hot global: new code runs, old value survives.

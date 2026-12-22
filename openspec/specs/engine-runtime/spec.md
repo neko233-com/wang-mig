@@ -97,12 +97,12 @@
 
 ### Requirement: R7-embed-abi — 嵌入宿主版本化 C ABI [partial]
 
-目标契约：嵌入层 SHALL 提供版本化稳定 C ABI：句柄化引擎实例、eval / call / 归档加载 / 热更 / 宿主函数绑定 / 诊断回调；实例状态不跨句柄共享；`shutdown` 后重建不得残留旧全局与热变量。
+目标契约：嵌入层 SHALL 提供版本化稳定 C ABI：句柄化引擎实例、eval / call / WBC 归档加载（`WANGWBC1`）/ 热更 / 宿主函数绑定 / 诊断回调；实例状态不跨句柄共享；`shutdown` 后重建不得残留旧全局与热变量。旧 `WANGLIB` 源码归档不在支持范围。
 
 #### Scenario: R7-embed-abi 场景（已落地）
 - **Given** 两个引擎实例交错调用各自脚本，**When** 分别查询同名函数，**Then** 各自返回本实例结果，函数表 / 全局 / 输出缓冲互不串扰。
 - **Given** 实例 A 已加载脚本并调用成功，**When** `shutdown` 后新建实例 B，**Then** B 上调用 A 的函数返回 `NO_FUNCTION`，旧全局不可见。
-- **Given** 载入 schema 不兼容的热更归档，**When** 热更被拒绝，**Then** 旧程序继续服务，旧函数仍可调用。
+- **Given** 载入损坏或不兼容的热更 WBC 归档（`WANGWBC1`），**When** `hot_reload` 被拒绝（`Runtime` 4），**Then** 旧程序、兼容热状态和旧函数调用继续服务；非 `WANGWBC1`/旧 `WANGLIB` 魔数返回 `Compile` 3 且在安装前拒绝。
 
 **R7-embed-abi 约束与验证依据**
 
@@ -112,8 +112,8 @@
 - 约束 3：v1 的数组、List、Map、Set、Queue 和 class 实例结果只能通过不透明值句柄共享，MUST NOT 导出布局或隐式扁平化。顶层 JSON 结果按 `OBJ` 分类并登记令牌，不等于 class；不支持嵌套 JSON 的显式持有。直接函数引用和其他 v1 不支持的结果 MUST 返回不支持状态。
 - 约束 4：单线程模式 MUST 不阻塞宿主线程；OS 线程协程池 gating 与 wasm32 协作调度队列属于 core 侧后续项。
 - 约束 5：诊断回调经 `WangError` 提供 `code / module / path / message`。不得靠 panic 冒泡跨边界；无效策略在构造引擎前返回错误，非所有错误状态都附带诊断。
-- 已落地：多实例隔离、domain reload、结构化错误回调、宿主函数绑定、热更成功 / 失败回滚、单线程 host 阻塞降级、FS 沙箱路径与符号链接逃逸拦截、归档/源码装载前 FFI 与原生指针能力准入。Linux C fixture 由 `tests/embed-c-fixture-linux.sh` 验证，Windows x64 动态库与独立 C 宿主由 `tests/*.ps1` 验证。
-- 未落地：任意容器跨引擎传输与热迁移、通用 FFI 类型闭包、WebGL wasm 宿主桥接与浏览器内逐值一致验证。
+- 已落地：多实例隔离、domain reload、结构化错误回调、宿主函数绑定（源码 `eval` 与 WBC 归档路径）、WBC `WANGWBC1` 归档装载（`load_archive` / `wang_embed_load_bytecode`）与整代热更回滚（`hot_reload` / `wang_embed_hot_reload`）、单线程 host 阻塞降级、FS 沙箱路径与符号链接逃逸拦截、源码装载前 FFI 与原生指针能力准入，以及 WBC section 9 `required_capabilities` 与 section 10 profile 策略快照的安装前准入：`WangEngine::install_archive` 解码 `Lib2Image` 后按 `allow_ffi` / `allow_native_pointer`、非空 `host.allowed_modules` 与归档内 profile 策略（`effective_allow(None)`）校验，拒绝返回 `Compile` 3 并保留旧镜像（`admit_wbc_capabilities`）；`Vm::load_hybrid_module` / `reload_hybrid_module` / watch 热更按宿主 `allowed_modules`（设置时）与归档内 profile 策略以 `E_MODULE_DENIED` 拒绝。WBC `extern fn` 声明以 `MethodFlags::NATIVE` 进入镜像，`install_archive` 绑定 `EmbedHost` 回调、`register_host_fn` 刷新绑定，未绑定调用返回运行时错误。`WANGWBC1` 容器在 section 11 记录所选 profile 名并用于 profile 名诊断，在 section 12 记录静态路径清单供宿主安装前预检；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 在安装前（会话含后续 apply）按模块 allow-list 校验 `required_capabilities`（拒绝返回 3，无效名单返回 1），未传名单的 `wang_host_run[_watch]` 与默认 `wang_host_session_create` 保持不限制。`WANGLIB` 旧魔数在安装前以 `Compile`/错误拒绝。Linux C fixture 由 `tests/embed-c-fixture-linux.sh` 验证，Windows x64 动态库与独立 C 宿主由 `tests/*.ps1` 验证。
+- 未落地：任意容器跨引擎传输与热迁移、通用 FFI 类型闭包、WebGL wasm 宿主桥接与浏览器内逐值一致验证；静态路径清单与宿主 `host_policy` 预安装已落地。
 
 #### Scenario: R7-embed-abi 拒绝空参数和无效策略
 - **WHEN** 宿主以空配置或空输出槽调用 `wang_embed_init`，或配置包含无效模块/路径策略
@@ -133,8 +133,8 @@
 The C# host wrapper MUST route `HotReload` to `wang_embed_hot_reload` and `LoadBytecode` to the cold `wang_embed_load_bytecode` entry point.
 
 #### Scenario: A .NET host loads three runtime versions in one engine
-- **WHEN** it hot-loads compatible code followed by an incompatible archive
-- **THEN** compatible hot state is retained and the incompatible archive leaves the last compatible state serving
+- **WHEN** it hot-loads a compatible `WANGWBC1` archive followed by an incompatible or corrupt archive
+- **THEN** compatible hot state is retained and the rejected archive leaves the last compatible state serving
 - **AND** an explicit subsequent cold load initializes the newly loaded globals from scratch
 
 ### Requirement: Managed v1 admission and callback ownership

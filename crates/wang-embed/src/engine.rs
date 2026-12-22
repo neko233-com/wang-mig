@@ -12,7 +12,6 @@ use wang_core::driver::{build_embed_source, build_sources, EmbedPackageCeiling};
 use wang_core::interp::{LoadFailure, Vm};
 use wang_core::source::Diagnostic;
 use wang_core::value::Value;
-use wang_core::wanglib;
 
 use crate::abi::{WangErrorCb, WangHostFn, WangStatus, WangValue, WangValueHandle};
 use crate::host::EmbedHost;
@@ -22,8 +21,8 @@ use crate::values::{
 use crate::values_abi::{ValueOrigin, ValueRegistry};
 
 /// Parsed v2 host policy, mirrored onto [`EmbedHost`] and enforced at the
-/// embed host boundary (FFI registration / dispatch) and again at archive
-/// open / source load admission, before any initializer or callback runs.
+/// embed host boundary (FFI registration / dispatch) and again at source load
+/// admission, before any initializer or callback runs.
 #[derive(Clone, Default)]
 pub(crate) struct EmbedPolicy {
     pub single_thread: bool,
@@ -59,7 +58,12 @@ pub struct WangEngine {
     values: ValueRegistry,
     /// Live handle published by the most recent container/obj result, or 0.
     last_handle: WangValueHandle,
+    /// WBC extern declarations and their native method signatures.
+    wbc_externs: Vec<(u32, String, wang_core::hybrid::bytecode::MethodSig)>,
 }
+
+struct SendUser(*mut c_void);
+unsafe impl Send for SendUser {}
 
 impl WangEngine {
     pub fn new(host: EmbedHost, error_cb: WangErrorCb, error_user: *mut c_void) -> Box<Self> {
@@ -83,6 +87,7 @@ impl WangEngine {
             out_key: String::new(),
             values: ValueRegistry::default(),
             last_handle: 0,
+            wbc_externs: Vec::new(),
         })
     }
 
@@ -162,25 +167,6 @@ impl WangEngine {
         (has_native_pointer, has_ffi)
     }
 
-    /// Read the capability tokens baked into the `.wanglib` header before the
-    /// core decoder admits the archive. The wire image is MAGIC + the JSON
-    /// header; `required` carries the `Ffi` / `NativePointer` tokens the
-    /// checked project declared. A non-archive or unreadable header yields
-    /// `None` and leaves format validation to the core open path.
-    fn archive_declared_capabilities(bytes: &[u8]) -> Option<(bool, bool)> {
-        const MAGIC: &[u8] = b"WANGLIB\x01";
-        if bytes.len() < MAGIC.len() || &bytes[..MAGIC.len()] != MAGIC {
-            return None;
-        }
-        let header: serde_json::Value = serde_json::from_slice(&bytes[MAGIC.len()..]).ok()?;
-        let required = header.get("required")?.as_array()?;
-        let tokens: Vec<&str> = required.iter().filter_map(|item| item.as_str()).collect();
-        Some((
-            tokens.contains(&"NativePointer"),
-            tokens.contains(&"Ffi"),
-        ))
-    }
-
     /// Pre-install host capability admission. A disabled switch denies the
     /// candidate before its archive initializer, global expression or host
     /// callback can run; the old installed program keeps serving.
@@ -207,6 +193,206 @@ impl WangEngine {
                 "extern FFI capability `Ffi` is disabled by the embed host policy (E_MODULE_DENIED)",
             );
             return Err(WangStatus::Compile);
+        }
+        Ok(())
+    }
+
+    fn wbc_extern_closure(
+        name: String,
+        callback: Option<(WangHostFn, SendUser)>,
+        sig: wang_core::hybrid::bytecode::MethodSig,
+    ) -> Box<
+        dyn FnMut(
+                &[wang_core::hybrid::bytecode::Value],
+                &mut wang_core::hybrid::vm::HostHandleTable,
+            ) -> Result<
+                wang_core::hybrid::bytecode::Value,
+                wang_core::hybrid::bytecode::VmError,
+            > + Send,
+    > {
+        use wang_core::hybrid::bytecode::{RegType, Value as BcValue, VmError};
+        use wang_core::hybrid::vm::{bc_to_host, host_to_bc};
+        use wang_core::value::Value;
+        let params = sig.params;
+        let ret = sig.ret;
+        Box::new(move |args, handles| {
+            let (cb, user) = callback.as_ref().ok_or_else(|| {
+                VmError::Native(format!("extern function `{name}` is not bound by the embed host"))
+            })?;
+            let Some(cb) = cb else {
+                return Err(VmError::Native(format!(
+                    "extern function `{name}` is not bound by the embed host"
+                )));
+            };
+            if args.len() != params.len() {
+                return Err(VmError::Native(format!(
+                    "extern function `{name}` expects {} arguments",
+                    params.len()
+                )));
+            }
+            let host_args: Vec<Value> = args
+                .iter()
+                .zip(params.iter())
+                .map(|(arg, expected)| match (expected, arg) {
+                    (RegType::Bool, BcValue::I64(v)) => Ok(Value::Bool(*v != 0)),
+                    (RegType::Bool, BcValue::I32(v)) => Ok(Value::Bool(*v != 0)),
+                    (RegType::I32, BcValue::I32(v)) => Ok(Value::Int(i64::from(*v))),
+                    (RegType::I64, BcValue::I64(v)) => Ok(Value::Int(*v)),
+                    (RegType::F64, BcValue::F64(v)) => Ok(Value::Float(*v)),
+                    (RegType::Ref, BcValue::Ref(_)) => Ok(bc_to_host(*arg, handles)),
+                    _ => Ok(bc_to_host(*arg, handles)),
+                })
+                .collect::<Result<Vec<_>, VmError>>()?;
+            let abi_args: Vec<WangValue> = host_args
+                .iter()
+                .map(crate::values::borrowed_value)
+                .collect();
+            if abi_args
+                .iter()
+                .any(|arg| arg.kind == crate::abi::WangValueKind::Unsupported as i32)
+            {
+                return Err(VmError::Native(format!(
+                    "host function `{name}` argument is unsupported by the embedding ABI"
+                )));
+            }
+            let mut out = WangValue::default();
+            let status = cb(user.0, abi_args.as_ptr(), abi_args.len(), &mut out);
+            if status != 0 {
+                return Err(VmError::Native(format!(
+                    "host function `{name}` returned status {status}"
+                )));
+            }
+            let value = crate::values::callback_result(&wang_core::types::Type::Any, &out)
+                .map_err(|reason| {
+                    VmError::Native(format!("host function `{name}` result: {reason}"))
+                })?;
+            match (ret, value) {
+                (RegType::Void, Value::Void) => Ok(BcValue::I64(0)),
+                (RegType::Bool, Value::Bool(v)) => Ok(BcValue::I64(i64::from(v))),
+                (RegType::I32, Value::Int(v)) => Ok(BcValue::I32(v as i32)),
+                (RegType::I64, Value::Int(v)) => Ok(BcValue::I64(v)),
+                (RegType::I32, Value::UInt(v)) => Ok(BcValue::I32(v as i32)),
+                (RegType::I64, Value::UInt(v)) => Ok(BcValue::I64(v as i64)),
+                (RegType::F64, Value::Float(v)) => Ok(BcValue::F64(v)),
+                (RegType::Ref, value) => Ok(host_to_bc(&value, handles)),
+                (expected, _) => Err(VmError::Native(format!(
+                    "extern function `{name}` returned a value incompatible with {expected:?}"
+                ))),
+            }
+        })
+    }
+
+    fn register_wbc_extern(
+        &mut self,
+        handle: u32,
+        name: &str,
+        sig: &wang_core::hybrid::bytecode::MethodSig,
+    ) -> Result<(), WangStatus> {
+        let callback = self
+            .vm
+            .host()
+            .registry
+            .get(name)
+            .and_then(|entry| entry.cb.map(|cb| (Some(cb), SendUser(entry.user))))
+            .unwrap_or((None, SendUser(std::ptr::null_mut())));
+        let closure = Self::wbc_extern_closure(name.to_owned(), Some(callback), sig.clone());
+        self.vm
+            .register_hybrid_native(
+                wang_core::hybrid::abi::MethodHandle(handle),
+                sig.clone(),
+                closure,
+            )
+            .map_err(|error| {
+                self.report(WangStatus::Compile, "", "", format!("WBC extern binding failed: {error}"));
+                WangStatus::Compile
+            })
+    }
+
+    fn refresh_wbc_externs(&mut self) -> Result<(), WangStatus> {
+        let externs = self.wbc_externs.clone();
+        for (handle, name, sig) in &externs {
+            self.register_wbc_extern(*handle, name, sig)?;
+        }
+        Ok(())
+    }
+
+    fn register_wbc_externs(
+        &mut self,
+        bytes: &[u8],
+        image: &wang_core::hybrid::Lib2Image,
+    ) -> Result<(), WangStatus> {
+        use wang_core::hybrid::image::MethodFlags;
+        let decoded = match wang_core::hybrid::vm::LoadedLib::decode(bytes) {
+            Ok(lib) => lib,
+            Err(error) => {
+                self.report(WangStatus::Runtime, "", "", format!("WBC decode failed: {error}"));
+                return Err(WangStatus::Runtime);
+            }
+        };
+        let mut externs = Vec::new();
+        for method in &image.image.methods {
+            if !method.flags.contains(MethodFlags::NATIVE) {
+                continue;
+            }
+            let Some(sig) = decoded.symbols().native_sig(method.handle).cloned() else {
+                self.report(WangStatus::Compile, "", "", format!("WBC extern `{}` has no ABI signature", method.name));
+                return Err(WangStatus::Compile);
+            };
+            externs.push((method.handle.0, method.name.clone(), sig));
+        }
+        self.wbc_externs = externs;
+        self.refresh_wbc_externs()
+    }
+
+    /// Pre-install capability admission for a WBC candidate. Required
+    /// capabilities travel in the WBC container metadata; disabled host
+    /// switches and explicit allow lists reject before any initializer runs.
+    fn admit_wbc_capabilities(
+        &mut self,
+        image: &wang_core::hybrid::Lib2Image,
+    ) -> Result<(), WangStatus> {
+        let capabilities = &image.required_capabilities;
+        let has_native_pointer = capabilities
+            .iter()
+            .any(|name| name == wang_core::ffi::NATIVE_POINTER_CAPABILITY);
+        let has_ffi = capabilities
+            .iter()
+            .any(|name| name == wang_core::ffi::FFI_CAPABILITY);
+        self.admit_host_capabilities(has_native_pointer, has_ffi)?;
+        let allowed = self.vm.host().allowed_modules.clone();
+        let archive_allow = image
+            .policy
+            .as_ref()
+            .filter(|policy| !policy.is_default())
+            .map(|policy| policy.effective_allow(None));
+        let selected_profile = image.selected_profile.as_deref();
+        for capability in capabilities {
+            if !allowed.is_empty() && !allowed.iter().any(|name| name == capability) {
+                self.report(
+                    WangStatus::Compile,
+                    "",
+                    "",
+                    format!(
+                        "WBC capability `{capability}` is disabled by the embed host policy (E_MODULE_DENIED)"
+                    ),
+                );
+                return Err(WangStatus::Compile);
+            }
+            if archive_allow
+                .as_ref()
+                .is_some_and(|allowed| !allowed.contains(capability))
+            {
+                let message = match selected_profile {
+                    Some(profile) => format!(
+                        "module `{capability}` not allowed by profile `{profile}` (E_MODULE_DENIED)"
+                    ),
+                    None => format!(
+                        "WBC capability `{capability}` exceeds the archive profile policy (E_MODULE_DENIED)"
+                    ),
+                };
+                self.report(WangStatus::Compile, "", "", message);
+                return Err(WangStatus::Compile);
+            }
         }
         Ok(())
     }
@@ -272,77 +458,66 @@ impl WangEngine {
         }
     }
 
-    fn open_archive(&mut self, bytes: &[u8]) -> Result<wanglib::CheckedEmbedArchive, WangStatus> {
-        // Host capability switches are admitted against the baked archive
-        // tokens before the core decoder, ceiling check or any initializer
-        // runs. The core decoder still owns ABI / target / baked-policy checks.
-        if let Some((has_native_pointer, has_ffi)) = Self::archive_declared_capabilities(bytes) {
-            self.admit_host_capabilities(has_native_pointer, has_ffi)?;
-        }
-        // The embed ABI v2 carries a package ceiling, not a module policy;
-        // host module admission stays open until the embedder supplies one.
-        wanglib::open_embed_archive_for_install(
-            bytes,
-            self.package_ceiling.as_ref(),
-            None,
-            None,
-        )
-            .map_err(|failure| {
-                match failure {
-                    wanglib::EmbedArchiveOpenError::Archive(message) => {
-                        self.report(WangStatus::Compile, "", "", message);
-                    }
-                    wanglib::EmbedArchiveOpenError::Checked(diagnostics) => {
-                        self.report_diagnostics(WangStatus::Compile, &diagnostics);
-                    }
-                }
-                WangStatus::Compile
-            })
-    }
-
     fn install_archive(&mut self, bytes: &[u8], preserve_hot: bool) -> WangStatus {
-        let checked = match self.open_archive(bytes) {
-            Ok(checked) => checked,
-            Err(status) => return status,
-        };
-        // Existing candidate decode and configured package ceiling checks
-        // still run on replays. Effective module policy is installed with
-        // this VM generation, not set independently on the embedding engine.
+        if !bytes.starts_with(wang_core::hybrid::WBC_MAGIC) {
+            let message = if bytes.starts_with(b"WANGLIB") {
+                "legacy WANGLIB source archives are not supported; embed accepts only WANGWBC1 images"
+            } else {
+                "embed archives accept only WANGWBC1 images"
+            };
+            self.report(WangStatus::Compile, "", "", message);
+            return WangStatus::Compile;
+        }
         let digest: [u8; 32] = Sha256::digest(bytes).into();
-        if preserve_hot && self.vm.project().is_some()
-            && self.installed_archive.as_ref().is_some_and(|(image, origin)| {
-                *image == digest && origin.same_as(&ValueOrigin::from_project(self.vm.project()))
-            })
-        {
+        if preserve_hot && self.installed_archive.as_ref().is_some_and(|(image, _)| *image == digest) {
             return WangStatus::Ok;
         }
-        let (status, diagnostics) = match self.vm.load_checked_embed_archive_with_host(
-            checked, preserve_hot, None, None,
-        ) {
-            Ok(()) => {
-                self.installed_archive = self.vm.project().map(|project| {
-                    (digest, ValueOrigin::from_project(Some(project)))
-                });
-                return WangStatus::Ok;
+        let image = match wang_core::hybrid::Lib2Image::decode(bytes) {
+            Ok(image) => image,
+            Err(error) => {
+                self.report(WangStatus::Runtime, "", "", format!("WBC decode failed: {error}"));
+                return WangStatus::Runtime;
             }
-            Err(LoadFailure::Preflight(diagnostics)) => {
-                // Preserve the old status of other hot VM preflight errors.
-                let compile = !preserve_hot || diagnostics.iter().any(|diagnostic|
-                    diagnostic.code.as_deref() == Some("E_HOT_RELOAD_POLICY_WIDEN"));
-                (if compile { WangStatus::Compile } else { WangStatus::Runtime }, diagnostics)
-            }
-            Err(LoadFailure::Initialization(diagnostics)) => (WangStatus::Runtime, diagnostics),
         };
-        self.report_diagnostics(status, &diagnostics);
-        status
+        if let Err(status) = self.admit_wbc_capabilities(&image) {
+            return status;
+        }
+        if let Err(message) = self.vm.host().admit_static_paths(&image.static_paths) {
+            self.report(
+                WangStatus::Compile,
+                "",
+                "",
+                format!("WBC static path policy rejected: {message} (E_MODULE_DENIED)"),
+            );
+            return WangStatus::Compile;
+        }
+        if let Err(status) = self.register_wbc_externs(bytes, &image) {
+            return status;
+        }
+        let result = if preserve_hot {
+            self.vm.reload_hybrid_module(bytes)
+        } else {
+            self.vm.load_hybrid_module(bytes)
+        };
+        match result {
+            Ok(_) => {
+                self.installed_archive = Some((digest, ValueOrigin::from_project(None)));
+                WangStatus::Ok
+            }
+            Err(error) => {
+                self.report(WangStatus::Runtime, "", "", format!("WBC load failed: {}", error.message));
+                WangStatus::Runtime
+            }
+        }
     }
 
-    /// Load a `.wanglib` byte image as the initial program.
+    /// Load a `WANGWBC1` byte image as the initial program. Legacy
+    /// `WANGLIB\x01/\x02` source archives are rejected before installation.
     pub fn load_archive(&mut self, bytes: &[u8]) -> WangStatus {
         self.install_archive(bytes, false)
     }
 
-    /// Hot-swap a new `.wanglib` image. On failure the previous program,
+    /// Hot-swap a new `WANGWBC1` image. On failure the previous program,
     /// globals and policy keep serving; the VM rolls back internally. A
     /// replay of the installed archive in the same generation is a no-op.
     pub fn hot_reload(&mut self, bytes: &[u8]) -> WangStatus {
@@ -438,6 +613,9 @@ impl WangEngine {
         args: &[WangValue],
         out: *mut WangValue,
     ) -> WangStatus {
+        if self.vm.project().is_none() && !self.vm.hybrid_exports().is_empty() {
+            return self.call_hybrid_wbc(module, func, args, out);
+        }
         let Some(project) = self.vm.project().cloned() else {
             self.report(WangStatus::NoFunction, "", "", "no program loaded");
             return WangStatus::NoFunction;
@@ -557,6 +735,86 @@ impl WangEngine {
             Ok(value) => self.write_out(out, &value),
             Err(diags) => {
                 self.report_diagnostics(WangStatus::Runtime, &diags);
+                WangStatus::Runtime
+            }
+        }
+    }
+
+    fn call_hybrid_wbc(
+        &mut self,
+        module: Option<&str>,
+        func: &str,
+        args: &[WangValue],
+        out: *mut WangValue,
+    ) -> WangStatus {
+        let module = module.unwrap_or("");
+        let exports = self.vm.hybrid_exports();
+        let suffix = format!(".{func}");
+        let name = if module.is_empty() {
+            exports.iter().find(|name| *name == func).cloned().or_else(|| {
+                let matches: Vec<_> = exports
+                    .iter()
+                    .filter(|name| name.ends_with(&suffix))
+                    .cloned()
+                    .collect();
+                (matches.len() == 1).then(|| matches[0].clone())
+            })
+        } else {
+            let exact = format!("{module}.{func}");
+            exports
+                .iter()
+                .find(|name| **name == exact)
+                .cloned()
+                .or_else(|| {
+                    let with_extension = (!module.ends_with(".wang"))
+                        .then(|| format!("{module}.wang.{func}"));
+                    with_extension.and_then(|full| {
+                        exports.iter().find(|name| **name == full).cloned()
+                    })
+                })
+        };
+        let Some(name) = name else {
+            self.report(
+                WangStatus::NoFunction,
+                module,
+                "",
+                format!("function `{func}` not found"),
+            );
+            return WangStatus::NoFunction;
+        };
+        let origin = ValueOrigin::from_project(self.vm.project());
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            if arg.kind == crate::abi::WangValueKind::Handle as i32 {
+                match self.values.get_from(arg.u, &origin) {
+                    Ok(value) => values.push(value.clone()),
+                    Err(status) => {
+                        let message = if status == WangStatus::StaleHandle {
+                            "argument value handle is stale"
+                        } else {
+                            "argument value handle is not from the installed Wang generation"
+                        };
+                        self.report(status, module, "", message);
+                        return status;
+                    }
+                }
+                continue;
+            }
+            match abi_to_value(arg) {
+                Ok(value) => values.push(value),
+                Err(status) => {
+                    self.report(status, "", "", "argument value is not representable across the ABI");
+                    return status;
+                }
+            }
+        }
+        if out.is_null() {
+            return WangStatus::Null;
+        }
+        match self.vm.call_hybrid_export(&name, &values) {
+            Ok(value) => self.write_out(out, &value),
+            Err(error) => {
+                self.report(WangStatus::Runtime, module, "", error.message);
                 WangStatus::Runtime
             }
         }
@@ -775,6 +1033,9 @@ impl WangEngine {
             host.register(name.to_string(), cb, user);
         } else {
             host.unbind(name);
+        }
+        if let Err(status) = self.refresh_wbc_externs() {
+            return status;
         }
         WangStatus::Ok
     }

@@ -1,4 +1,4 @@
-//! Native host runtime for `.wanglib` business modules.
+//! Native host runtime for binary Wang modules (`WANGWBC1`).
 //!
 //! The library is intentionally a `cdylib`: an AOT binary can load it at
 //! runtime and delegate a business module to the interpreter without making
@@ -6,16 +6,19 @@
 //! native; only the replaceable business module is interpreted.
 //!
 //! C ABI:
-//! - `wang_host_run(path)` — install and run once.
-//! - `wang_host_run_watch(path)` — install and watch the file, replacing the
-//!   whole module in-process when the archive changes. Schema-incompatible
-//!   archives are rejected at load time; the VM rolls back and the old module
-//!   keeps serving in the same process.
+//! - `wang_host_run(path)` — load and run a `WANGWBC1` archive once.
+//! - `wang_host_run_watch(path)` — load and watch the file, replacing the
+//!   whole module in-process when a changed `WANGWBC1` archive validates.
+//!   Invalid candidates are rejected at load time; the running generation
+//!   keeps serving.
 //! - `wang_host_abi_version()` — ABI version, `1`.
 //!
-//! The separately opted-in Rust archive runner reports scoped Wang worker
-//! and watcher shutdown. The C entry points do not use that role.
+//! Every host entry point accepts only `WANGWBC1`. Legacy `WANGLIB\x01`
+//! source archives and `WANGLIB\x02` containers are rejected before install.
+//! The optional additive C session ABI and [`HostedArchiveSession`] expose a
+//! caller-driven WBC game-loop session over the same WBC loader.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::path::{Path, PathBuf};
@@ -23,21 +26,26 @@ use std::thread;
 use std::time::Duration;
 
 use wang_core::host::StdHost;
-pub use wang_core::interp::{OwnedArchiveRunOutcome, OwnedArchiveStop};
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use wang_core::interp::{HostedArchiveSession, HostedArchiveUpdate};
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-mod session_abi;
-#[cfg(not(target_arch = "wasm32"))]
-use wang_core::interp::{LoadFailure, OwnedWorkerShutdown};
-use wang_core::interp::ReloadSlot;
-use wang_core::wanglib::{self, ArchiveWatch, LibPackage};
-#[cfg(not(target_arch = "wasm32"))]
-use wang_core::wanglib::ObservedArchive;
+use wang_core::manifest::{ModulePolicy, ModuleProfile};
 use wang_core::Vm;
 
 pub mod verified_requests;
 pub use verified_requests::{open_configured_request_service, open_verified_request_service};
+
+mod policy;
+pub use policy::HostPolicy;
+
+mod wbc_session;
+pub use wbc_session::{HostedArchiveSession, HostedArchiveUpdate};
+
+#[cfg(not(target_arch = "wasm32"))]
+mod session_abi;
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_abi::{
+    wang_host_session_abi_version, wang_host_session_apply, wang_host_session_create,
+    wang_host_session_create_with_modules, wang_host_session_create_with_policy,
+    wang_host_session_drop, wang_host_session_tick,
+};
 
 pub const ABI_VERSION: u32 = 1;
 
@@ -57,281 +65,161 @@ fn report(message: impl AsRef<str>) {
     eprintln!("[wang-host] {}", message.as_ref());
 }
 
-fn open_host(path: &Path) -> Result<wanglib::LibPackage, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    wanglib::open_bytes_for_consumer(&bytes, wanglib::ArchiveConsumer::NativePlugin)
-}
-
-
-fn installation_message(first: &LibPackage) -> String {
-    format!(
-        "installed {} v{} ({} module(s), entry {})",
-        first.name, first.display_version(), first.program.modules.len(), first.entry
-    )
-}
-
-fn load_and_run(path: &Path, watch: bool) -> i32 {
-    let (first, observer) = match ArchiveWatch::open_hosted_native(path, watch) {
-        Ok(initial) => initial,
+fn run_wbc_archive(
+    path: &Path,
+    bytes: &[u8],
+    watch: bool,
+    allowed_modules: Option<&BTreeSet<String>>,
+    host_policy: Option<&HostPolicy>,
+) -> i32 {
+    let image = match wang_core::hybrid::Lib2Image::decode(bytes) {
+        Ok(image) => image,
         Err(error) => {
-            report(error);
+            report(format!("WBC decode rejected: {error}"));
             return 2;
         }
     };
-    report(installation_message(first.package()));
-    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    if let Err(diagnostics) = vm.load_hosted_archive(first) {
-        report(format!("load rejected: {:?}", diagnostics));
-        return 3;
-    }
-    run_after_initial(path, &mut vm, observer, false, None, run).0
-}
-
-fn poll_hosted_replacement(
-    path: &Path,
-    observer: &mut ArchiveWatch,
-    slot: &ReloadSlot,
-    stopping: impl FnMut() -> bool,
-    queued: impl FnOnce(&LibPackage),
-) -> Result<(), String> {
-    observer.poll_hosted_native_reload_until_stopped(path, slot, stopping, queued)
-}
-
-// Both entry roles use the same real watcher. The legacy C role retains its
-// existing precedence; the owned role never masks a prior nonzero outcome.
-fn run_after_initial(
-    path: &Path, vm: &mut Vm<StdHost>, observer: Option<ArchiveWatch>, owned: bool,
-    owner_stop: Option<&OwnedArchiveStop>, run_vm: impl FnOnce(&mut Vm<StdHost>) -> i32,
-) -> (i32, bool) {
-    let Some(mut observer) = observer else {
-        return (run_vm(vm), false);
-    };
-    let slot = vm.reload_slot();
-    let (stop, stopped) = std::sync::mpsc::channel::<()>();
-    thread::scope(|scope| {
-        let watcher = thread::Builder::new().name("wang-archive".into()).spawn_scoped(scope, move || {
-            report(format!("watching {}; replace it to hot-swap", path.display()));
-            let stopping = || owner_stop.is_some_and(OwnedArchiveStop::is_requested)
-                || !matches!(stopped.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
-            while !stopping() && matches!(stopped.recv_timeout(Duration::from_millis(200)),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout))
-            {
-                if stopping() { break; }
-                if owned {
-                    let next = observer.poll_owned_native_reload_until_stopped(
-                        path, &slot, stopping, |package|
-                            format!("queued replacement: {} v{}", package.name, package.display_version()),
-                    );
-                    if stopping() { break; }
-                    match next {
-                        Ok(Some(notice)) => report(notice),
-                        Ok(None) => {}
-                        Err(error) => report(format!("hot-swap rejected: {error}")),
-                    }
-                } else {
-                    let next = poll_hosted_replacement(path, &mut observer, &slot, stopping, |package| {
-                        report(format!("queued replacement: {} v{}", package.name, package.display_version()));
-                    });
-                    if stopping() { break; }
-                    if let Err(error) = next {
-                        report(format!("hot-swap rejected: {error}"));
-                    }
-                }
-            }
-        });
-        let watcher = match watcher {
-            Ok(handle) => handle,
-            Err(error) => {
-                report(format!("cannot start archive watcher: {error}"));
-                return (5, false);
-            }
-        };
-        let code = run_vm(vm);
-        drop(stop);
-        if watcher.join().is_err() {
-            report("archive watcher failed");
-            return (if owned && code != 0 { code } else { 5 }, false);
+    if let Some(policy) = host_policy {
+        if let Err(message) = policy.validate() {
+            report(format!("host policy rejected: {message}"));
+            return 1;
         }
-        (code, true)
-    })
-}
-
-fn run(vm: &mut Vm<StdHost>) -> i32 {
-    match vm.run() {
+        if let Err(message) = policy.admit_static_paths(&image.static_paths) {
+            report(format!("WBC static path policy rejected: {message}"));
+            return 3;
+        }
+    }
+    let main = image
+        .image
+        .methods
+        .iter()
+        .find(|method| method.name == "main" && method.code.is_some());
+    let effective_modules = match host_policy {
+        Some(policy) => policy.effective_modules(),
+        None => allowed_modules.cloned(),
+    };
+    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
+    vm.set_allowed_modules(effective_modules.as_ref());
+    vm.set_host_profile(host_policy.and_then(|policy| policy.profile.as_deref()));
+    let summary = match vm.load_hybrid_module(bytes) {
+        Ok(summary) => summary,
+        Err(error) => {
+            report(format!("WBC load rejected: {}", error.message));
+            return 3;
+        }
+    };
+    let Some(entry) = summary
+        .exports
+        .iter()
+        .find(|name| name.ends_with(".main"))
+        .or_else(|| summary.exports.iter().find(|name| name.as_str() == "main"))
+        .cloned()
+    else {
+        report("WBC archive has no `main` export".to_string());
+        return 3;
+    };
+    let args = match main.map(|method| method.params.len()) {
+        Some(1) => vec![wang_core::Value::array(Vec::new())],
+        _ => Vec::new(),
+    };
+    let watcher = if watch {
+        match wang_core::wanglib::WbcArchiveWatch::open(path) {
+            Ok((_, mut watcher)) => {
+                let slot = vm.hybrid_reload_slot();
+                let watched_path = path.to_path_buf();
+                let (stop, stopped) = std::sync::mpsc::channel::<()>();
+                let handle = match thread::Builder::new()
+                    .name("wang-wbc-watch".into())
+                    .spawn(move || {
+                        report(format!("watching WBC archive {}", watched_path.display()));
+                        loop {
+                            match stopped.recv_timeout(Duration::from_millis(200)) {
+                                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                            }
+                            match watcher.poll(&watched_path) {
+                                Ok(Some(next)) => {
+                                    *slot.lock().expect("reload slot poisoned") = Some(next);
+                                }
+                                Ok(None) => {}
+                                Err(error) => report(format!("WBC reload rejected: {error}")),
+                            }
+                        }
+                    }) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        report(format!("cannot start WBC watcher: {error}"));
+                        return 5;
+                    }
+                };
+                Some((stop, handle))
+            }
+            Err(error) => {
+                report(error);
+                return 2;
+            }
+        }
+    } else {
+        None
+    };
+    let code = match vm.run_hybrid_main_watch(&entry, &args) {
         Ok(code) => code,
-        Err(diagnostics) => {
-            report(format!("runtime error: {:?}", diagnostics));
+        Err(error) => {
+            report(format!("WBC runtime error: {}", error.message));
             4
         }
-    }
-}
-
-/// Result for the explicit Rust owner role, not a native module unload token.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
-pub struct OwnedArchiveCompletion {
-    pub exit_code: i32,
-    /// Scoped logical-and-OS worker boundary, or no receipt if no VM opened
-    /// or an owned boundary could not be established.
-    pub workers: Option<OwnedWorkerShutdown>,
-    /// True only for a watcher that successfully joined before returning.
-    pub watcher_joined: bool,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-enum OwnedArchiveInput {
-    Once(LibPackage),
-    Watched(ObservedArchive),
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl OwnedArchiveInput {
-    fn package(&self) -> &LibPackage {
-        match self {
-            Self::Once(package) => package,
-            Self::Watched(archive) => archive.package(),
-        }
-    }
-
-    fn install<H: wang_core::host::Host>(self, vm: &mut Vm<H>) -> Result<(), LoadFailure> {
-        // The native plugin host has no Wang project manifest of its own, so
-        // there is no host module policy to apply; the archive's own ceiling
-        // remains the admission gate.
-        match self {
-            Self::Once(package) => vm.load_owned_archive_package_with_host(package, None, None),
-            Self::Watched(archive) => vm.load_owned_observed_archive_with_host(archive, None, None),
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn open_owned_initial(path: &Path, watch: bool) -> Result<(OwnedArchiveInput, Option<ArchiveWatch>), String> {
-    if watch {
-        let (first, observer) = ArchiveWatch::open_owned_native(path)?;
-        Ok((OwnedArchiveInput::Watched(first), Some(observer)))
-    } else {
-        open_host(path).map(|package| (OwnedArchiveInput::Once(package), None))
-    }
-}
-
-/// Run a caller-trusted local native-plugin archive on this owning thread.
-/// Cold initializers cannot launch Wang workers in this role; put such
-/// launches in main. The checked image's capability ceiling can narrow but
-/// cannot widen through a replacement. A watched image equal to the committed
-/// archive does not restart the live root. On normal completion, owned workers are joined. This
-/// can wait for accepted finite work and does not certify TCP, FFI, host
-/// callback or caller TLS shutdown, or authorize unloading a DLL.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn run_owned_archive(path: &Path, watch: bool) -> OwnedArchiveCompletion {
-    match open_owned_initial(path, watch) {
-        Ok((first, observer)) => run_owned_initial(path, first, observer),
-        Err(error) => {
-            report(error);
-            OwnedArchiveCompletion { exit_code: 2, workers: None, watcher_joined: false }
-        }
-    }
-}
-
-/// Outcome and joined ownership boundary for an opt-in controlled Rust archive.
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Debug)]
-pub struct ControlledArchiveCompletion {
-    pub outcome: OwnedArchiveRunOutcome,
-    pub workers: Option<OwnedWorkerShutdown>,
-    pub watcher_joined: bool,
-}
-
-/// Run on the owning thread until ordinary exit or a caller stop is observed at
-/// the current root's restartable boundary. Use a fresh signal per invocation.
-/// Already accepted finite work drains unmodified, including nested callbacks
-/// that finish of their own accord. This operation grants no deadline or
-/// preemption of nested/host/foreign code and is not a native unload receipt.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn run_owned_archive_until(
-    path: &Path, watch: bool, stop: &OwnedArchiveStop,
-) -> ControlledArchiveCompletion {
-    match open_owned_initial(path, watch) {
-        Ok((first, observer)) => run_owned_initial_controlled(path, first, observer, Some(stop)),
-        Err(error) => {
-            report(error);
-            ControlledArchiveCompletion {
-                outcome: OwnedArchiveRunOutcome::Exited(2), workers: None, watcher_joined: false,
+    };
+    if let Some((stop, handle)) = watcher {
+        let _ = stop.send(());
+        if handle.join().is_err() {
+            report("WBC watcher failed".to_string());
+            if code == 0 {
+                return 5;
             }
         }
     }
+    code
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn run_owned_initial(path: &Path, first: OwnedArchiveInput, observer: Option<ArchiveWatch>) -> OwnedArchiveCompletion {
-    let result = run_owned_initial_controlled(path, first, observer, None);
-    let exit_code = match result.outcome {
-        OwnedArchiveRunOutcome::Exited(code) => code,
-        OwnedArchiveRunOutcome::StoppedByOwner => 5,
-    };
-    OwnedArchiveCompletion { exit_code, workers: result.workers, watcher_joined: result.watcher_joined }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn run_owned_initial_controlled(
-    path: &Path, first: OwnedArchiveInput, observer: Option<ArchiveWatch>, stop: Option<&OwnedArchiveStop>,
-) -> ControlledArchiveCompletion {
-    let greeting = installation_message(first.package());
-    let mut vm = Vm::new(StdHost::with_args(Vec::new()));
-    let mut stopped_by_owner = false;
-    let (mut exit_code, watcher_joined) = match first.install(&mut vm) {
-        Ok(()) => {
-            report(greeting);
-            // This returns after Vm::run's accepted graph drain (or before
-            // admission on watcher/entry failure) and after watcher join.
-            run_after_initial(path, &mut vm, observer, true, stop, |vm| {
-                let Some(stop) = stop else { return run(vm); };
-                match vm.run_owned_archive_until(stop) {
-                    Ok(OwnedArchiveRunOutcome::Exited(code)) => code,
-                    Ok(OwnedArchiveRunOutcome::StoppedByOwner) => {
-                        stopped_by_owner = true;
-                        0
-                    }
-                    Err(diagnostics) => {
-                        report(format!("runtime error: {:?}", diagnostics));
-                        4
-                    }
-                }
-            })
-        }
-        Err(failure) => {
-            let diagnostics = match failure {
-                LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
-            };
-            report(format!("load rejected: {}", wang_core::render_diagnostics(&diagnostics)));
-            // The owned cold phase refused all worker starts, including an
-            // indirect start, before a job/timer admission. No watcher was started.
-            (3, false)
+fn load_and_run(
+    path: &Path,
+    watch: bool,
+    allowed_modules: Option<&BTreeSet<String>>,
+) -> i32 {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            report(format!("{}: {error}", path.display()));
+            return 2;
         }
     };
-    let workers = vm.finish_owned_workers();
-    if !workers.is_some_and(|receipt| receipt.panicked == 0) {
-        report("owned worker shutdown did not finish normally");
-        if exit_code == 0 { exit_code = 5; }
+    if !bytes.starts_with(wang_core::hybrid::WBC_MAGIC) {
+        report("host accepts only WANGWBC1 archives".to_string());
+        return 2;
     }
-    let outcome = if stopped_by_owner && exit_code == 0 {
-        OwnedArchiveRunOutcome::StoppedByOwner
-    } else {
-        OwnedArchiveRunOutcome::Exited(exit_code)
-    };
-    ControlledArchiveCompletion { outcome, workers, watcher_joined }
+    run_wbc_archive(path, &bytes, watch, allowed_modules, None)
 }
 
-#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-mod owned_tests;
+fn load_and_run_with_policy(path: &Path, watch: bool, policy: &HostPolicy) -> i32 {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            report(format!("{}: {error}", path.display()));
+            return 2;
+        }
+    };
+    if !bytes.starts_with(wang_core::hybrid::WBC_MAGIC) {
+        report("host accepts only WANGWBC1 archives".to_string());
+        return 2;
+    }
+    run_wbc_archive(path, &bytes, watch, None, Some(policy))
+}
 
-#[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-mod hosted_archive_policy_tests;
-
-/// Install and run a `.wanglib` once.
+/// Install and run a `WANGWBC1` archive once.
 #[no_mangle]
 pub extern "C" fn wang_host_run(path: *const c_char) -> i32 {
     match path_from_c(path) {
-        Some(path) => load_and_run(&path, false),
+        Some(path) => load_and_run(&path, false, None),
         None => {
             report("null path");
             1
@@ -339,18 +227,165 @@ pub extern "C" fn wang_host_run(path: *const c_char) -> i32 {
     }
 }
 
-/// Install and run a `.wanglib`, watching the archive for whole-module
-/// replacement. The new checked program is installed in the same VM;
-/// this does not replace the containing native host library.
+/// Install and run a `WANGWBC1` archive, watching the file for whole-module
+/// replacement. Validated replacements are installed in the same VM at a
+/// statement boundary; the containing native host library is not replaced.
 #[no_mangle]
 pub extern "C" fn wang_host_run_watch(path: *const c_char) -> i32 {
     match path_from_c(path) {
-        Some(path) => load_and_run(&path, true),
+        Some(path) => load_and_run(&path, true, None),
         None => {
             report("null path");
             1
         }
     }
+}
+
+fn modules_from_c(modules: *const *const c_char, count: usize) -> Option<BTreeSet<String>> {
+    if modules.is_null() {
+        return if count == 0 { None } else { Some(BTreeSet::new()) };
+    }
+    let mut allowed = BTreeSet::new();
+    let entries = unsafe { std::slice::from_raw_parts(modules, count) };
+    for entry in entries {
+        if entry.is_null() {
+            return Some(BTreeSet::new());
+        }
+        let text = unsafe { CStr::from_ptr(*entry) }.to_string_lossy();
+        if text.is_empty() || !allowed.insert(text.into_owned()) {
+            return Some(BTreeSet::new());
+        }
+    }
+    Some(allowed)
+}
+
+/// Install and run a `WANGWBC1` archive under an explicit module/capability
+/// allow-list. A null/empty list keeps the default unrestricted host policy.
+/// Denied capabilities fail before installation and return 3.
+#[no_mangle]
+pub unsafe extern "C" fn wang_host_run_with_modules(
+    path: *const c_char,
+    modules: *const *const c_char,
+    module_count: usize,
+) -> i32 {
+    let Some(path) = path_from_c(path) else {
+        report("null path");
+        return 1;
+    };
+    let allowed = modules_from_c(modules, module_count);
+    if allowed.as_ref().is_some_and(BTreeSet::is_empty) {
+        report("invalid module allow-list".to_string());
+        return 1;
+    }
+    load_and_run(&path, false, allowed.as_ref())
+}
+
+fn profile_from_c(profile: *const c_char) -> Result<Option<String>, String> {
+    if profile.is_null() {
+        return Ok(None);
+    }
+    let text = unsafe { CStr::from_ptr(profile) }.to_string_lossy();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    if text.len() > 256 {
+        return Err("host profile name exceeds 256 bytes".into());
+    }
+    Ok(Some(text.into_owned()))
+}
+
+fn paths_from_c(paths: *const *const c_char, count: usize) -> Result<Vec<String>, String> {
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    if paths.is_null() || count > 1024 {
+        return Err("invalid host path allowlist".into());
+    }
+    let entries = unsafe { std::slice::from_raw_parts(paths, count) };
+    let mut out = Vec::with_capacity(count);
+    for entry in entries {
+        if entry.is_null() {
+            return Err("invalid host path allowlist".into());
+        }
+        let text = unsafe { CStr::from_ptr(*entry) }.to_string_lossy();
+        if text.is_empty() || text.len() > 4096 {
+            return Err("invalid host path allowlist".into());
+        }
+        out.push(text.into_owned());
+    }
+    Ok(out)
+}
+
+/// Install and run a `WANGWBC1` archive under a host manifest policy:
+/// module allow-list, optional profile name for diagnostics, and filesystem
+/// path allowlist checked against the archive's static path list. Denied
+/// capabilities/paths fail before installation and return 3.
+#[no_mangle]
+pub unsafe extern "C" fn wang_host_run_with_policy(
+    path: *const c_char,
+    modules: *const *const c_char,
+    module_count: usize,
+    profile: *const c_char,
+    paths: *const *const c_char,
+    path_count: usize,
+) -> i32 {
+    let Some(path) = path_from_c(path) else {
+        report("null path");
+        return 1;
+    };
+    let allowed = modules_from_c(modules, module_count);
+    if allowed.as_ref().is_some_and(BTreeSet::is_empty) {
+        report("invalid module allow-list".to_string());
+        return 1;
+    }
+    let profile = match profile_from_c(profile) {
+        Ok(profile) => profile,
+        Err(message) => {
+            report(message);
+            return 1;
+        }
+    };
+    let allowed_paths = match paths_from_c(paths, path_count) {
+        Ok(paths) => paths,
+        Err(message) => {
+            report(message);
+            return 1;
+        }
+    };
+    let modules = allowed.map(|set| {
+        let allow: Vec<String> = set.into_iter().collect();
+        let profiles = profile
+            .as_ref()
+            .map(|name| {
+                BTreeMap::from([(
+                    name.clone(),
+                    ModuleProfile { allow: allow.clone(), deny: Vec::new() },
+                )])
+            })
+            .unwrap_or_default();
+        ModulePolicy { allow, deny: Vec::new(), profiles }
+    });
+    let policy = HostPolicy { modules, profile, allowed_paths };
+    load_and_run_with_policy(&path, false, &policy)
+}
+
+/// Watching variant of [`wang_host_run_with_modules`].
+#[no_mangle]
+pub unsafe extern "C" fn wang_host_run_watch_with_modules(
+    path: *const c_char,
+    modules: *const *const c_char,
+    module_count: usize,
+) -> i32 {
+    let Some(path) = path_from_c(path) else {
+        report("null path");
+        return 1;
+    };
+    let allowed = modules_from_c(modules, module_count);
+    if allowed.as_ref().is_some_and(BTreeSet::is_empty) {
+        report("invalid module allow-list".to_string());
+        return 1;
+    }
+    load_and_run(&path, true, allowed.as_ref())
 }
 
 #[no_mangle]

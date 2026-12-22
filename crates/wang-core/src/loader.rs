@@ -65,15 +65,9 @@ pub fn load(project: &Project, profile: Option<&str>) -> Result<LoadedProject, V
 }
 
 /// Reproduction must never enter cache resolution, even through a path package.
+#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) fn load_local(project: &Project, profile: Option<&str>) -> Result<LoadedProject, Vec<Diagnostic>> {
     load_mode(project, profile, None, None, LoadMode::LocalOnly, None)
-}
-
-/// Ordinary archive comparison against already-installed locked Git inputs.
-pub(crate) fn load_installed_archive(
-    project: &Project, profile: Option<&str>,
-) -> Result<LoadedProject, Vec<Diagnostic>> {
-    load_mode(project, profile, None, None, LoadMode::InstalledArchive, None)
 }
 
 pub fn load_cached(
@@ -224,7 +218,6 @@ enum LoadMode {
     Ordinary,
     LocalOnly,
     StableIdentity,
-    InstalledArchive,
     ConfigSnapshot,
     LocalSnapshot,
     LocalRefactor,
@@ -329,9 +322,8 @@ fn load_mode_with_workspace_reader(
         watch_paths: Vec::new(),
         profile,
         cache,
-        locked: matches!(mode, LoadMode::StableIdentity | LoadMode::InstalledArchive)
+        locked: matches!(mode, LoadMode::StableIdentity)
             .then(HashMap::new),
-        installed_archive: mode == LoadMode::InstalledArchive,
         source_watch: failed_watch.map(|attempt| WatchLoad {
             root: root.clone(),
             attempt,
@@ -408,7 +400,6 @@ struct Loader<'a> {
     offline_leaf: Option<&'a OfflineLeafInput>,
     explicit_member_remaining: Option<usize>,
     project: &'a Project,
-    installed_archive: bool,
     modules: Vec<ModuleUnit>,
     by_path: HashMap<PathBuf, usize>,
     manifests: HashMap<PathBuf, Manifest>,
@@ -666,28 +657,6 @@ impl<'a> Loader<'a> {
                 return None;
             }
         };
-        if self.installed_archive && !canonical.starts_with(package_root) {
-            self.diagnostics.push(io_diagnostic(
-                "installed archive comparison follows only in-package file imports".into(),
-            ));
-            return None;
-        }
-        if self.installed_pin(package_root).is_some() {
-            let input = if file == canonical && file.extension().and_then(|part| part.to_str()) == Some("wang") {
-                manifest::identity_lock::installed_input_present(package_root, file)
-            } else {
-                Err("installed source must be an exact in-package .wang file".into())
-            };
-            match input {
-                Ok(true) => {}
-                other => {
-                    self.diagnostics.push(io_diagnostic(
-                        other.err().unwrap_or_else(|| "installed source disappeared".into()),
-                    ));
-                    return None;
-                }
-            }
-        }
         // A local session may follow declared path packages, each with its
         // own root. A file import or entry is not a new package grant.
         if self.local_only && self.source_watch.is_some() && !canonical.starts_with(package_root) {
@@ -798,14 +767,6 @@ impl<'a> Loader<'a> {
                 }
             }
         };
-        if let Some(pin) = self.installed_pin(package_root) {
-            if let Err(message) = manifest::identity_lock::verify_installed_input(
-                package_root, pin, &canonical, Some(text.as_bytes()),
-            ) {
-                self.diagnostics.push(io_diagnostic(message));
-                return None;
-            }
-        }
         self.load_module_source(package_root, manifest, canonical, text, is_dep, depth)
     }
 
@@ -1104,14 +1065,9 @@ impl<'a> Loader<'a> {
                         };
                         if self.local_only && ((!checked_local && dep.path.is_none())
                             || dep.git.is_some() || dep.git_package.is_some()) {
-                            let (code, action) = if self.source_watch.is_some() {
-                                ("E_CHECK_SESSION_NONLOCAL", "check")
-                            } else {
-                                ("E_VERIFY_NONLOCAL", "reproduce")
-                            };
                             self.diagnostics.push(Diagnostic::error_code(
-                                Some(source.clone()), import.span, code,
-                                format!("cannot {action} dependency `{name}`: only local path and embedded packages are supported"),
+                                Some(source.clone()), import.span, "E_CHECK_SESSION_NONLOCAL",
+                                format!("cannot check dependency `{name}`: only local path and embedded packages are supported"),
                             ));
                             continue;
                         }
@@ -1119,8 +1075,7 @@ impl<'a> Loader<'a> {
                             Ok(root) => root,
                             Err(message) => {
                                 self.diagnostics.push(if self.locked.is_some() {
-                                    let code = if self.installed_archive { "E_VERIFY_INSTALLED_LOCK" } else { "E_STABLE_SYMBOL_LOCK" };
-                                    Diagnostic::error_code(Some(source.clone()), import.span, code, message)
+                                    Diagnostic::error_code(Some(source.clone()), import.span, "E_STABLE_SYMBOL_LOCK", message)
                                 } else {
                                     Diagnostic::error(Some(source.clone()), import.span, message)
                                 });
@@ -1196,11 +1151,6 @@ impl<'a> Loader<'a> {
         Some(id)
     }
 
-    fn installed_pin(&self, root: &Path) -> Option<&manifest::identity_lock::LockedGit> {
-        self.installed_archive.then_some(())?;
-        self.locked.as_ref()?.get(root)
-    }
-
     fn validate_lock(&mut self, root: &Path) -> Result<(), String> {
         if self.explicit_members.is_some() {
             self.native_locks.insert(root.to_owned(), None);
@@ -1241,17 +1191,7 @@ impl<'a> Loader<'a> {
             self.native_locks.insert(root.to_owned(), input);
             return Ok(());
         }
-        let pin = self.installed_pin(root);
-        let present = pin.map(|_| manifest::identity_lock::installed_input_present(root, &path)).transpose()?;
         let read = manifest::read_lock(root)?;
-        if let Some(pin) = pin {
-            if present != Some(read.is_some()) {
-                return Err("installed dependency lock changed while reading".into());
-            }
-            manifest::identity_lock::verify_installed_input(
-                root, pin, &path, read.as_ref().map(|(_, text)| text.as_bytes()),
-            )?;
-        }
         let input = read.map(|(lock, text)| {
             (lock, Sha256::digest(text.as_bytes()).into())
         });
@@ -1300,30 +1240,17 @@ impl<'a> Loader<'a> {
             None
         };
         if self.locked.is_some() && dep.git_package.is_some() {
-            return Err("E_GIT_PACKAGE_SCOPE: installed archive and stable identity queries do not yet admit Git subdirectory packages".into());
+            return Err("E_GIT_PACKAGE_SCOPE: stable identity queries do not yet admit Git subdirectory packages".into());
         }
         if dep.path.is_some() && self.ordinary_pins.get(&key).is_some_and(|pin| pin.boundary.is_some()) {
             return Err(format!("E_GIT_PACKAGE_SCOPE: installed Git package cannot delegate to path dependency {name}"));
-        }
-        if self.installed_archive && (dep.path.is_some() == dep.git.is_some()
-            || (dep.path.is_some() && self.installed_pin(&key).is_some()))
-        {
-            return Err("installed archive comparison requires one Git or path declaration; an installed Git package cannot delegate to a path package".into());
         }
         if let Some(locked) = &mut self.locked {
             // A missing transitive parent lock is NOT an invitation to use
             // the application's pin as authority for that dependency.
             let (declaring, constraint) = if transitive { (parent, app) } else { (app, None) };
-            let (root, pin) = if self.installed_archive {
-                manifest::identity_lock::resolve_installed(root, name, dep, declaring, constraint)
-            } else {
-                manifest::identity_lock::resolve(root, name, dep, declaring, constraint)
-            }?;
-            if self.installed_archive && ((pin.is_some() && !locked.contains_key(&root) && self.manifests.contains_key(&root))
-                || (pin.is_none() && locked.contains_key(&root)))
-            {
-                return Err("one source root cannot be both a local path and an installed Git package".into());
-            }
+            let (root, pin) =
+                manifest::identity_lock::resolve(root, name, dep, declaring, constraint)?;
             if let Some(pin) = pin {
                 if locked.insert(root.clone(), pin.clone()).is_some_and(|previous| previous != pin) {
                     return Err(format!("conflicting locked identities for dependency {name}"));
@@ -1406,14 +1333,6 @@ impl<'a> Loader<'a> {
                 if let Some(watch) = &mut self.source_watch {
                     watch.path_manifests.insert(canonical.clone(), observed);
                 }
-                manifest
-            } else if let Some(pin) = self.installed_pin(&canonical) {
-                let path = canonical.join("wang.toml");
-                if !manifest::identity_lock::installed_input_present(&canonical, &path)? {
-                    return Err("installed dependency manifest is missing".into());
-                }
-                let (manifest, text) = Manifest::load_with_text(&canonical)?;
-                manifest::identity_lock::verify_installed_input(&canonical, pin, &path, Some(text.as_bytes()))?;
                 manifest
             } else {
                 match &mut self.source_watch {

@@ -369,7 +369,7 @@ wang clean
 | `wang run [PATH] [-w] [-- args...]` | 解释执行；`-w` 进程内热重载；`--` 后参数进入 `Os.Args()`；可直接运行 `.wanglib` 归档 | `[implemented]` |
 | `wang check [PATH] [--all]` | 只做解析 + 类型检查，打印 module/function/struct 计数；`--all` 遍历工作区成员并汇总 | `[implemented]` |
 | `wang build-bin [PATH]` | 默认 Cranelift AOT；`--backend native\|vm` 选后端；`--vm` 为 `--backend vm` 别名；`--no-plugins`、`--target <triple>` | `[implemented: core subset]`；见 §8.2 |
-| `wang build-lib [PATH]` | 打包 `.wanglib`（默认 format 2 = wanglib/2 混合 AOT 热更容器 `WANGLIB\x02`；`--format 1` 旧源码归档已废弃） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\Tour.wang -o build\tour.wanglib`，见 §8.4 |
+| `wang build-lib [PATH]` | 打包 `.wanglib`（WBC `wanglib/1` 容器 `WANGWBC1`，运行时 `wbc/1`） | `[implemented]`；探测 `target\debug\wang.exe build-lib examples\hotpatch -o build\hotpatch.wanglib`，见 §8.4 |
 | `wang build [PATH] [--all]` | 默认 `--target native` 强制 Cranelift，`--all` 遍历工作区成员并汇总 | native `[partial]`；wasm `[experimental]`，见 §8 |
 | `wang test [PATH] [FILTER] [--all]` | 收集 `@test` 函数，按 `-j/--jobs` 并发执行；`--all` 遍历工作区成员并汇总 | `[implemented]`（基础）；探测 `target\debug\wang.exe test examples\tests.wang -j 2` |
 | `wang task [NAME]` | 读取根目录 `wang.tasks.toml`，支持依赖与 `{{vars}}` 展开 | `[implemented]`（基础）；探测 `target\debug\wang.exe task --list` |
@@ -422,15 +422,15 @@ wang module verify "C:\Received\MyModule.wangtr" --content-id "<trusted-separate
 
 ## 8. 构建与交付形态
 
-> 原生构建见 [Cranelift](aot-cranelift.md)，源码归档见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出调用方请先读[迁移说明](aot.md#consumers)。
+> 原生构建见 [Cranelift](aot-cranelift.md)，WBC `.wanglib` 容器见 [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md)。旧源码导出与旧源码归档调用方请先读[迁移说明](aot.md#consumers)。
 
 ### 8.1 三种交付形态
 
 | 形态 | 说明 | 状态 |
 |---|---|---|
 | Cranelift AOT（`build-bin`，默认） | `CheckedProject` → Cranelift IR → 目标文件 → C 运行时 → 平台链接；启动不解析源码，不启动 VM | `[implemented: core subset]` |
-| VM 自包含包（`build-bin --backend vm`） | 复制 Wang 运行时，把 `.wanglib` 负载和 trailer 追加到文件尾；启动时由 VM 装载执行 | `[implemented]` |
-| `.wanglib` 库包 | **源码归档 + 解释执行**；运行期由解释器/宿主装载，用于热替换 | `[implemented]`（打包 + 装载） |
+| VM 自包含包（`build-bin --backend vm`） | 复制 Wang 运行时，把完整 `WANGWBC1` 可执行镜像和 `WANGBIN\x01` trailer 追加到文件尾；启动时由 WBC 运行时装载执行；不完整 lowering 构建期拒绝 | `[implemented]` |
+| `.wanglib` WBC 容器 | **`WANGWBC1`（`wanglib/1`，`wbc/1`）WBC 字节码 + 元数据**；运行期由 WBC 运行时/宿主解码、整代替换与导出调用；不是源码归档、不是原生静态库 | `[implemented]`（打包 + 装载；全语言 lowering 缺口见 [wbc-full-runtime-target](wbc-full-runtime-target.md)） |
 
 `build` 的原生应用从 `main` 编译可达函数，不启动 VM 解释源码；不支持的特性会构建期报错。`build-bin` 可以显式选用 VM 自包含包。
 
@@ -447,7 +447,7 @@ build\bin\Hello.exe
 wang build-bin examples/Hello.wang -o build\gateway --no-plugins
 ```
 
-旧 VM 包：
+显式 VM 包：
 
 ```text
 wang build-bin examples/Tour.wang -o build\vm --vm
@@ -477,36 +477,24 @@ wang build examples/Hello.wang --target native --mode app --no-plugins -o build/
 
 ### 8.4 `.wanglib` 打包、装载与热更语义
 
-`.wanglib` 默认是 wanglib/2 混合 AOT 热更容器（`WANGLIB\x02`，含 Cranelift 镜像与 WyABI 入口）；旧 `--format 1` 的源码归档（ABI 2 + 打包源码）仅保留兼容，已废弃并带警告。
+`.wanglib` 是 WBC `wanglib/1` 容器（`WANGWBC1`，运行时 `wbc/1`）；`--format` 选择已移除。
 
-要按命名模块策略打包，使用 `wang build . --mode lib --profile server -o build/app.wanglib`。这里的 `server` 是 `wang.toml` 中定义的 profile 名。打包与 `wang check . --profile server` 使用同一策略，归档只保存生效权限。未知 profile 或禁用模块会使打包失败，不会生成新归档或更新旁边的 `.pack.json`；原有文件不会自动撤销。旧版曾按默认策略打包指定了 profile 的工程，请按预期 profile 重新构建。省略 `--profile` 或直接调用 `wang build-lib` 仍使用默认策略。
+要按命名模块策略检查并降低，使用 `wang build . --mode lib --profile server -o build/app.wanglib`。这里的 `server` 是 `wang.toml` 中定义的 profile 名。打包与 `wang check . --profile server` 使用同一策略；`WANGWBC1` 容器以 section 9 `required_capabilities` 记录所需模块根与 `Ffi` / `NativePointer`，以 section 10 策略快照记录排序 allow 与排序裁剪 deny（显式空 profile 通过 `profiles.default` 保留），受限 VM 与 Embed 在安装前按宿主 `allowed_modules` / `allow_ffi` / `allow_native_pointer` 与归档内 profile 策略校验；容器与 sidecar 记录所选 profile 名（section 11 / `module_profile`）、静态路径清单（section 12 / `static_paths`）并在归档策略拒绝时给出 profile 名诊断；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 提供模块 allow-list 预安装准入，未传名单的默认入口保持不限制（见 [module-gating](../openspec/specs/module-gating/spec.md) M7）。未知 profile 或禁用模块会使打包失败，不会生成新归档或更新旁边的 `.pack.json`；原有文件不会自动撤销。省略 `--profile` 或直接调用 `wang build-lib` 仍使用默认策略。
 
-打包 / 装载命令对（2026-12-06 22:10 实测）：
-
-```text
-target\debug\wang.exe build-lib examples\tour.wang -o build\tour.wanglib
-target\debug\wang.exe run build\tour.wanglib
-```
-
-实测输出：
+打包 / 装载命令对（WBC 路径）：
 
 ```text
-wanglib: wrote ...tour.wanglib (1 module(s), 1 KB)
-[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)
-Player(Neko, hp=100)
-list len=5
-wang score=100 hasGo=true
-set len=2 hasA=true
-queue front=1 len=2
-json name=wang stars=5
-yaml engine=wang
+target\debug\wang.exe build-lib examples\hotpatch -o build\hotpatch.wanglib
 ```
+
+`build-lib` stdout 首行为 `wanglib (wanglib/1 WBC program container, WANGWBC1; runtime wbc/1): wrote ...` 与 lowered/aot-only/skipped 统计，并写 `hotpatch.pack.json`（`archive_format=1`、`archive=wanglib/1`、`runtime=wbc/1`、`target=wanglib-server`）。`build-lib` 产出 WBC 库归档（不导出 `main`）；需要 CLI 执行的 WBC 可执行包使用 `build-bin --backend vm`，含 `main` 的 WBC 可执行归档运行输出 `server room-42 generation=1`。旧 `WANGLIB\x01` 源码归档与 `--format` 选择已移除，旧魔数在装载前被拒绝。
 
 热更语义：
 
-- 热更时**卸载旧模块集合、装载新模块集合，新代码完全接管**。
-- 热更**不做** C# partial 式局部替换；不存在新旧同名类型在同一运行期共存的情况。旧模块对象在卸载边界按所有权规则处置，不允许悬挂引用进入新模块。
-- 装载 / 替换被拒绝时保留旧模块集合，诊断为 `[wanglib] reload rejected: <原因>`，旧代码继续运行，不进入半新半旧状态。
+- 热更时**整代 WBC 模块替换**：容器校验通过后以严格递增 generation 改绑方法槽，新代导出完全接管；旧代仅归档供在途帧退出前完成旧调用。
+- 热更**不做** C# partial 式局部替换；同名类型不在同一代共存。兼容 `hot var` 按 `(module, name)` 与精确 `RegType` 复制旧值；WBC 路径不执行源码 VM 的字段级 schema 迁移。
+- 装载 / 替换被拒绝时保留旧代、热状态与旧方法表，诊断形如 `[wanglib] WBC reload rejected: <原因>` 或 `[wang] WBC hot-swap rejected: <诊断>`，旧代码继续运行，不进入半新半旧状态。
+- 签名下载更新走 `wang_core::hybrid::update`（Ed25519 封套 + 严格 WBC/目标/ABI/防回滚 admission；feature `publisher-archives`，生产信任提供者/受保护会话已落地；本机/模拟器/Kiri 验收即可，物理设备另计）。
 - 异步状态不跨越模块版本边界（见 [`../openspec/specs/async-await/spec.md`](../openspec/specs/async-await/spec.md)）。
 
 ### 8.5 构建入口命令
@@ -514,13 +502,11 @@ yaml engine=wang
 | 命令 | 形态 | 状态 |
 |---|---|---|
 | `wang build-bin` | 默认或 `--backend native` 严格使用 Cranelift，失败不回退；自包含解释器包显式选 `--backend vm` 或 `--vm`。旧 `--backend auto` 被拒绝 | `[implemented: core subset]` |
-| `wang build-lib` | `.wanglib` 热更容器（默认 wanglib/2 混合 AOT；旧 source archive 已废弃） | `[implemented]` |
+| `wang build-lib` | `.wanglib` WBC 容器（`WANGWBC1` / `wanglib/1` / `wbc/1`；旧 source archive 与 `--format` 已移除） | `[implemented]`（server 可含 lowering 缺口；android/ios 要求完整 WBC） |
 | `wang build` | `native` 为默认，强制 Cranelift；`wasm` 生成浏览器包 | native `[partial]`；wasm `[experimental]` |
 
 ### 归档与原生产物的版本
 
-源清单的 package.version 保存在归档与二进制清单的 package_version 中。
-旧归档的 version 字段始终表示打包工具链版本；缺少 package_version 的旧归档仍可读取。
-二进制清单另外有 compiler_version。ABI/target 校验独立于这两个版本字段，版本元数据不等于签名。
+源清单的 package.version 保存在 `.pack.json` / `wang.pack.json` sidecar 的 `package_version` 中，`compiler_version` 记录工具链版本；`WANGWBC1` 容器本身不携带包名/版本/源码归档 JSON 头，WyABI/target 校验独立于这些版本字段，版本元数据不等于签名。旧 `WANGLIB\x01/\x02` 源码归档的 `version` 字段与读取兼容已随格式移除。
 
 源码与归档都允许最多 64 个正在装载的嵌套模块（含入口）。已装载的循环回引和兄弟模块不会额外累计层数；超过上限的源码在打包前诊断。

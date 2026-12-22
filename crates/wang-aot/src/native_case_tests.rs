@@ -534,6 +534,7 @@ fn materialized_text_cleanup_is_exact_on_recoverable_native_failure_and_fallthro
         }
         @Test fn release_text() {
             let borrowed = "keeper";
+            let keeper_alias = borrowed;
             "prefix{rhs(true)}";
             "left" + rhs(true);
             "compare" == rhs(true);
@@ -589,6 +590,7 @@ fn string_queries_release_only_the_owned_receiver_on_checked_rhs_failure() {
             }}
             @Test fn release_receiver() {{
                 let borrowed = "keeper";
+                let keeper_alias = borrowed;
                 "owned".{method}(rhs(true));
                 borrowed.{method}(rhs(true));
                 "direct".{method}("needle");

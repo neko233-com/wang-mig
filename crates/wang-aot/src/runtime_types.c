@@ -149,6 +149,7 @@ typedef struct WangSeq {
 typedef struct WangMapEntry {
     slot_t key;
     slot_t val;
+    int64_t owned_key; /* 1 when key is a map-owned cloned TWangStr */
 } WangMapEntry;
 
 typedef struct WangMap {
@@ -156,6 +157,11 @@ typedef struct WangMap {
     int64_t len;
     int64_t cap;
     WangMapEntry *entries;
+    /* Open-addressing index into entries (entry index + 1, 0 = empty).
+     * Entries stay dense and in insertion order for Keys/Values/JSON order. */
+    slot_t *index;
+    int64_t index_cap;
+    int64_t key_tag;
 } WangMap;
 
 /* JSON value kinds (slot classification). */
@@ -329,6 +335,17 @@ void wang_list_push(int64_t h, slot_t slot) {
     }
     t_seq_grow(s);
     s->items[s->len++] = slot;
+}
+
+void wang_list_free(int64_t h) {
+    WangSeq *s = (WangSeq *)(intptr_t)h;
+    if (s == 0) {
+        return;
+    }
+    if (s->items != 0) {
+        t_free(s->items);
+    }
+    t_free(s);
 }
 
 void wang_list_clear(int64_t h) {
@@ -745,6 +762,37 @@ void wang_list_add_range(int64_t h, int64_t other) {
 /* map                                                                 */
 /* ------------------------------------------------------------------ */
 
+static TWangStr *t_wstr_new(const char *src, int64_t len);
+
+static uint64_t t_map_hash(slot_t key, int64_t tag) {
+    uint64_t x;
+    if (tag == 1) {
+        const TWangStr *s = (const TWangStr *)(intptr_t)key;
+        uint64_t h = 1469598103934665603ULL;
+        if (s != 0) {
+            for (t_u64 i = 0; i < s->len; ++i) {
+                h ^= (uint64_t)(unsigned char)s->data[i];
+                h *= 1099511628211ULL;
+            }
+        }
+        return h;
+    }
+    if (tag == 3) {
+        union { slot_t bits; double value; } v;
+        v.bits = key;
+        if (v.value == 0.0) {
+            return 0x9e3779b97f4a7c15ULL;
+        }
+    }
+    x = (uint64_t)key;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
 int64_t wang_map_new(void) {
     WangMap *m = (WangMap *)t_alloc(sizeof(WangMap));
     if (m == 0) {
@@ -760,18 +808,106 @@ int64_t wang_map_new(void) {
     for (int64_t i = 0; i < 8; ++i) {
         m->entries[i].key = 0;
         m->entries[i].val = 0;
+        m->entries[i].owned_key = 0;
     }
 #endif
+    m->index = 0;
+    m->index_cap = 0;
+    m->key_tag = 0;
     return (int64_t)(intptr_t)m;
 }
 
-static int t_map_find(WangMap *m, slot_t key, int64_t tag) {
+static void t_map_rehash(WangMap *m, int64_t new_cap) {
+    slot_t *table = (slot_t *)t_alloc((t_u64)new_cap * sizeof(slot_t));
+    if (table == 0) {
+        wang_fail("collection allocation failed", 28);
+        return;
+    }
+    for (int64_t i = 0; i < new_cap; ++i) {
+        table[i] = 0;
+    }
+    slot_t *old = m->index;
+    m->index = table;
+    m->index_cap = new_cap;
+    uint64_t mask = (uint64_t)(new_cap - 1);
     for (int64_t i = 0; i < m->len; ++i) {
-        if (t_slot_eq(m->entries[i].key, key, tag)) {
-            return (int)i;
+        uint64_t pos = t_map_hash(m->entries[i].key, m->key_tag) & mask;
+        while (m->index[pos] != 0) {
+            pos = (pos + 1) & mask;
         }
+        m->index[pos] = i + 1;
+    }
+    if (old != 0) {
+        t_free(old);
+    }
+}
+
+static int t_map_find(WangMap *m, slot_t key, int64_t tag) {
+    if (m->len == 0 || m->index == 0 || m->index_cap == 0) {
+        return -1;
+    }
+    uint64_t mask = (uint64_t)(m->index_cap - 1);
+    uint64_t pos = t_map_hash(key, tag) & mask;
+    for (int64_t probes = 0; probes < m->index_cap; ++probes) {
+        slot_t slot = m->index[pos];
+        if (slot == 0) {
+            return -1;
+        }
+        int64_t idx = slot - 1;
+        if (idx >= 0 && idx < m->len && t_slot_eq(m->entries[idx].key, key, tag)) {
+            return (int)idx;
+        }
+        pos = (pos + 1) & mask;
     }
     return -1;
+}
+
+static void t_map_index_add(WangMap *m, int64_t idx) {
+    if (m->index == 0 || m->index_cap == 0) {
+        t_map_rehash(m, 16);
+        return;
+    }
+    if (m->len * 10 >= m->index_cap * 7) {
+        t_map_rehash(m, m->index_cap * 2);
+        return;
+    }
+    uint64_t mask = (uint64_t)(m->index_cap - 1);
+    uint64_t pos = t_map_hash(m->entries[idx].key, m->key_tag) & mask;
+    while (m->index[pos] != 0) {
+        pos = (pos + 1) & mask;
+    }
+    m->index[pos] = idx + 1;
+}
+
+static WangMapEntry *t_map_grow(WangMap *m);
+
+static int64_t t_map_insert_full(WangMap *m, slot_t key, slot_t val, int64_t tag, int64_t owned_key) {
+    t_map_grow(m);
+    int64_t idx = m->len;
+    m->entries[idx].key = key;
+    m->entries[idx].val = val;
+    m->entries[idx].owned_key = owned_key;
+    if (m->len == 0) {
+        m->key_tag = tag;
+    }
+    ++m->len;
+    t_map_index_add(m, idx);
+    return idx;
+}
+
+static int64_t t_map_insert(WangMap *m, slot_t key, slot_t val, int64_t tag) {
+    return t_map_insert_full(m, key, val, tag, 0);
+}
+
+static void t_map_free_key(WangMapEntry *entry) {
+    if (entry->owned_key && entry->key != 0) {
+        TWangStr *s = (TWangStr *)(intptr_t)entry->key;
+        if (s->data != 0) {
+            t_free(s->data);
+        }
+        t_free(s);
+        entry->owned_key = 0;
+    }
 }
 
 static WangMapEntry *t_map_grow(WangMap *m) {
@@ -810,10 +946,28 @@ void wang_map_set(int64_t h, slot_t key, slot_t val, int64_t tag) {
         m->entries[hit].val = val;
         return;
     }
-    t_map_grow(m);
-    m->entries[m->len].key = key;
-    m->entries[m->len].val = val;
-    ++m->len;
+    (void)t_map_insert(m, key, val, tag);
+}
+
+/* Codegen Map.Set entry point: string keys are copied into map-owned storage
+ * so a caller's local string can be released at lexical scope exit. */
+void wang_map_set_copy(int64_t h, slot_t key, slot_t val, int64_t tag) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return;
+    }
+    int hit = t_map_find(m, key, tag);
+    if (hit >= 0) {
+        m->entries[hit].val = val;
+        return;
+    }
+    if (tag == 1 && key != 0) {
+        const TWangStr *src = (const TWangStr *)(intptr_t)key;
+        TWangStr *copy = t_wstr_new(src->data, (int64_t)src->len);
+        (void)t_map_insert_full(m, (slot_t)(intptr_t)copy, val, tag, 1);
+        return;
+    }
+    (void)t_map_insert_full(m, key, val, tag, 0);
 }
 
 slot_t wang_map_get(int64_t h, slot_t key, int64_t tag) {
@@ -831,9 +985,38 @@ slot_t wang_map_get_or(int64_t h, slot_t key, int64_t tag, slot_t fallback) {
     return hit >= 0 ? m->entries[hit].val : fallback;
 }
 
+void wang_map_free(int64_t h) {
+    WangMap *m = (WangMap *)(intptr_t)h;
+    if (m == 0) {
+        return;
+    }
+    if (m->entries != 0) {
+        for (int64_t i = 0; i < m->len; ++i) {
+            t_map_free_key(&m->entries[i]);
+        }
+        t_free(m->entries);
+    }
+    if (m->index != 0) {
+        t_free(m->index);
+    }
+    t_free(m);
+}
+
 void wang_map_clear(int64_t h) {
     WangMap *m = (WangMap *)(intptr_t)h;
-    if (m) m->len = 0;
+    if (m == 0) {
+        return;
+    }
+    for (int64_t i = 0; i < m->len; ++i) {
+        t_map_free_key(&m->entries[i]);
+    }
+    m->len = 0;
+    m->key_tag = 0;
+    if (m->index != 0) {
+        for (int64_t i = 0; i < m->index_cap; ++i) {
+            m->index[i] = 0;
+        }
+    }
 }
 
 int64_t wang_map_has(int64_t h, slot_t key, int64_t tag) {
@@ -854,10 +1037,24 @@ slot_t wang_map_remove(int64_t h, slot_t key, int64_t tag) {
         return 0;
     }
     slot_t out = m->entries[hit].val;
+    t_map_free_key(&m->entries[hit]);
     for (int64_t j = hit; j + 1 < m->len; ++j) {
         m->entries[j] = m->entries[j + 1];
     }
     --m->len;
+    if (m->index != 0) {
+        for (int64_t i = 0; i < m->index_cap; ++i) {
+            m->index[i] = 0;
+        }
+        uint64_t mask = (uint64_t)(m->index_cap - 1);
+        for (int64_t i = 0; i < m->len; ++i) {
+            uint64_t pos = t_map_hash(m->entries[i].key, m->key_tag) & mask;
+            while (m->index[pos] != 0) {
+                pos = (pos + 1) & mask;
+            }
+            m->index[pos] = i + 1;
+        }
+    }
     return out;
 }
 
@@ -873,7 +1070,15 @@ static int64_t t_map_snapshot(int64_t h, int values) {
         return list;
     }
     for (int64_t i = 0; i < m->len; ++i) {
-        wang_list_push(list, values ? m->entries[i].val : m->entries[i].key);
+        if (values) {
+            wang_list_push(list, m->entries[i].val);
+        } else if (m->entries[i].owned_key && m->entries[i].key != 0) {
+            const TWangStr *src = (const TWangStr *)(intptr_t)m->entries[i].key;
+            TWangStr *copy = t_wstr_new(src->data, (int64_t)src->len);
+            wang_list_push(list, (slot_t)(intptr_t)copy);
+        } else {
+            wang_list_push(list, m->entries[i].key);
+        }
     }
     return list;
 }
@@ -1967,12 +2172,9 @@ static slot_t t_json_snapshot(slot_t value) {
         case T_JSON_OBJECT: {
             WangMap *m = (WangMap *)(intptr_t)value;
             slot_t copy = wang_map_new();
-            WangMap *out = (WangMap *)(intptr_t)copy;
             for (int64_t i = 0; i < m->len; ++i) {
-                t_map_grow(out);
-                out->entries[i].key = m->entries[i].key;
-                out->entries[i].val = t_json_snapshot(m->entries[i].val);
-                ++out->len;
+                wang_map_set(copy, m->entries[i].key,
+                             t_json_snapshot(m->entries[i].val), 1);
             }
             return copy;
         }
@@ -2098,10 +2300,8 @@ void wang_json_write(int64_t op, slot_t root, slot_t key, slot_t value) {
             WangMap *m = (WangMap *)(intptr_t)*dst;
             int64_t pos = t_map_find(m, (slot_t)(intptr_t)&part.key, 1);
             if (pos < 0) {
-                t_map_grow(m);
-                pos = m->len++;
-                m->entries[pos].key = (slot_t)(intptr_t)t_wstr_new(part.key.data, part.key.len);
-                m->entries[pos].val = 0;
+                slot_t key = (slot_t)(intptr_t)t_wstr_new(part.key.data, part.key.len);
+                pos = t_map_insert(m, key, 0, 1);
             }
             dst = &m->entries[pos].val;
         }

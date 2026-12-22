@@ -1,7 +1,7 @@
 # 正式语言缺口执行顺序（2026-12-20）
 
 范围：除长稳（72h/168h soak、1000 次热更等）外的全部正式语言缺口。
-约束：`main` 共享工作树；分阶段 commit + push；无 legacy 包袱；不假签收；外部真机/GPU/Windows 门禁不可用时明确记录 blocked。
+约束：`main` 共享工作树；分阶段 commit + push；无 legacy 包袱；不假签收；不要求外部真机/付费设备；本机/Kiri/Simulator/Emulator 可复现即验收，只有凭据缺失时记录可选项。
 判定基线：`PLAN.md` §2 契约表 + §8 G1–G4 + §5 H01/H02。
 
 ## 执行顺序（按可落地收益排序）
@@ -72,7 +72,7 @@
 - 定向回归：`scoped_task_contract` 8/8、`task_executor_parity` 2/2、`hot_transactions` 4/4、`hotswap` 2/2、`numeric_failure_edges` 6/6、`capability_ffi_gate` 7/7、`f4_hot_publication` 2/2、`hot_handle_reload` 3/3、`hot_entry_recovery` 2/2、`hot_pod_state` 1/1；CLI `archive_interface` 27/27、`resumable_task_parity` 5/5 及相关任务测试通过；`wang-aot` `class_weak_option_uses_one_private_handle_without_wrapper` 1/1。
 - B6 可验门禁：`verify-conformance.ps1` VM `-j 1/-j 4` 各 **51968 passed**；native `-j 1` **51968 passed**、`-j 4` **51968 passed**（`build/ci/verify-conformance-full.out`）；`generate-conformance.ps1 -Check` 83 groups/51968 cases；`check-readmes.ps1` 通过 14 editions/182 switches；`check-capability-docs.ps1` 修正契约数 24 后通过（memory scope 与实际 Strict 默认一致）。
 - 全量测试目录：`wang test tests --strict -j 4` VM **52409 passed / 0 failed**；`--native --strict -j 4` **52395 passed / 0 failed / 6 unsupported**（6 项为 `packed float32 lists require a checked synchronous Win64 frame`，Linux 平台不支持，不冒充通过）。hot/archive 定向套件 20 个测试二进制全部通过（Linux 上 Windows cfg 组为 0 tests）。
-- 仍未完成（不计通过）：B3 `Task<Class>` 类型化任务与任务观察者/调度引用回收；B4 热更 D07/D08；B5 任意 FFI 边界与浮点全量金向量；B6 Windows 正式门禁/MSI、H02 Kiri 超饱和、真机 GPU、macOS/iOS/Android、真实 HTTPS 包源。按用户口径取消 Wang 的 static musl 概念门禁。
+- 仍未完成（不计通过）：B3 `Task<Class>` 类型化任务与任务观察者/调度引用回收；B4 热更 D07/D08；B5 任意 FFI 边界与浮点全量金向量；B6 Windows 正式门禁/MSI、H02 Kiri 超饱和、真机 GPU、macOS/iOS/Android、真实 HTTPS 包源。按用户口径取消 Wang 的 static musl 概念门禁；物理真机/商店签名也不作为门禁，本机/Kiri/模拟器证据即可。
 
 ## 不签收/阻塞口径
 - 未实跑的外部项（Windows 原生/MSI、macOS、真机 GPU、iOS/Android、Kiri cgroup2、真实 HTTPS/CDN、72h/168h soak、1000 次热更）保持 blocked/planned，不算通过。

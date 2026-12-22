@@ -76,28 +76,28 @@ fn same_key_live_publication_respects_watcher_and_rebuilds_the_private_program()
         vm.run_function(0, "fixed", vec![]).unwrap(),
         Value::Int(3)
     ));
-    assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(sink.snapshot().register_calls, 2);
     let watch = vm.reload_slot();
     assert!(matches!(
         vm.run_function(0, "increase", vec![Value::Int(20)])
             .unwrap(),
         Value::Int(21)
     ));
-    assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(sink.snapshot().register_calls, 2);
     let newer = source.replace("n + 1", "n + 2");
     let new_program = build_sources("main.wang", &[("main.wang".into(), newer)]).unwrap();
     Vm::<BufferHost>::publish_reload(&watch, new_program);
     assert_eq!(vm.run().unwrap(), 0);
     assert_eq!(vm.reload_count, 1);
     assert_eq!(vm.host().out, "22\n");
-    assert_eq!(sink.snapshot().register_calls, 1);
+    assert_eq!(sink.snapshot().register_calls, 2);
     drop(watch);
     assert!(matches!(
         vm.run_function(0, "increase", vec![Value::Int(10)])
             .unwrap(),
         Value::Int(12)
     ));
-    assert_eq!(sink.snapshot().register_calls, 2);
+    assert_eq!(sink.snapshot().register_calls, 3);
 }
 
 #[test]
@@ -628,7 +628,9 @@ fn exact_fixed_width_negation_dispatches_with_wrapping_and_one_operand_call() {
         let calls = graph.instructions().iter().filter(|op| matches!(op, ScalarRegisterOp::Call { .. })).count();
         assert_eq!(calls, usize::from(name == "neg_once"));
     }
-    assert!(checked_scalar_register_graph(&project, &project.functions["m0::neg_literal_i8"]).is_none());
+    // The bare signed literal chain now narrows through the same checked
+    // fixed-width register operation as the parameter cases.
+    assert!(checked_scalar_register_graph(&project, &project.functions["m0::neg_literal_i8"]).is_some());
 
     let sink = AnalysisSink::new();
     let mut vm = Vm::new(BufferHost::new());
@@ -639,7 +641,7 @@ fn exact_fixed_width_negation_dispatches_with_wrapping_and_one_operand_call() {
         "-128\n-32768\n-2147483648\n255\n32768\n4294967295\n",
         "0\n1\n18446744073709551615\n-32768\n-32768\n-128\n"
     ));
-    assert_eq!(sink.snapshot().register_calls, 10);
+    assert_eq!(sink.snapshot().register_calls, 11);
 
     let controls = r#"
         fn wide(n: int8) -> int64 { return -n; }
@@ -647,10 +649,14 @@ fn exact_fixed_width_negation_dispatches_with_wrapping_and_one_operand_call() {
         fn erased(n: int8) -> any { let value: int8 = -n; return value; }
     "#;
     let project = build_sources("main.wang", &[("main.wang".into(), controls.into())]).unwrap();
-    for name in ["wide", "floating", "erased"] {
+    for name in ["wide", "erased"] {
         assert!(checked_scalar_register_graph(&project, &project.functions[&format!("m0::{name}")]).is_none(),
             "{name}: unsupported contextual negation must not acquire register lowering");
     }
+    assert!(
+        checked_scalar_register_graph(&project, &project.functions["m0::floating"]).is_some(),
+        "float64 unary negation uses exact F64 register lowering"
+    );
     let literal = "fn wrong() -> uint8 { return -1; }";
     let errors = build_sources("main.wang", &[("main.wang".into(), literal.into())]).unwrap_err();
     assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_INT_LITERAL_RANGE")

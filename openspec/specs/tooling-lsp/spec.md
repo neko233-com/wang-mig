@@ -40,7 +40,7 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 | `wang script` | `-e`、`-f`、`--each`、`--check`、`--profile`、`--error-format`、`-- args...` | [implemented] | 见 R9，独立语句入口与逐行模式 |
 | `wang check [PATH]` | — | [implemented] | `cmd_check`，打印 module/function/struct 计数 |
 | `wang build-bin [PATH]` | `-o`、`--mode server\|app`、`--backend native\|vm`、`--target`、`--runtime`、`--no-plugins`、`--prune` | [implemented] | `cmd_build_bin`；严格 native 调用 Cranelift，vm 生成自包含包。默认严格 native；包括工具链失败在内的任何原生错误均不得生成 VM 包。VM 仅能显式选择，`--runtime` 仅用于此模式。 |
-| `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios` | [implemented] | `cmd_build_lib` → `wanglib::pack_for` 产出带 target 头的 `.wanglib` 源码归档（非二进制），可被 `wang run` 装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
+| `wang build-lib [PATH]` | `-o`、`--target server\|android\|ios`、`--provenance` | [implemented] | `cmd_build_lib` → `hybrid::build_lib2` 产出带 target 标签的 `WANGWBC1` 容器（`wanglib/1`，运行时 `wbc/1`）与 `.pack.json` sidecar（非源码归档、非原生静态库），可被 `wang run` / 宿主 / Embed 的 WBC 运行时解码装载（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R2/R3） |
 | `wang build [PATH]` | `--target native\|wasm`、`-o`、`--mode server\|app\|lib`、`--all` | 原生 [implemented]，Wasm [experimental] | 原生程序使用严格 Cranelift，`--mode lib` 等价 `build-lib`；见[构建模式](../build-profiles/spec.md)。 |
 | `wang test [PATH] [FILTER]` | `-j/--jobs`（默认 4）、`-v` | [partial] | 见 testing-runner R1–R4 |
 | `wang task [NAME]` | `--list`、`-- args` | [partial] | 见 task-runner R1–R6 |
@@ -215,17 +215,17 @@ The shared formatter MUST preserve the original bytes of an ordinary, interpolat
 
 ### Requirement: R13-archive-run-jsonl — 单次归档运行的 JSONL 诊断
 
-非监视的 `wang run app.wanglib --error-format json` MUST 保留常规归档验证、程序参数、输出与显式退出码，并以既有 JSONL 诊断代替 CLI 的安装提示和文本错误尾行。
+非监视的 `wang run app.wanglib --error-format json` MUST 保留常规 WBC 容器验证（`WANGWBC1` 魔数、ABI/target/摘要/镜像/程序/栈图/slab）、程序参数、输出与显式退出码，并以既有 JSONL 诊断代替文本错误尾行。旧 `WANGLIB` 源码归档不在支持范围，按打开错误报告。
 
 #### Scenario: 归档尚未成功打开
 
-- **WHEN** 显式请求 JSON 诊断且归档打开或验证失败
-- **THEN** CLI 退出 1，将现有打开错误作为一条无定位的 JSON 诊断输出，不附加安装提示或文本尾行
+- **WHEN** 显式请求 JSON 诊断且归档缺失、非 `WANGWBC1`（含旧 `WANGLIB` 魔数）或 WBC 校验失败
+- **THEN** CLI 退出 1，将现有打开/校验错误作为一条无定位的 JSON 诊断输出（`file` / `line` / `column` / `end_line` / `end_column` 为 `null`），不附加文本错误尾行
 
 #### Scenario: 成功打开后初始化或执行失败
 
-- **WHEN** VM 在全局初始化或入口执行期间返回诊断
-- **THEN** CLI 退出 1，在 stderr 上逐条保留其原有的归档内文件名、起止行列和调用栈注释
+- **WHEN** WBC 运行时在全局初始化或入口执行期间返回错误
+- **THEN** CLI 退出 1，在 stderr 上以 JSON 诊断保留错误消息（当前 WBC 程序错误为无源码位置消息，不合成归档内文件名/行列或调用栈注释）
 - **AND** 此前程序写出的 stdout 保持原样
 
 #### Scenario: 正常返回有别于运行错误

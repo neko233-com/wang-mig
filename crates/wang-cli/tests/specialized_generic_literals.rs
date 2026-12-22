@@ -35,13 +35,13 @@ fn run(exe: impl AsRef<Path>, root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn contextual_generic_literals_match_source_archive_and_default_win64_pe() {
+fn contextual_generic_literals_match_wbc_archive_and_default_win64_pe() {
     let scratch = Scratch(support::exclusive_temp_dir("checked-generic-literals"));
     let root = &scratch.0;
     let wang = env!("CARGO_BIN_EXE_wang");
     fs::write(root.join("main.wang"), FIXTURE).unwrap();
 
-    let archive = support::build_archive(root, "main.wang");
+    let archive = support::wbc_archive(root, "main.wang", "app.wanglib");
     let build = run(wang, root, &["build-bin", "main.wang", "--no-plugins", "-o", "native"]);
     assert!(build.status.success(), "{build:?}");
     let native = root.join("native");
@@ -59,7 +59,7 @@ fn contextual_generic_literals_match_source_archive_and_default_win64_pe() {
     ] {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, EXPECTED);
-        assert!(support::app_stderr(&output.stderr, archive).is_empty(), "{output:?}");
+        assert!(output.stderr.as_slice().is_empty(), "{output:?}");
     }
 }
 

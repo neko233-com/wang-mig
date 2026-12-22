@@ -163,8 +163,15 @@ fn literal_bool_selection_uses_shared_loop_and_keeps_possible_guard_effects() {
         ScalarRegisterOp::Call { .. } | ScalarRegisterOp::If { .. }
         | ScalarRegisterOp::Binary { operator: BinOp::Div, .. }
     )));
-    assert!(checked_scalar_register_graph(&project, &project.functions["m0::dynamic"]).is_none(),
-        "an eligible unknown guard must keep the global-reading arm and existing fallback");
+    let dynamic = checked_scalar_register_graph(&project, &project.functions["m0::dynamic"])
+        .expect("dynamic guard lowers to a verified scalar graph");
+    let dynamic_ops = dynamic.instructions();
+    assert!(dynamic_ops.iter().any(|op| matches!(op, ScalarRegisterOp::GlobalGet { .. })),
+        "dynamic guard must keep its global-reading arm");
+    assert!(dynamic_ops.iter().any(|op| matches!(op, ScalarRegisterOp::Call { .. })),
+        "dynamic guard must keep its short-circuit call");
+    assert!(dynamic_ops.iter().any(|op| matches!(op, ScalarRegisterOp::If { .. })),
+        "dynamic guard must keep its conditional fallback");
 
     let mut vm = Vm::new(BufferHost::new());
     let stats = AnalysisSink::new();

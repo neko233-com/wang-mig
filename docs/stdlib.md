@@ -124,20 +124,20 @@ fn main() {
 
 ## 0. 可用性约定
 
-- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。容器方法在 native / wasm 均可用；运行时无 `gc` 命名空间（收集器已拆，见 §14）。
+- **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。容器方法在 native / wasm 均可用；运行时不提供 `gc` 命名空间或收集器 API（见 §14）。
 - `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。`Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify/AsI64/AsF64/AsBool/AsString` 提供保序模型，键按字面量访问。Windows x64 native [partial]，浮点最短往返和大整数范围不保证，见 [JSON](./json.md)。
 - 返回列中的 `int64` / `float64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
 
 ## 0.1 内置官方包
 
-以下包编译进编译器与 VM，`import` 即用，**不需要 `wang.toml` 依赖**，解释器 / native AOT / Wasm / `.wanglib` 共用同一份 Wang 源码：
+以下包编译进编译器与 VM，`import` 即用，**不需要 `wang.toml` 依赖**，源码 VM / WBC 运行时 / native AOT / Wasm 共用同一份 Wang 源码：
 
 | 包 | 导入 | 说明 | 文档 |
 |---|---|---|---|
 | bigint | `import bigint;` | 任意精度整数与进制转换（已写待验） | [bigint.md](./bigint.md) |
 | decimal | `import decimal;` | 精确小数与舍入策略（已写待验） | [decimal.md](./decimal.md) |
 | binary | `import binary;` | 大小端定宽字段、全宽 uint64、ZigZag、无符号变长整数和重叠复制（已写待验） | [binary.md](./binary.md) |
-| binary_float | `import binary_float;` | 显式大小端 binary16/binary32/binary64 数值读写；Windows x64 源码 VM、归档和原生已验证 | [binary-float.md](./binary-float.md) |
+| binary_float | `import binary_float;` | 显式大小端 binary16/binary32/binary64 数值读写；Windows x64 源码 VM 和原生已验证；WBC 归档覆盖按 `WANGWBC1` 套件核对 | [binary-float.md](./binary-float.md) |
 | framing | `import framing;` | 三种长度前缀、帧上限与分块解码（已写待验） | [framing.md](./framing.md) |
 | baseenc | `import baseenc;` | Base32 / Base32hex / Base64 / Base64URL 严格字节编解码（已写待验） | [baseenc.md](./baseenc.md) |
 | checksum | `import checksum;` | CRC-32、CRC-32C、Adler-32 与分块合并（已写待验） | [checksum.md](./checksum.md) |
@@ -249,7 +249,7 @@ fn main() {
 
 ## 4.1 `ptr` 原生内存（FFI 配套）
 
-> 仅用于 `extern "dll"` 绑定与 COM 出参；指针不被 GC 移动或回收，分配缓冲必须配对 `Ptr.Free`。语义与错误文本见 [`ffi.md`](./ffi.md) §4/§5。
+> 仅用于 `extern "dll"` 绑定与 COM 出参；语言运行时无 GC，不扫描/移动/回收指针，分配缓冲必须配对 `Ptr.Free`。语义与错误文本见 [`ffi.md`](./ffi.md) §4/§5。
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -782,7 +782,7 @@ fn main() {
 
 ## 14. 内存回收（引用计数，无收集器）
 
-容器/对象经 `Rc<RefCell<..>>` 引用计数管理：无环垃圾在最后一个强引用释放时即时析构。S0 已拆除 trial-deletion 循环收集器、4096 次分配阈值自动清扫与 `gc.collect` 内置函数；源码调用 `gc.collect()` 在 check 阶段按未知内置报错。互相引用形成的环是**设计内泄漏**，存活至进程结束；环策略（弱引用 / 帧 arena / 所有权检查）属后续切片。
+容器/对象经 `Rc<RefCell<..>>` 引用计数管理：无环对象在最后一个强引用释放时即时析构。Wang 不提供 tracing GC、mark-sweep、stop-the-world 或 `gc.collect` API；互相引用形成的环是**设计内泄漏**，存活至进程结束，需要用 `weak<T>` / 帧 arena / 所有权检查断环。
 
 ```wang
 class Node {
@@ -806,7 +806,7 @@ fn main() {
 }
 ```
 
-实测 `wang run examples/gc.wang` 输出：
+实测 `wang run examples/MemoryModel.wang` 输出：
 
 ```text
 reachable children=1
@@ -829,7 +829,7 @@ fn main() {
 }
 ```
 
-两者返回 36 字符小写字符串。源码和归档 VM 使用进程内 `random_u64()`。默认 Win64 自链接的独立程序每次向系统申请随机字节；调用失败会报告 `uuid: system random source unavailable` 并停止，不返回固定值。其他原生目标需单独验收。
+两者返回 36 字符小写字符串。源码 VM 与 WBC 运行时使用进程内 `random_u64()`。默认 Win64 自链接的独立程序每次向系统申请随机字节；调用失败会报告 `uuid: system random source unavailable` 并停止，不返回固定值。其他原生目标需单独验收。
 
 v7 的前缀取墙钟毫秒数的低 48 位。同一毫秒内顺序不固定，校时也可能造成倒退。两者都不保证唯一或密码学安全，不用于密钥、令牌或其他安全敏感标识。已有程序需用更新后的工具链重新构建，已保存的标识不会自动改写。
 

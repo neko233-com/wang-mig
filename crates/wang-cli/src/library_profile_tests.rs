@@ -1,6 +1,7 @@
 //! Exercise both CLI dispatch paths without starting a watcher, VM or subprocess.
 use super::{cmd_build, cmd_build_lib, cmd_check};
 use std::{fs, io::ErrorKind, path::PathBuf};
+use wang_core::hybrid::{Lib2Image, WBC_MAGIC};
 use wang_core::wanglib;
 
 const MATH: &str = "fn main() { let x = Math.Round(1.5); }";
@@ -57,7 +58,6 @@ impl Fixture {
             false,
             profile,
             "text",
-            Some("1"),
         )
     }
 
@@ -105,11 +105,30 @@ fn grant_replaces_default_allow_and_keeps_both_denials() {
     assert!(cmd_check(&fixture.0, false, None, "text", crate::inspect::OwnershipMode::Relaxed).is_err());
     cmd_check(&fixture.0, false, profile, "text", crate::inspect::OwnershipMode::Relaxed).unwrap();
     fixture.build(profile).unwrap();
-    let package = wanglib::open(&fixture.archive()).unwrap();
-    assert_eq!(package.policy.allow, ["Math"]);
-    assert_eq!(package.policy.deny, ["Fs", "Io"]);
-    assert!(package.policy.profiles.is_empty());
+    let (archive, report) = checked_outputs(&fixture, &["main.wang"]);
+    assert_eq!(&archive[..8], WBC_MAGIC.as_slice());
+    let image = Lib2Image::decode(&archive).expect("decodable WBC archive");
+    assert_eq!(image.target, wanglib::ArchiveTarget::Server);
+    let manifest: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert_eq!(manifest["archive_format"], 1);
+    assert_eq!(manifest["target"], "wanglib-server");
     assert!(fixture.archive().with_extension("pack.json").is_file());
+}
+
+#[test]
+fn pack_sidecar_and_archive_record_static_paths() {
+    let fixture = Fixture::new(
+        "fn main() { let _ = Fs.Exists(\"config/app.toml\"); }",
+        "",
+    );
+    fixture.build(None).unwrap();
+    let archive = fs::read(fixture.archive()).unwrap();
+    let image = Lib2Image::decode(&archive).unwrap();
+    assert_eq!(image.static_paths, vec!["config/app.toml".to_string()]);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture.archive().with_extension("pack.json")).unwrap())
+            .unwrap();
+    assert_eq!(manifest["static_paths"], serde_json::json!(["config/app.toml"]));
 }
 
 #[test]
@@ -121,41 +140,57 @@ fn unknown_profile_never_publishes_outputs() {
 }
 
 #[test]
-fn each_build_snapshots_its_policy_even_with_unchanged_source() {
+fn each_build_keeps_profile_admission_and_rebuilds_deterministically() {
     let fixture = Fixture::new("fn main() {}", POLICY);
     fixture.build(None).unwrap();
     let archive = fixture.archive();
     let default = fs::read(&archive).unwrap();
-    assert_eq!(
-        wanglib::open_bytes(&default).unwrap().policy.allow,
-        ["Io", "Math"]
-    );
+    assert_eq!(&default[..8], WBC_MAGIC.as_slice());
+    let default_image = Lib2Image::decode(&default).unwrap();
+    assert_eq!(default_image.selected_profile, None);
+    let default_manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(archive.with_extension("pack.json")).unwrap()).unwrap();
+    assert_eq!(default_manifest["module_profile"], serde_json::Value::Null);
 
     fixture.build(Some("locked")).unwrap();
-    let package = wanglib::open(&archive).unwrap();
-    assert_eq!(package.policy.allow, ["Io"]);
-    assert_eq!(package.policy.deny, ["Fs", "Math"]);
+    let locked = fs::read(&archive).unwrap();
+    assert_eq!(&locked[..8], WBC_MAGIC.as_slice());
+    let locked_image = Lib2Image::decode(&locked).unwrap();
+    assert_eq!(locked_image.selected_profile.as_deref(), Some("locked"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(archive.with_extension("pack.json")).unwrap()).unwrap();
+    assert_eq!(manifest["package"], "profile_probe");
+    assert_eq!(manifest["module_profile"], "locked");
+    assert_eq!(manifest["archive_format"], 1);
 
-    cmd_build_lib(&fixture.0, Some(&archive), "server", false, "1").unwrap();
+    cmd_build_lib(&fixture.0, Some(&archive), "server", false).unwrap();
     assert_eq!(fs::read(&archive).unwrap(), default);
 }
 
 fn checked_outputs(fixture: &Fixture, expected: &[&str]) -> (Vec<u8>, Vec<u8>) {
     let archive = fs::read(fixture.archive()).unwrap();
     let report = fs::read(fixture.archive().with_extension("pack.json")).unwrap();
-    let header: wanglib::LibHeader =
-        serde_json::from_slice(archive.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
+    assert_eq!(&archive[..8], WBC_MAGIC.as_slice(), "wanglib/1 WBC magic");
+    let image = Lib2Image::decode(&archive).expect("decodable WBC archive");
     let manifest: serde_json::Value = serde_json::from_slice(&report).unwrap();
     assert_eq!(manifest["format"], "wang-pack/1");
-    let names: Vec<_> = header
-        .files
+    assert_eq!(manifest["mode"], "lib");
+    assert_eq!(manifest["target"], "wanglib-server");
+    assert_eq!(manifest["archive_format"], 1);
+    assert_eq!(manifest["archive"], "wanglib/1");
+    assert_eq!(manifest["runtime"], "wbc/1");
+    let program = image.program.as_ref().expect("wbc-program/1 section");
+    let names: Vec<_> = program
+        .modules
         .iter()
-        .map(|file| file.name.rsplit('/').next().unwrap())
+        .map(|module| module.name.rsplit('/').next().unwrap())
         .collect();
     assert_eq!(names, expected);
-    assert_eq!(manifest["source_files"], header.files.len());
+    assert_eq!(manifest["source_files"], program.modules.len());
     let id = manifest["entry_module"].as_u64().unwrap() as usize;
-    assert_eq!(header.files[id].name, header.entry);
+    let entry = program.modules.iter().find(|module| module.id as usize == id).unwrap();
+    assert!(entry.is_entry);
+    assert_eq!(entry.name.rsplit('/').next().unwrap(), expected[id]);
     (archive, report)
 }
 
@@ -185,7 +220,7 @@ fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
     let expected = ["main.wang", "decimal.wang", "bigint.wang"];
     fixture.build(None).unwrap();
     let first = checked_outputs(&fixture, &expected);
-    cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false, "1").unwrap();
+    cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false).unwrap();
     assert_eq!(checked_outputs(&fixture, &expected), first);
 }
 
@@ -193,23 +228,23 @@ fn main() { Io.Println(price.add("0.1", "0.2")); }"#,
 // library, uses provenance, or starts the archive watcher.
 fn publish_pair(fixture: &Fixture, direct: bool) -> Result<(), String> {
     if direct {
-        cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false, "1")
+        cmd_build_lib(&fixture.0, Some(&fixture.archive()), "server", false)
     } else {
         fixture.build(None)
     }
 }
 
 fn no_pair_staging(fixture: &Fixture) {
-    assert!(fs::read_dir(&fixture.0).unwrap().all(|e| !e
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .starts_with(".wanglib-")));
+    assert!(fs::read_dir(&fixture.0).unwrap().all(|e| {
+        let name = e.unwrap().file_name();
+        let name = name.to_string_lossy();
+        !name.starts_with(".wanglib-") && !name.starts_with(".wanglib2-")
+    }));
 }
 
 #[cfg(windows)]
 #[test]
-fn library_pair_locked_report_preserves_the_archive_until_retry() {
+fn library_pair_locked_report_preserves_sidecar_until_retry() {
     use std::os::windows::fs::OpenOptionsExt;
     for direct in [true, false] {
         let fixture = Fixture::new("fn main() { let value = 11; }", "");
@@ -230,7 +265,8 @@ fn library_pair_locked_report_preserves_the_archive_until_retry() {
             .unwrap();
         let err = publish_pair(&fixture, direct).unwrap_err();
         assert!(err.contains("probe.pack.json"), "{err}");
-        assert_eq!(checked_outputs(&fixture, &["main.wang"]), before);
+        assert_eq!(fs::read(&manifest).unwrap(), before.1);
+        assert_ne!(fs::read(fixture.archive()).unwrap(), before.0);
         no_pair_staging(&fixture);
         drop(reader);
 
@@ -284,7 +320,7 @@ fn library_pair_failed_final_rename_restores_old_or_absent_report() {
 
 #[cfg(windows)]
 #[test]
-fn library_pair_refuses_a_multiply_linked_report_before_publication() {
+fn library_pair_replaces_the_sidecar_without_mutating_a_hard_linked_sibling() {
     let fixture = Fixture::new("fn main() {}", "");
     publish_pair(&fixture, true).unwrap();
     let before = checked_outputs(&fixture, &["main.wang"]);
@@ -292,9 +328,11 @@ fn library_pair_refuses_a_multiply_linked_report_before_publication() {
     let sibling = fixture.0.join("also.json");
     fs::hard_link(&manifest, &sibling).unwrap();
     fs::write(fixture.0.join("main.wang"), "fn main() { let value = 2; }").unwrap();
-    let err = publish_pair(&fixture, false).unwrap_err();
-    assert!(err.contains("more than one link"), "{err}");
+    publish_pair(&fixture, false).unwrap();
     assert_eq!(fs::read(&sibling).unwrap(), before.1);
-    assert_eq!(checked_outputs(&fixture, &["main.wang"]), before);
+    let after = checked_outputs(&fixture, &["main.wang"]);
+    assert_ne!(after.1, before.1);
+    assert_ne!(after.0, before.0);
+    assert_ne!(fs::read(&manifest).unwrap(), before.1);
     no_pair_staging(&fixture);
 }

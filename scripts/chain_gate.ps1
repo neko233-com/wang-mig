@@ -345,15 +345,15 @@ $libOk = $false; $libHeader = ''
 if ($r.Exit -eq 0 -and (Test-Path -LiteralPath $libPath -PathType Leaf)) {
     $lb = [IO.File]::ReadAllBytes($libPath)
     if ($lb.Length -ge 8) {
-        $prefix = [Text.Encoding]::ASCII.GetString($lb[0..6])
-        if ($prefix -eq 'WANGLIB' -and $lb[7] -eq 1) {
-            $libHeader = [Text.Encoding]::UTF8.GetString($lb, 8, $lb.Length - 8)
-            try { $null = $libHeader | ConvertFrom-Json; $libOk = $true } catch { $libOk = $false }
+        $prefix = [Text.Encoding]::ASCII.GetString($lb[0..7])
+        if ($prefix -ceq 'WANGWBC1') {
+            $libHeader = 'WANGWBC1'
+            $libOk = $true
         }
     }
 }
 if (-not $libOk) {
-    Fail-Step '07a build-lib' ("exit {0}; magic/header invalid; stdout={1}; stderr={2}" -f $r.Exit, $r.Out.Trim(), $r.Err.Trim())
+    Fail-Step '07a build-lib' ("exit {0}; magic invalid (expected WANGWBC1); stdout={1}; stderr={2}" -f $r.Exit, $r.Out.Trim(), $r.Err.Trim())
 } else {
     $rl = Invoke-Cap -Exe $WangBin -Argv @('run', $libPath) -Seconds ([Math]::Min($TimeoutSec, 20)) -WorkDir $repo
     $oneShotNote = ''
@@ -363,7 +363,7 @@ if (-not $libOk) {
     } else { $prefixOk = $true }
     if ($rl.Exit -eq 0 -or $rl.TimedOut) {
         if ((Compare-Bytes $runBytes $rl.OutBytes) -or $prefixOk) {
-            Pass-Step '07a build-lib + consume' ("magic=WANGLIB\x01; header parsed; run .wanglib exit {0}; stdout matches step 3{1}; install log={2}" -f $rl.Exit, $oneShotNote, ($rl.Err -replace "`r?`n", ' | ').Trim(' |'))
+            Pass-Step '07a build-lib + consume' ("magic=WANGWBC1; run .wanglib exit {0}; stdout matches step 3{1}; stderr={2}" -f $rl.Exit, $oneShotNote, ($rl.Err -replace "`r?`n", ' | ').Trim(' |'))
         } else {
             Fail-Step '07a build-lib + consume' ("run .wanglib stdout differs: {0}; stdout={1}" -f (First-Diff $runBytes $rl.OutBytes), $rl.Out.Trim())
         }

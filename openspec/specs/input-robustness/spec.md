@@ -2,7 +2,7 @@
 
 ## Purpose
 
-统一 Wang 前端与源码归档对损坏输入的拒绝语义，避免词法读取越界、递归耗尽和歧义链接。约束应用于正规解析、脚本解析和内存归档，不能替代运行期资源隔离。
+统一 Wang 前端与内存源码包/归档容器对损坏输入的拒绝语义，避免词法读取越界、递归耗尽和歧义链接。约束应用于正规解析、脚本解析、内存源码包装载和 WBC 容器解码，不能替代运行期资源隔离。
 
 ## Requirements
 
@@ -24,7 +24,7 @@
 
 ### Requirement: Archive identity and depth
 
-内存归档 MUST 拒绝重复的规范模块名、有歧义的包链接和超过深度预算的首次装入链。相同目标的重复包别名链接不视为冲突。
+内存源码包 MUST 拒绝重复的规范模块名、有歧义的包链接和超过深度预算的首次装入链。相同目标的重复包别名链接不视为冲突。WBC 容器解码 MUST 拒绝重复/未知 section、section 哈希或整体摘要错误、尾部多余字节和缺失必需 section（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md) R3/R5）。
 
 #### Scenario: Ambiguous bundle
 - **WHEN** 两个源文件名仅以点斜杠前缀区分，或同一个模块的同名包指向不同目标
@@ -32,7 +32,7 @@
 
 ### Requirement: Reproducible mutation gate
 
-专项回归 MUST 使用固定种子，对源代码、检查器、格式化、JSON 和内存归档各执行至少十万轮带结果断言的生成或变异输入。失败必须保留可复现序号。
+专项回归 MUST 使用固定种子，对源代码、检查器、格式化、JSON 和内存源码包各执行至少十万轮带结果断言的生成或变异输入。失败必须保留可复现序号。
 
 #### Scenario: Deterministic campaign
 - **WHEN** 独立运行 input_robustness 专项
@@ -44,7 +44,7 @@ An ordinary source or script MAY start with one UTF-8 BOM. The lexer MUST skip t
 
 #### Scenario: Windows editor saves Wang source with a UTF-8 BOM
 
-- **WHEN** a source file begins with a UTF-8 BOM and the CLI checks, formats, archives or compiles it
+- **WHEN** a source file begins with a UTF-8 BOM and the CLI checks, formats, packages or compiles it
 - **THEN** program behavior is unchanged, the format output still has the marker, and diagnostics refer to original file bytes with columns anchored in the visible source
 
 

@@ -29,6 +29,9 @@ pub enum ProgramError {
     ResumePcOutOfRange { function: u32, pc: u32 },
     ImportTargetOutOfRange { import: u32, target: u32 },
     DebugPcOutOfRange { function: u32, pc: u32 },
+    GlobalSlotOutOfRange { global: u32, slot: u32 },
+    DuplicateGlobalSlot(u32),
+    GlobalInitOutOfRange(u32),
 }
 
 impl std::fmt::Display for ProgramError {
@@ -165,6 +168,18 @@ pub struct DebugSection {
     pub vars: Vec<(u8, String)>,
 }
 
+/// 模块级全局变量元数据。`slot` 是宿主全局槽位，必须从 0 连续编号；
+/// `reg_type` 编码：0=I32, 1=I64（含 bool）, 2=F64, 3=Ref。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalEntry {
+    pub slot: u32,
+    pub module: u32,
+    pub name: String,
+    pub reg_type: u8,
+    pub mutable: bool,
+    pub hot: bool,
+}
+
 /// `wbc-program/1` 程序段整体。
 #[derive(Debug, Clone, PartialEq)]
 pub struct WbcProgram {
@@ -177,6 +192,10 @@ pub struct WbcProgram {
     pub exceptions: Vec<ExceptionTable>,
     pub resumes: Vec<AsyncResume>,
     pub debug: Option<DebugSection>,
+    /// 全局变量槽位与元数据（按 slot 有序）。
+    pub globals: Vec<GlobalEntry>,
+    /// 全局初始化方法句柄；`u32::MAX` 表示无需初始化。
+    pub global_init: u32,
 }
 
 impl Default for WbcProgram {
@@ -191,6 +210,8 @@ impl Default for WbcProgram {
             exceptions: Vec::new(),
             resumes: Vec::new(),
             debug: None,
+            globals: Vec::new(),
+            global_init: u32::MAX,
         }
     }
 }
@@ -253,6 +274,39 @@ impl WbcProgram {
         for r in &self.resumes {
             if r.function as usize >= self.functions.len() {
                 return Err(ProgramError::ResumePcOutOfRange { function: r.function, pc: r.await_pc });
+            }
+        }
+        for (index, g) in self.globals.iter().enumerate() {
+            if g.slot != index as u32 {
+                return Err(ProgramError::GlobalSlotOutOfRange {
+                    global: index as u32,
+                    slot: g.slot,
+                });
+            }
+            if g.reg_type > 3 {
+                return Err(ProgramError::GlobalSlotOutOfRange {
+                    global: index as u32,
+                    slot: g.slot,
+                });
+            }
+            if g.module as usize >= self.modules.len() {
+                return Err(ProgramError::FunctionModuleOutOfRange {
+                    function: u32::MAX,
+                    module: g.module,
+                });
+            }
+        }
+        if self.global_init == u32::MAX {
+            if !self.globals.is_empty() {
+                return Err(ProgramError::GlobalInitOutOfRange(u32::MAX));
+            }
+        } else if self.global_init as usize >= self.functions.len() {
+            return Err(ProgramError::GlobalInitOutOfRange(self.global_init));
+        }
+        let mut global_slots = std::collections::HashSet::new();
+        for g in &self.globals {
+            if !global_slots.insert(g.slot) {
+                return Err(ProgramError::DuplicateGlobalSlot(g.slot));
             }
         }
         if let Some(debug) = &self.debug {
@@ -383,6 +437,15 @@ impl WbcProgram {
                 }
             }
         }
+        w.u32(self.globals.len() as u32);
+        for g in &self.globals {
+            w.u32(g.slot);
+            w.u32(g.module);
+            w.str(&g.name);
+            w.u8(g.reg_type);
+            w.u8(u8::from(g.mutable) | (u8::from(g.hot) << 1));
+        }
+        w.u32(self.global_init);
         w.buf
     }
 
@@ -527,6 +590,24 @@ impl WbcProgram {
             }
             tag => return Err(ProgramError::Wire(WireError::BadTag(tag))),
         };
+        let global_count = bounded(r.u32()?)?;
+        let mut globals = Vec::with_capacity(global_count.min(256));
+        for _ in 0..global_count {
+            let slot = r.u32()?;
+            let module = r.u32()?;
+            let name = r.str()?;
+            let reg_type = r.u8()?;
+            let flags = r.u8()?;
+            globals.push(GlobalEntry {
+                slot,
+                module,
+                name,
+                reg_type,
+                mutable: flags & 1 != 0,
+                hot: flags & 2 != 0,
+            });
+        }
+        let global_init = r.u32()?;
         if r.remaining() != 0 {
             return Err(ProgramError::Wire(WireError::Truncated));
         }
@@ -540,6 +621,8 @@ impl WbcProgram {
             exceptions,
             resumes,
             debug,
+            globals,
+            global_init,
         };
         program.validate(method_count)?;
         Ok(program)

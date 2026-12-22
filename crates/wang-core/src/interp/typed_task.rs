@@ -250,31 +250,6 @@ impl Grant {
         !self.allows_detached_shape() || self.has_wide_result()
     }
 
-    pub(super) fn eligible_root(program: &Arc<CheckedProject>) -> bool {
-        has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::Single(site))
-            if !site.wait().mode.requires_stock() && !matches!(site.launch().result, TypedTaskKind::TextCapture | TypedTaskKind::Record))
-    }
-
-    pub(super) fn eligible_cold_join_all(program: &Arc<CheckedProject>) -> bool {
-        has_root_role() && matches!(Self::prove_ordinary_root(program), Some(CheckedRootTasks::JoinAll(_)))
-    }
-
-    pub(super) fn eligible_cold_cancel_first(program: &Arc<CheckedProject>) -> bool {
-        let Some(main) = program.main_key().and_then(|key| program.functions.get(&key))
-            else { return false; };
-        has_root_role()
-            && root_eligibility::Eligibility::prove(program).is_ok_and(|proof| proof.matches(program, main))
-            && CheckedRootTasks::cold_cancel_first_for_run(program, main).is_some()
-    }
-
-    pub(super) fn eligible_cold_join_result(program: &Arc<CheckedProject>) -> bool {
-        let Some(main) = program.main_key().and_then(|key| program.functions.get(&key))
-            else { return false; };
-        has_root_role()
-            && root_eligibility::Eligibility::prove(program).is_ok_and(|proof| proof.matches(program, main))
-            && CheckedRootTasks::cold_join_result_for_run(program, main).is_some()
-    }
-
     fn next_owner_action(&mut self) {
         let actions = self.actions.as_mut().expect("owned conditional plan");
         self.sites = if matches!(actions.front(), Some(OwnerAction::Pair(_))) {
@@ -288,10 +263,6 @@ impl Grant {
         let proof = crate::ir::CheckedLinkedI32Root::checked(program)?;
         root_eligibility::Eligibility::prove_linked(program, &proof)
             .ok()?.matches(program, proof.main).then_some(proof)
-    }
-
-    pub(super) fn eligible_cold_linked_i32(program: &CheckedProject) -> bool {
-        has_root_role() && Self::linked_proof(program).is_some()
     }
 
     pub(super) fn root_linked(program: &Arc<CheckedProject>) -> Option<Self> {

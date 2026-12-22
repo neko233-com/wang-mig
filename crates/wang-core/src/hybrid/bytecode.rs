@@ -9,9 +9,13 @@
 //!
 //! 验证通过后解释器不再做类型检查；任何非法跳转 / 寄存器 / 类型在装载期被拒。
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 use crate::hybrid::abi::{FieldHandle, MethodHandle, TypeHandle};
+use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
 
 pub const MAX_REGS: usize = 256;
 pub const MAX_INSTRUCTIONS_PER_METHOD: usize = 1 << 20;
@@ -76,7 +80,7 @@ impl Value {
         }
     }
 
-    fn reg_type(self) -> RegType {
+    pub(crate) fn reg_type(self) -> RegType {
         match self {
             Value::I32(_) => RegType::I32,
             Value::I64(_) => RegType::I64,
@@ -204,6 +208,972 @@ pub enum Op {
     NeRef = 62,
     /// 间接调用：`b` 寄存器持有函数值 Ref，`c` 为实参基址，`imm` 为实参数量。
     CallIndirect = 63,
+    /// `a <- -b` for binary64.
+    NegF64 = 64,
+    /// binary64 comparisons; ordering follows the shared NaN trap oracle.
+    EqF64 = 65,
+    NeF64 = 66,
+    LtF64 = 67,
+    LeF64 = 68,
+    GtF64 = 69,
+    GeF64 = 70,
+    /// Signed integer <-> binary64 conversions. Float-to-int saturates to the
+    /// shared carrier and then truncates/wraps to the target width.
+    ConvertI32ToF64 = 71,
+    ConvertI64ToF64 = 72,
+    ConvertF64ToI32 = 73,
+    ConvertF64ToI64 = 74,
+    /// IEEE binary64 remainder with canonical NaN payload normalization.
+    RemF64 = 75,
+    /// Unsigned integer <-> binary64 conversions.
+    ConvertU32ToF64 = 76,
+    ConvertU64ToF64 = 77,
+    ConvertF64ToU32 = 78,
+    ConvertF64ToU64 = 79,
+    /// Unsigned ordering comparisons. Equality reuses the integer Eq/Ne ops.
+    LtU32 = 80,
+    LeU32 = 81,
+    GtU32 = 82,
+    GeU32 = 83,
+    LtU64 = 84,
+    LeU64 = 85,
+    GtU64 = 86,
+    GeU64 = 87,
+    /// Unsigned integer division/remainder with divide-by-zero traps.
+    DivU32 = 88,
+    RemU32 = 89,
+    DivU64 = 90,
+    RemU64 = 91,
+    /// 宿主内置调用：`a=dst, b=arg_base, c=argc, imm=builtin id`。
+    /// 参数窗口是连续的 `b..b+c`（含 receiver），具体签名由 [`builtin_sig`] 给出。
+    CallBuiltin = 92,
+    /// 接口/虚方法分发：`a=dst, b=arg_base, c=argc, imm=分发方法句柄`。
+    /// 实参窗口 `b..b+c`，`b` 为 receiver；运行时由宿主按对象实际类型解析到具体方法。
+    CallVirtual = 93,
+    /// 函数值构造：`a=dst(Ref), imm=镜像方法句柄`。WBC 内部以方法句柄表达函数引用。
+    MakeFn = 94,
+    /// 全局变量读写：`a=reg, imm=全局槽位`。按寄存器类型分 4 条读写指令。
+    GetGlobalI32 = 95,
+    GetGlobalI64 = 96,
+    GetGlobalF64 = 97,
+    GetGlobalRef = 98,
+    SetGlobalI32 = 99,
+    SetGlobalI64 = 100,
+    SetGlobalF64 = 101,
+    SetGlobalRef = 102,
+    /// Inline sum construction: `a=dst(Ref), b=payload, c=variant_high, imm=layout_code`.
+    SumMake = 103,
+    /// Inline sum variant test: `a=dst(I64 bool), b=sum(Ref), c=variant_high, imm=layout_code`.
+    SumVariant = 104,
+    /// Inline sum payload extraction: `a=dst, b=sum(Ref), c=variant_high, imm=layout_code`.
+    SumPayload = 105,
+    /// Inline sum equality: `a=dst(I64 bool), b=left(Ref), c=right(Ref), imm=layout_code`.
+    SumEquals = 106,
+    /// Detached/async task launch: `a=dst(Ref), b=func(Ref), c=arg_count, imm=arg_window_base`.
+    TaskLaunch = 107,
+    /// Explicit rethrow of the value in register `a` (same observable semantics as Throw).
+    Rethrow = 108,
+    /// End of a `finally` cleanup block; resumes the pending catch or propagates.
+    FinallyEnd = 109,
+    /// Task launch with an explicit cancellation token in the first arg-window slot.
+    TaskLaunchWith = 110,
+}
+
+/// 宿主内置（字符串/集合等）静态签名，供验证器检查调用点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinSig {
+    pub params: &'static [RegType],
+    pub ret: RegType,
+}
+
+/// WBC 内置编号：保持只增不改，避免旧字节码含义漂移。
+pub const BUILTIN_STRING_LEN: u32 = 0;
+pub const BUILTIN_STRING_CONCAT: u32 = 1;
+pub const BUILTIN_STRING_CONTAINS: u32 = 2;
+pub const BUILTIN_STRING_STARTS_WITH: u32 = 3;
+pub const BUILTIN_STRING_ENDS_WITH: u32 = 4;
+pub const BUILTIN_STRING_SUBSTR: u32 = 5;
+pub const BUILTIN_STRING_SPLIT: u32 = 6;
+pub const BUILTIN_STRING_TRIM: u32 = 7;
+pub const BUILTIN_STRING_TO_UPPER: u32 = 8;
+pub const BUILTIN_STRING_TO_LOWER: u32 = 9;
+pub const BUILTIN_STRING_TO_INT: u32 = 10;
+pub const BUILTIN_STRING_TO_I64: u32 = 11;
+pub const BUILTIN_STRING_TO_F64: u32 = 12;
+pub const BUILTIN_STRING_REPLACE: u32 = 13;
+pub const BUILTIN_STRING_INDEX_OF: u32 = 14;
+pub const BUILTIN_STRING_AS_BYTES: u32 = 15;
+pub const BUILTIN_COLLECTION_LEN: u32 = 16;
+pub const BUILTIN_BYTES_LEN: u32 = 17;
+pub const BUILTIN_BYTES_AS_STRING: u32 = 18;
+pub const BUILTIN_BYTES_GET: u32 = 19;
+pub const BUILTIN_LIST_NEW: u32 = 20;
+pub const BUILTIN_MAP_NEW: u32 = 21;
+pub const BUILTIN_SET_NEW: u32 = 22;
+pub const BUILTIN_QUEUE_NEW: u32 = 23;
+pub const BUILTIN_SEQ_PUSH_REF: u32 = 24;
+pub const BUILTIN_SEQ_PUSH_I32: u32 = 25;
+pub const BUILTIN_SEQ_PUSH_I64: u32 = 26;
+pub const BUILTIN_SEQ_PUSH_F64: u32 = 27;
+pub const BUILTIN_SEQ_PUSH_BOOL: u32 = 28;
+pub const BUILTIN_SEQ_POP_REF: u32 = 29;
+pub const BUILTIN_SEQ_POP_I32: u32 = 30;
+pub const BUILTIN_SEQ_POP_I64: u32 = 31;
+pub const BUILTIN_SEQ_POP_F64: u32 = 32;
+pub const BUILTIN_SEQ_POP_BOOL: u32 = 33;
+pub const BUILTIN_SEQ_GET_REF: u32 = 34;
+pub const BUILTIN_SEQ_GET_I32: u32 = 35;
+pub const BUILTIN_SEQ_GET_I64: u32 = 36;
+pub const BUILTIN_SEQ_GET_F64: u32 = 37;
+pub const BUILTIN_SEQ_GET_BOOL: u32 = 38;
+pub const BUILTIN_SEQ_SET_REF: u32 = 39;
+pub const BUILTIN_SEQ_SET_I32: u32 = 40;
+pub const BUILTIN_SEQ_SET_I64: u32 = 41;
+pub const BUILTIN_SEQ_SET_F64: u32 = 42;
+pub const BUILTIN_SEQ_SET_BOOL: u32 = 43;
+pub const BUILTIN_SEQ_CONTAINS_REF: u32 = 44;
+pub const BUILTIN_SEQ_CONTAINS_I32: u32 = 45;
+pub const BUILTIN_SEQ_CONTAINS_I64: u32 = 46;
+pub const BUILTIN_SEQ_CONTAINS_F64: u32 = 47;
+pub const BUILTIN_SEQ_CONTAINS_BOOL: u32 = 48;
+pub const BUILTIN_COLLECTION_CLEAR: u32 = 49;
+pub const BUILTIN_SEQ_JOIN_REF: u32 = 50;
+pub const BUILTIN_MAP_SET_REF: u32 = 51;
+pub const BUILTIN_MAP_GET_REF: u32 = 52;
+pub const BUILTIN_MAP_GETOR_REF: u32 = 53;
+pub const BUILTIN_MAP_HAS_REF: u32 = 54;
+pub const BUILTIN_MAP_REMOVE_REF: u32 = 55;
+pub const BUILTIN_SET_ADD_REF: u32 = 56;
+pub const BUILTIN_SET_HAS_REF: u32 = 57;
+pub const BUILTIN_SET_REMOVE_REF: u32 = 58;
+pub const BUILTIN_ARRAY_NEW: u32 = 59;
+pub const BUILTIN_BYTES_NEW: u32 = 60;
+pub const BUILTIN_BYTES_FROM_STRING: u32 = 61;
+pub const BUILTIN_BYTES_SET: u32 = 62;
+pub const BUILTIN_BYTES_SLICE: u32 = 63;
+pub const BUILTIN_BYTES_CLEAR: u32 = 64;
+pub const BUILTIN_MAP_KEYS_REF: u32 = 65;
+pub const BUILTIN_MAP_VALUES_REF: u32 = 66;
+pub const BUILTIN_SET_VALUES_REF: u32 = 67;
+pub const BUILTIN_SEQ_IS_EMPTY: u32 = 68;
+/// Scalar/string display conversions used by string interpolation and ToString.
+pub const BUILTIN_I32_TO_STRING: u32 = 69;
+pub const BUILTIN_I64_TO_STRING: u32 = 70;
+pub const BUILTIN_F64_TO_STRING: u32 = 71;
+pub const BUILTIN_BOOL_TO_STRING: u32 = 72;
+pub const BUILTIN_U32_TO_STRING: u32 = 73;
+pub const BUILTIN_U64_TO_STRING: u32 = 74;
+/// Format any host reference value using the shared `Value::display` rules.
+pub const BUILTIN_REF_TO_STRING: u32 = 75;
+
+/// Typed map/set operations. Element tags: 0=Ref/Str, 1=I32, 2=I64, 3=F64, 4=Bool.
+/// Map IDs encode `key_tag * 5 + value_tag`; IDs stay append-only.
+pub const BUILTIN_MAP_SET_BASE: u32 = 76;
+pub const BUILTIN_MAP_GET_BASE: u32 = 101;
+pub const BUILTIN_MAP_GETOR_BASE: u32 = 126;
+pub const BUILTIN_MAP_HAS_BASE: u32 = 151;
+pub const BUILTIN_MAP_REMOVE_BASE: u32 = 176;
+pub const BUILTIN_SET_ADD_BASE: u32 = 201;
+pub const BUILTIN_SET_HAS_BASE: u32 = 206;
+pub const BUILTIN_SET_REMOVE_BASE: u32 = 211;
+pub const BUILTIN_TYPED_LIMIT: u32 = 216;
+/// Json/Yaml host builtins (append-only).
+pub const BUILTIN_JSON_PARSE: u32 = 216;
+pub const BUILTIN_JSON_STRINGIFY: u32 = 217;
+pub const BUILTIN_JSON_PRETTY: u32 = 218;
+pub const BUILTIN_JSON_GET: u32 = 219;
+pub const BUILTIN_JSON_SET: u32 = 220;
+pub const BUILTIN_JSON_REMOVE: u32 = 221;
+pub const BUILTIN_JSON_HAS: u32 = 222;
+pub const BUILTIN_JSON_AS_STRING: u32 = 223;
+pub const BUILTIN_JSON_AS_I64: u32 = 224;
+pub const BUILTIN_JSON_AS_F64: u32 = 225;
+pub const BUILTIN_JSON_AS_BOOL: u32 = 226;
+pub const BUILTIN_JSON_TYPE: u32 = 227;
+pub const BUILTIN_JSON_LEN: u32 = 228;
+pub const BUILTIN_JSON_KEYS: u32 = 229;
+pub const BUILTIN_JSON_ARRAY: u32 = 230;
+pub const BUILTIN_JSON_OBJECT: u32 = 231;
+pub const BUILTIN_JSON_NULL: u32 = 232;
+pub const BUILTIN_JSON_FROM_STRING: u32 = 233;
+pub const BUILTIN_JSON_FROM_I64: u32 = 234;
+pub const BUILTIN_JSON_FROM_F64: u32 = 235;
+pub const BUILTIN_JSON_FROM_BOOL: u32 = 236;
+pub const BUILTIN_JSON_PUSH: u32 = 237;
+pub const BUILTIN_JSON_PUT: u32 = 238;
+pub const BUILTIN_YAML_PARSE: u32 = 239;
+pub const BUILTIN_YAML_STRINGIFY: u32 = 240;
+
+// Linq 回调内置：按元素标签分块，标签 0=Ref/Str,1=I32,2=I64,3=F64,4=Bool。
+// 解释器用宿主集合快照 + 本地字节码回调执行，不把回调闭包跨宿主边界封送。
+pub const BUILTIN_LINQ_WHERE_BASE: u32 = 241;
+pub const BUILTIN_LINQ_ANY_BASE: u32 = 246;
+pub const BUILTIN_LINQ_ALL_BASE: u32 = 251;
+pub const BUILTIN_LINQ_COUNT_BASE: u32 = 256;
+pub const BUILTIN_LINQ_COUNT_PRED_BASE: u32 = 261;
+pub const BUILTIN_LINQ_FIRST_BASE: u32 = 266;
+pub const BUILTIN_LINQ_FIRST_PRED_BASE: u32 = 271;
+/// Map 需要输入/输出元素标签组合：`imm = base + in_tag*5 + out_tag`。
+pub const BUILTIN_LINQ_MAP_BASE: u32 = 276;
+pub const BUILTIN_LINQ_LIMIT: u32 = 301;
+/// UTF-8 string content equality (append-only).
+pub const BUILTIN_STRING_EQUALS: u32 = 301;
+/// Runtime type name of a host reference value (append-only).
+pub const BUILTIN_REFLECT_TYPE_OF: u32 = 302;
+/// Scalar binary64/integer math builtins (append-only).
+pub const BUILTIN_MATH_ABS: u32 = 303;
+pub const BUILTIN_MATH_SQRT: u32 = 304;
+pub const BUILTIN_MATH_FLOOR: u32 = 305;
+pub const BUILTIN_MATH_CEIL: u32 = 306;
+pub const BUILTIN_MATH_ROUND: u32 = 307;
+pub const BUILTIN_MATH_SIN: u32 = 308;
+pub const BUILTIN_MATH_COS: u32 = 309;
+pub const BUILTIN_MATH_TAN: u32 = 310;
+pub const BUILTIN_MATH_LOG: u32 = 311;
+pub const BUILTIN_MATH_EXP: u32 = 312;
+pub const BUILTIN_MATH_ATAN2: u32 = 313;
+pub const BUILTIN_MATH_POW: u32 = 314;
+pub const BUILTIN_MATH_MIN: u32 = 315;
+pub const BUILTIN_MATH_MAX: u32 = 316;
+pub const BUILTIN_MATH_IABS: u32 = 317;
+pub const BUILTIN_MATH_IMIN: u32 = 318;
+pub const BUILTIN_MATH_IMAX: u32 = 319;
+pub const BUILTIN_MATH_PI: u32 = 320;
+/// Value-record field/lane access builtins (append-only).
+pub const BUILTIN_RECORD_GET_I32: u32 = 321;
+pub const BUILTIN_RECORD_GET_I64: u32 = 322;
+pub const BUILTIN_RECORD_GET_F64: u32 = 323;
+pub const BUILTIN_RECORD_GET_REF: u32 = 324;
+pub const BUILTIN_RECORD_SET_I32: u32 = 325;
+pub const BUILTIN_RECORD_SET_I64: u32 = 326;
+pub const BUILTIN_RECORD_SET_F64: u32 = 327;
+pub const BUILTIN_RECORD_SET_REF: u32 = 328;
+/// Binary32 arithmetic/casts (append-only); values use the F64 WBC carrier
+/// after rounding to binary32.
+pub const BUILTIN_F32_ADD: u32 = 329;
+pub const BUILTIN_F32_SUB: u32 = 330;
+pub const BUILTIN_F32_MUL: u32 = 331;
+pub const BUILTIN_F32_DIV: u32 = 332;
+pub const BUILTIN_F32_FROM_SIGNED_I64: u32 = 333;
+pub const BUILTIN_F32_FROM_UNSIGNED_U64: u32 = 334;
+pub const BUILTIN_F32_FROM_F64: u32 = 335;
+pub const BUILTIN_F32_FMA: u32 = 336;
+pub const BUILTIN_FLOAT64_TO_BITS: u32 = 337;
+pub const BUILTIN_FLOAT64_FROM_BITS: u32 = 338;
+pub const BUILTIN_FLOAT32_TO_BITS: u32 = 339;
+pub const BUILTIN_FLOAT32_FROM_BITS: u32 = 340;
+/// MemView / byte-window builtins (append-only).
+pub const BUILTIN_MEMVIEW_NEW: u32 = 341;
+pub const BUILTIN_MEMVIEW_LEN: u32 = 342;
+pub const BUILTIN_MEMVIEW_GET: u32 = 343;
+pub const BUILTIN_MEMVIEW_SET: u32 = 344;
+pub const BUILTIN_MEMVIEW_SUB: u32 = 345;
+pub const BUILTIN_MEMVIEW_AS_STRING: u32 = 346;
+pub const BUILTIN_BYTES_VIEW: u32 = 347;
+/// SIMD vector builtins (append-only). Vectors travel as Ref handles.
+pub const BUILTIN_SIMD_INT32X4: u32 = 348;
+pub const BUILTIN_SIMD_FLOAT32X4: u32 = 349;
+pub const BUILTIN_SIMD_ADD_FLOAT32: u32 = 350;
+pub const BUILTIN_SIMD_MUL_FLOAT32: u32 = 351;
+pub const BUILTIN_SIMD_ADD_FLOAT32_CANONICAL: u32 = 352;
+pub const BUILTIN_SIMD_SUB_FLOAT32_CANONICAL: u32 = 353;
+pub const BUILTIN_SIMD_MUL_FLOAT32_CANONICAL: u32 = 354;
+pub const BUILTIN_SIMD_DIV_FLOAT32_CANONICAL: u32 = 355;
+pub const BUILTIN_SIMD_FLOAT32X4_TO_RAW_BITS: u32 = 356;
+pub const BUILTIN_SIMD_FLOAT32X4_FROM_RAW_BITS: u32 = 357;
+pub const BUILTIN_SIMD_PERMUTE_INT32: u32 = 358;
+pub const BUILTIN_SIMD_PERMUTE_FLOAT32: u32 = 359;
+pub const BUILTIN_SIMD_AND_INT32: u32 = 360;
+pub const BUILTIN_SIMD_OR_INT32: u32 = 361;
+pub const BUILTIN_SIMD_XOR_INT32: u32 = 362;
+pub const BUILTIN_SIMD_NOT_INT32: u32 = 363;
+pub const BUILTIN_SIMD_BITSELECT_INT32: u32 = 364;
+pub const BUILTIN_SIMD_SHL_INT32: u32 = 365;
+pub const BUILTIN_SIMD_SHR_LOGICAL_INT32: u32 = 366;
+pub const BUILTIN_SIMD_SHR_ARITHMETIC_INT32: u32 = 367;
+pub const BUILTIN_SIMD_LESS_FLOAT32: u32 = 368;
+pub const BUILTIN_SIMD_SELECT_FLOAT32: u32 = 369;
+pub const BUILTIN_SIMD_LESS_INT32: u32 = 370;
+pub const BUILTIN_SIMD_SELECT_INT32: u32 = 371;
+pub const BUILTIN_SIMD_MASK_BITS: u32 = 372;
+pub const BUILTIN_SIMD_MIN_INT32: u32 = 373;
+pub const BUILTIN_SIMD_MAX_INT32: u32 = 374;
+pub const BUILTIN_SIMD_CLAMP_INT32: u32 = 375;
+pub const BUILTIN_SIMD_SUM_WIDE_INT32: u32 = 376;
+pub const BUILTIN_SIMD_SUM_FLOAT32: u32 = 377;
+pub const BUILTIN_SIMD_MIN_FLOAT32: u32 = 378;
+pub const BUILTIN_SIMD_MAX_FLOAT32: u32 = 379;
+pub const BUILTIN_SIMD_LANE_FLOAT32: u32 = 380;
+pub const BUILTIN_SIMD_ADD: u32 = 381;
+pub const BUILTIN_SIMD_SUB: u32 = 382;
+pub const BUILTIN_SIMD_MUL: u32 = 383;
+pub const BUILTIN_SIMD_LANE: u32 = 384;
+pub const BUILTIN_SIMD_SIZE_OF: u32 = 385;
+pub const BUILTIN_SIMD_ALIGN_OF: u32 = 386;
+pub const BUILTIN_SIMD_LOAD: u32 = 387;
+pub const BUILTIN_SIMD_STORE: u32 = 388;
+pub const BUILTIN_SIMD_LOAD_FLOAT32: u32 = 389;
+pub const BUILTIN_SIMD_STORE_FLOAT32: u32 = 390;
+pub const BUILTIN_SIMD_LOAD_FLOAT32_TAIL: u32 = 391;
+pub const BUILTIN_SIMD_STORE_FLOAT32_TAIL: u32 = 392;
+pub const BUILTIN_SIMD_LOAD_INT32_TAIL: u32 = 393;
+pub const BUILTIN_SIMD_STORE_INT32_TAIL: u32 = 394;
+pub const BUILTIN_SIMD_EQUALS: u32 = 395;
+/// Assertions and host stdlib builtins (append-only).
+pub const BUILTIN_ASSERT_BOOL: u32 = 396;
+pub const BUILTIN_ASSERT_EQ_BOOL: u32 = 397;
+pub const BUILTIN_ASSERT_EQ_I32: u32 = 398;
+pub const BUILTIN_ASSERT_EQ_I64: u32 = 399;
+pub const BUILTIN_ASSERT_EQ_F64: u32 = 400;
+pub const BUILTIN_ASSERT_EQ_REF: u32 = 401;
+pub const BUILTIN_ASSERT_NE_BOOL: u32 = 402;
+pub const BUILTIN_ASSERT_NE_I32: u32 = 403;
+pub const BUILTIN_ASSERT_NE_I64: u32 = 404;
+pub const BUILTIN_ASSERT_NE_F64: u32 = 405;
+pub const BUILTIN_ASSERT_NE_REF: u32 = 406;
+pub const BUILTIN_IO_PRINT: u32 = 407;
+pub const BUILTIN_IO_PRINTLN: u32 = 408;
+pub const BUILTIN_IO_EPRINTLN: u32 = 409;
+pub const BUILTIN_IO_FLUSH: u32 = 410;
+pub const BUILTIN_REFLECT_IS_TYPE: u32 = 411;
+pub const BUILTIN_MATH_RANDOM: u32 = 412;
+pub const BUILTIN_TIME_NOW_MS: u32 = 413;
+pub const BUILTIN_TIME_NOW_US: u32 = 414;
+pub const BUILTIN_TIME_SLEEP_MS: u32 = 415;
+pub const BUILTIN_THREAD_ID: u32 = 416;
+pub const BUILTIN_THREAD_AVAILABLE_PARALLELISM: u32 = 417;
+pub const BUILTIN_THREAD_YIELD_NOW: u32 = 418;
+pub const BUILTIN_CRYPTO_HEX_ENCODE: u32 = 419;
+pub const BUILTIN_CRYPTO_HEX_DECODE_BYTES: u32 = 420;
+pub const BUILTIN_BYTES_TRY_GROW: u32 = 421;
+pub const BUILTIN_BYTES_IS_VALID_UTF8: u32 = 422;
+pub const BUILTIN_BYTES_SNAPSHOT_UTF8_WINDOW: u32 = 423;
+pub const BUILTIN_BYTES_TRY_GET_OPTION: u32 = 424;
+pub const BUILTIN_PARSE_I32: u32 = 425;
+pub const BUILTIN_PARSE_I64: u32 = 426;
+pub const BUILTIN_PARSE_F64: u32 = 427;
+pub const BUILTIN_PANIC: u32 = 428;
+/// Task / cancellation builtins (append-only).
+pub const BUILTIN_TASK_AFTER_MS: u32 = 429;
+pub const BUILTIN_TASK_DEADLINE_FAILURE_CODE: u32 = 430;
+pub const BUILTIN_TASK_JOIN: u32 = 431;
+pub const BUILTIN_TASK_CANCEL: u32 = 432;
+pub const BUILTIN_TASK_IS_DONE: u32 = 433;
+pub const BUILTIN_TASK_IS_CANCELLED: u32 = 434;
+pub const BUILTIN_TASK_IS_COMPLETED: u32 = 435;
+pub const BUILTIN_TASK_IS_FAILED: u32 = 436;
+pub const BUILTIN_TASK_JOIN_RESULT: u32 = 437;
+pub const BUILTIN_TASK_CANCEL_AND_JOIN: u32 = 438;
+pub const BUILTIN_TASK_AWAIT_I32: u32 = 439;
+pub const BUILTIN_TASK_AWAIT_I64: u32 = 440;
+pub const BUILTIN_TASK_AWAIT_F64: u32 = 441;
+pub const BUILTIN_TASK_AWAIT_REF: u32 = 442;
+pub const BUILTIN_TASK_AWAIT_BOOL: u32 = 443;
+pub const BUILTIN_CANCEL_TOKEN: u32 = 444;
+pub const BUILTIN_CANCEL_CANCEL: u32 = 445;
+pub const BUILTIN_CANCEL_IS_CANCELLED: u32 = 446;
+pub const BUILTIN_CANCEL_THROW_IF_CANCELLED: u32 = 447;
+pub const BUILTIN_TASK_JOIN_ALL: u32 = 448;
+/// Dynamic reflection query builtins: first arg is the encoded row table.
+pub const BUILTIN_REFLECT_KIND: u32 = 449;
+pub const BUILTIN_REFLECT_FIELDS: u32 = 450;
+pub const BUILTIN_REFLECT_ANNOTATIONS: u32 = 451;
+pub const BUILTIN_REFLECT_HAS: u32 = 452;
+pub const BUILTIN_REFLECT_GET: u32 = 453;
+pub const BUILTIN_REFLECT_FIELD_TYPE: u32 = 454;
+pub const BUILTIN_REFLECT_FIELD_ANNOTATIONS: u32 = 455;
+pub const BUILTIN_REFLECT_FIELD_GET: u32 = 456;
+pub const BUILTIN_REFLECT_NEW: u32 = 457;
+pub const BUILTIN_REFLECT_FIELD_SET_I32: u32 = 458;
+pub const BUILTIN_REFLECT_FIELD_SET_I64: u32 = 459;
+pub const BUILTIN_REFLECT_FIELD_SET_F64: u32 = 460;
+pub const BUILTIN_REFLECT_FIELD_SET_BOOL: u32 = 461;
+pub const BUILTIN_REFLECT_FIELD_SET_REF: u32 = 462;
+/// Host stdlib namespaces: crypto / compress / random / fs / os / uuid / runtime.
+pub const BUILTIN_CRYPTO_SHA256: u32 = 463;
+pub const BUILTIN_CRYPTO_SHA1: u32 = 464;
+pub const BUILTIN_CRYPTO_SHA512: u32 = 465;
+pub const BUILTIN_CRYPTO_SHA1_HEX: u32 = 466;
+pub const BUILTIN_CRYPTO_SHA256_HEX: u32 = 467;
+pub const BUILTIN_CRYPTO_HMAC_SHA256: u32 = 468;
+pub const BUILTIN_CRYPTO_PBKDF2_SHA256: u32 = 469;
+pub const BUILTIN_CRYPTO_BASE64_ENCODE: u32 = 470;
+pub const BUILTIN_CRYPTO_BASE64_DECODE: u32 = 471;
+pub const BUILTIN_CRYPTO_HEX_DECODE: u32 = 472;
+pub const BUILTIN_COMPRESS_GZIP_BASE64: u32 = 473;
+pub const BUILTIN_COMPRESS_GUNZIP_BASE64: u32 = 474;
+pub const BUILTIN_COMPRESS_ZLIB_BASE64: u32 = 475;
+pub const BUILTIN_COMPRESS_UNZLIB_BASE64: u32 = 476;
+pub const BUILTIN_RANDOM_INT: u32 = 477;
+pub const BUILTIN_RANDOM_FLOAT: u32 = 478;
+pub const BUILTIN_FS_READ_TO_STRING: u32 = 479;
+pub const BUILTIN_FS_WRITE_STRING: u32 = 480;
+pub const BUILTIN_FS_EXISTS: u32 = 481;
+pub const BUILTIN_FS_REMOVE: u32 = 482;
+pub const BUILTIN_FS_CREATE_DIR_ALL: u32 = 483;
+pub const BUILTIN_FS_LIST_DIR: u32 = 484;
+pub const BUILTIN_FS_CWD: u32 = 485;
+pub const BUILTIN_FS_CANONICALIZE: u32 = 486;
+pub const BUILTIN_OS_GETENV: u32 = 487;
+pub const BUILTIN_OS_ARGS: u32 = 488;
+pub const BUILTIN_OS_PLATFORM: u32 = 489;
+pub const BUILTIN_UUID_NEW: u32 = 490;
+pub const BUILTIN_UUID_V7: u32 = 491;
+pub const BUILTIN_RUNTIME_VERSION: u32 = 492;
+/// Channel basics (append-only). Channels are host Obj values with a queue.
+pub const BUILTIN_CHANNEL_CREATE: u32 = 493;
+pub const BUILTIN_CHANNEL_UNLIMITED: u32 = 494;
+pub const BUILTIN_CHANNEL_SEND_REF: u32 = 495;
+pub const BUILTIN_CHANNEL_SEND_I32: u32 = 496;
+pub const BUILTIN_CHANNEL_SEND_I64: u32 = 497;
+pub const BUILTIN_CHANNEL_SEND_F64: u32 = 498;
+pub const BUILTIN_CHANNEL_SEND_BOOL: u32 = 499;
+pub const BUILTIN_CHANNEL_TRY_SEND_REF: u32 = 500;
+pub const BUILTIN_CHANNEL_TRY_SEND_I32: u32 = 501;
+pub const BUILTIN_CHANNEL_TRY_SEND_I64: u32 = 502;
+pub const BUILTIN_CHANNEL_TRY_SEND_F64: u32 = 503;
+pub const BUILTIN_CHANNEL_TRY_SEND_BOOL: u32 = 504;
+pub const BUILTIN_CHANNEL_RECEIVE_REF: u32 = 505;
+pub const BUILTIN_CHANNEL_RECEIVE_I32: u32 = 506;
+pub const BUILTIN_CHANNEL_RECEIVE_I64: u32 = 507;
+pub const BUILTIN_CHANNEL_RECEIVE_F64: u32 = 508;
+pub const BUILTIN_CHANNEL_RECEIVE_BOOL: u32 = 509;
+pub const BUILTIN_CHANNEL_CAPACITY: u32 = 510;
+pub const BUILTIN_CHANNEL_CLOSED: u32 = 511;
+pub const BUILTIN_CHANNEL_LENGTH: u32 = 512;
+pub const BUILTIN_CHANNEL_CLOSE: u32 = 513;
+pub const BUILTIN_CHANNEL_RECEIVE_OR_REF: u32 = 514;
+pub const BUILTIN_CHANNEL_RECEIVE_OR_I32: u32 = 515;
+pub const BUILTIN_CHANNEL_RECEIVE_OR_I64: u32 = 516;
+pub const BUILTIN_CHANNEL_RECEIVE_OR_F64: u32 = 517;
+pub const BUILTIN_CHANNEL_RECEIVE_OR_BOOL: u32 = 518;
+pub const BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64: u32 = 519;
+pub const BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64: u32 = 520;
+/// Runtime introspection JSON and hex-in crypto aliases (append-only).
+pub const BUILTIN_RUNTIME_PLATFORM: u32 = 521;
+pub const BUILTIN_RUNTIME_CPU: u32 = 522;
+pub const BUILTIN_RUNTIME_MEMORY: u32 = 523;
+pub const BUILTIN_RUNTIME_DISKS: u32 = 524;
+pub const BUILTIN_RUNTIME_GPUS: u32 = 525;
+pub const BUILTIN_RUNTIME_INFO: u32 = 526;
+pub const BUILTIN_CRYPTO_HMAC_SHA256_HEX: u32 = 527;
+pub const BUILTIN_CRYPTO_PBKDF2_SHA256_HEX: u32 = 528;
+pub const BUILTIN_CHANNEL_SELECT: u32 = 529;
+/// Structured logging namespace (append-only).
+pub const BUILTIN_LOG_CONFIGURE: u32 = 530;
+pub const BUILTIN_LOG_SET_LEVEL: u32 = 531;
+pub const BUILTIN_LOG_SET_FORMAT: u32 = 532;
+pub const BUILTIN_LOG_SET_APPENDER: u32 = 533;
+pub const BUILTIN_LOG_SET_LOGGER: u32 = 534;
+pub const BUILTIN_LOG_SET_MAX_LINES: u32 = 535;
+pub const BUILTIN_LOG_SET_CLOCK: u32 = 536;
+pub const BUILTIN_LOG_LEVEL: u32 = 537;
+pub const BUILTIN_LOG_FLUSH: u32 = 538;
+pub const BUILTIN_LOG_INFO_FIELDS: u32 = 539;
+pub const BUILTIN_LOG_EVENT: u32 = 540;
+pub const BUILTIN_LOG_TRACE: u32 = 541;
+pub const BUILTIN_LOG_DEBUG: u32 = 542;
+pub const BUILTIN_LOG_INFO: u32 = 543;
+pub const BUILTIN_LOG_WARN: u32 = 544;
+pub const BUILTIN_LOG_ERROR: u32 = 545;
+/// Generic `Sys.Sync*` call: arg 0 is the builtin name, remaining args are values.
+pub const BUILTIN_SYS_SYNC_CALL: u32 = 546;
+/// Generic `Sys.Os*` call: arg 0 is the builtin name, remaining args are values.
+pub const BUILTIN_SYS_OS_CALL: u32 = 547;
+/// Generic remaining `Sys.*` call: arg 0 is the builtin name, remaining args are values.
+pub const BUILTIN_SYS_NATIVE_CALL: u32 = 548;
+/// Handle-based IO builtins (append-only): line input and raw byte streams.
+pub const BUILTIN_IO_READ_LINE: u32 = 549;
+pub const BUILTIN_IO_READ_BYTES: u32 = 550;
+pub const BUILTIN_IO_WRITE_BYTES: u32 = 551;
+/// Ordered JSON object namespace (`Json.Order.*`, append-only).
+pub const BUILTIN_JSON_ORDER_NEW: u32 = 552;
+pub const BUILTIN_JSON_ORDER_PARSE: u32 = 553;
+pub const BUILTIN_JSON_ORDER_SET: u32 = 554;
+pub const BUILTIN_JSON_ORDER_GET: u32 = 555;
+pub const BUILTIN_JSON_ORDER_HAS: u32 = 556;
+pub const BUILTIN_JSON_ORDER_KEYS: u32 = 557;
+pub const BUILTIN_JSON_ORDER_REMOVE: u32 = 558;
+pub const BUILTIN_JSON_ORDER_STRINGIFY: u32 = 559;
+pub const BUILTIN_JSON_ORDER_AS_I64: u32 = 560;
+pub const BUILTIN_JSON_ORDER_AS_F64: u32 = 561;
+pub const BUILTIN_JSON_ORDER_AS_BOOL: u32 = 562;
+pub const BUILTIN_JSON_ORDER_AS_STRING: u32 = 563;
+pub const BUILTIN_JSON_ORDER_SET_BOOL: u32 = 564;
+pub const BUILTIN_REF_EQUALS: u32 = 565;
+pub const BUILTIN_SEQ_INSERT_REF: u32 = 566;
+pub const BUILTIN_SEQ_INSERT_I32: u32 = 567;
+pub const BUILTIN_SEQ_INSERT_I64: u32 = 568;
+pub const BUILTIN_SEQ_INSERT_F64: u32 = 569;
+pub const BUILTIN_SEQ_INSERT_BOOL: u32 = 570;
+
+const TYPED_ELEM_REGS: &[RegType] = &[
+    RegType::Ref,
+    RegType::I32,
+    RegType::I64,
+    RegType::F64,
+    RegType::I64,
+];
+
+pub fn builtin_sig(id: u32) -> Option<BuiltinSig> {
+    const R: RegType = RegType::Ref;
+    const I32: RegType = RegType::I32;
+    const I64: RegType = RegType::I64;
+    const F64: RegType = RegType::F64;
+    const R1: &[RegType] = &[R];
+    const R2: &[RegType] = &[R, R];
+    const R3: &[RegType] = &[R, R, R];
+    const R_I32_I32: &[RegType] = &[R, I32, I32];
+    const R_I32: &[RegType] = &[R, I32];
+    const R0: &[RegType] = &[];
+    let p = |kind: u32| -> Option<&'static [RegType]> {
+        Some(match kind {
+            0 => &[R, R],
+            1 => &[R, I32],
+            2 => &[R, I64],
+            3 => &[R, F64],
+            4 => &[R, R, R],
+            5 => &[R, I32, R],
+            6 => &[R, I32, I32],
+            7 => &[R, I32, I64],
+            8 => &[R, I32, F64],
+            _ => return None,
+        })
+    };
+    Some(match id {
+        BUILTIN_STRING_LEN => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_STRING_CONCAT => BuiltinSig { params: R2, ret: R },
+        BUILTIN_STRING_CONTAINS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_STRING_EQUALS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_REFLECT_TYPE_OF => BuiltinSig { params: R1, ret: R },
+        BUILTIN_MATH_ABS | BUILTIN_MATH_SQRT | BUILTIN_MATH_FLOOR | BUILTIN_MATH_CEIL
+        | BUILTIN_MATH_ROUND | BUILTIN_MATH_SIN | BUILTIN_MATH_COS | BUILTIN_MATH_TAN
+        | BUILTIN_MATH_LOG | BUILTIN_MATH_EXP => BuiltinSig { params: &[F64], ret: F64 },
+        BUILTIN_MATH_ATAN2 | BUILTIN_MATH_POW | BUILTIN_MATH_MIN | BUILTIN_MATH_MAX => {
+            BuiltinSig { params: &[F64, F64], ret: F64 }
+        }
+        BUILTIN_MATH_IABS => BuiltinSig { params: &[I64], ret: I64 },
+        BUILTIN_MATH_IMIN | BUILTIN_MATH_IMAX => BuiltinSig { params: &[I64, I64], ret: I64 },
+        BUILTIN_MATH_PI => BuiltinSig { params: R0, ret: F64 },
+        BUILTIN_RECORD_GET_I32 => BuiltinSig { params: R_I32_I32, ret: I32 },
+        BUILTIN_RECORD_GET_I64 => BuiltinSig { params: R_I32_I32, ret: I64 },
+        BUILTIN_RECORD_GET_F64 => BuiltinSig { params: R_I32_I32, ret: F64 },
+        BUILTIN_RECORD_GET_REF => BuiltinSig { params: R_I32_I32, ret: R },
+        BUILTIN_RECORD_SET_I32 => BuiltinSig { params: &[R, I32, I32, I32], ret: I64 },
+        BUILTIN_RECORD_SET_I64 => BuiltinSig { params: &[R, I32, I32, I64], ret: I64 },
+        BUILTIN_RECORD_SET_F64 => BuiltinSig { params: &[R, I32, I32, F64], ret: I64 },
+        BUILTIN_RECORD_SET_REF => BuiltinSig { params: &[R, I32, I32, R], ret: I64 },
+        BUILTIN_F32_ADD | BUILTIN_F32_SUB | BUILTIN_F32_MUL | BUILTIN_F32_DIV => {
+            BuiltinSig { params: &[F64, F64], ret: F64 }
+        }
+        BUILTIN_F32_FROM_SIGNED_I64 | BUILTIN_F32_FROM_UNSIGNED_U64 => {
+            BuiltinSig { params: &[I64], ret: F64 }
+        }
+        BUILTIN_F32_FROM_F64 => BuiltinSig { params: &[F64], ret: F64 },
+        BUILTIN_F32_FMA => BuiltinSig { params: &[F64, F64, F64], ret: F64 },
+        BUILTIN_FLOAT64_TO_BITS => BuiltinSig { params: &[F64], ret: I64 },
+        BUILTIN_FLOAT64_FROM_BITS => BuiltinSig { params: &[I64], ret: F64 },
+        BUILTIN_FLOAT32_TO_BITS => BuiltinSig { params: &[F64], ret: I32 },
+        BUILTIN_FLOAT32_FROM_BITS => BuiltinSig { params: &[I32], ret: F64 },
+        BUILTIN_MEMVIEW_NEW => BuiltinSig { params: &[R, I64, I64], ret: R },
+        BUILTIN_MEMVIEW_LEN => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_MEMVIEW_GET => BuiltinSig { params: R_I32, ret: I32 },
+        BUILTIN_MEMVIEW_SET => BuiltinSig { params: p(6)?, ret: I64 },
+        BUILTIN_MEMVIEW_SUB => BuiltinSig { params: R_I32_I32, ret: R },
+        BUILTIN_MEMVIEW_AS_STRING => BuiltinSig { params: R1, ret: R },
+        BUILTIN_BYTES_VIEW => BuiltinSig { params: R1, ret: R },
+        BUILTIN_SIMD_INT32X4 => BuiltinSig { params: &[I32, I32, I32, I32], ret: R },
+        BUILTIN_SIMD_FLOAT32X4 => BuiltinSig { params: &[F64, F64, F64, F64], ret: R },
+        BUILTIN_SIMD_ADD_FLOAT32 | BUILTIN_SIMD_MUL_FLOAT32
+        | BUILTIN_SIMD_ADD_FLOAT32_CANONICAL | BUILTIN_SIMD_SUB_FLOAT32_CANONICAL
+        | BUILTIN_SIMD_MUL_FLOAT32_CANONICAL | BUILTIN_SIMD_DIV_FLOAT32_CANONICAL
+        | BUILTIN_SIMD_AND_INT32 | BUILTIN_SIMD_OR_INT32 | BUILTIN_SIMD_XOR_INT32
+        | BUILTIN_SIMD_LESS_FLOAT32 | BUILTIN_SIMD_LESS_INT32
+        | BUILTIN_SIMD_MIN_INT32 | BUILTIN_SIMD_MAX_INT32
+        | BUILTIN_SIMD_ADD | BUILTIN_SIMD_SUB | BUILTIN_SIMD_MUL => {
+            BuiltinSig { params: R2, ret: R }
+        }
+        BUILTIN_SIMD_FLOAT32X4_TO_RAW_BITS | BUILTIN_SIMD_FLOAT32X4_FROM_RAW_BITS
+        | BUILTIN_SIMD_NOT_INT32 => BuiltinSig { params: R1, ret: R },
+        BUILTIN_SIMD_BITSELECT_INT32 | BUILTIN_SIMD_SELECT_FLOAT32
+        | BUILTIN_SIMD_SELECT_INT32 | BUILTIN_SIMD_CLAMP_INT32 => {
+            BuiltinSig { params: R3, ret: R }
+        }
+        BUILTIN_SIMD_PERMUTE_INT32 | BUILTIN_SIMD_PERMUTE_FLOAT32
+        | BUILTIN_SIMD_SHL_INT32 | BUILTIN_SIMD_SHR_LOGICAL_INT32
+        | BUILTIN_SIMD_SHR_ARITHMETIC_INT32 => BuiltinSig { params: &[R, I64], ret: R },
+        BUILTIN_SIMD_LANE_FLOAT32 => BuiltinSig { params: &[R, I64], ret: F64 },
+        BUILTIN_SIMD_LANE => BuiltinSig { params: &[R, I64], ret: I32 },
+        BUILTIN_SIMD_MASK_BITS | BUILTIN_SIMD_SIZE_OF | BUILTIN_SIMD_ALIGN_OF => {
+            BuiltinSig { params: R1, ret: I32 }
+        }
+        BUILTIN_SIMD_SUM_WIDE_INT32 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_SIMD_SUM_FLOAT32 | BUILTIN_SIMD_MIN_FLOAT32 | BUILTIN_SIMD_MAX_FLOAT32 => {
+            BuiltinSig { params: R1, ret: F64 }
+        }
+        BUILTIN_SIMD_LOAD | BUILTIN_SIMD_LOAD_FLOAT32 => {
+            BuiltinSig { params: R_I32, ret: R }
+        }
+        BUILTIN_SIMD_STORE | BUILTIN_SIMD_STORE_FLOAT32 => {
+            BuiltinSig { params: p(5)?, ret: I64 }
+        }
+        BUILTIN_SIMD_LOAD_FLOAT32_TAIL | BUILTIN_SIMD_LOAD_INT32_TAIL => {
+            BuiltinSig { params: R_I32_I32, ret: R }
+        }
+        BUILTIN_SIMD_STORE_FLOAT32_TAIL | BUILTIN_SIMD_STORE_INT32_TAIL => {
+            BuiltinSig { params: &[R, I32, I32, R], ret: I64 }
+        }
+        BUILTIN_SIMD_EQUALS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_ASSERT_BOOL => BuiltinSig { params: &[I64], ret: I64 },
+        BUILTIN_ASSERT_EQ_BOOL | BUILTIN_ASSERT_NE_BOOL => {
+            BuiltinSig { params: &[I64, I64], ret: I64 }
+        }
+        BUILTIN_ASSERT_EQ_I32 | BUILTIN_ASSERT_NE_I32 => {
+            BuiltinSig { params: &[I32, I32], ret: I64 }
+        }
+        BUILTIN_ASSERT_EQ_I64 | BUILTIN_ASSERT_NE_I64 => {
+            BuiltinSig { params: &[I64, I64], ret: I64 }
+        }
+        BUILTIN_ASSERT_EQ_F64 | BUILTIN_ASSERT_NE_F64 => {
+            BuiltinSig { params: &[F64, F64], ret: I64 }
+        }
+        BUILTIN_ASSERT_EQ_REF | BUILTIN_ASSERT_NE_REF => {
+            BuiltinSig { params: R2, ret: I64 }
+        }
+        BUILTIN_IO_PRINT | BUILTIN_IO_PRINTLN | BUILTIN_IO_EPRINTLN => {
+            BuiltinSig { params: R1, ret: I64 }
+        }
+        BUILTIN_IO_FLUSH | BUILTIN_THREAD_YIELD_NOW => BuiltinSig { params: R0, ret: I64 },
+        BUILTIN_REFLECT_IS_TYPE => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_MATH_RANDOM => BuiltinSig { params: R0, ret: F64 },
+        BUILTIN_TIME_NOW_MS | BUILTIN_TIME_NOW_US | BUILTIN_THREAD_ID
+        | BUILTIN_THREAD_AVAILABLE_PARALLELISM => BuiltinSig { params: R0, ret: I64 },
+        BUILTIN_TIME_SLEEP_MS => BuiltinSig { params: &[I32], ret: I64 },
+        BUILTIN_CRYPTO_HEX_ENCODE => BuiltinSig { params: R1, ret: R },
+        BUILTIN_CRYPTO_HEX_DECODE_BYTES => BuiltinSig { params: R1, ret: R },
+        BUILTIN_BYTES_TRY_GROW => BuiltinSig { params: &[R, I32], ret: I64 },
+        BUILTIN_BYTES_IS_VALID_UTF8 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_BYTES_SNAPSHOT_UTF8_WINDOW => BuiltinSig { params: &[R, I64, I64], ret: R },
+        BUILTIN_BYTES_TRY_GET_OPTION => BuiltinSig { params: &[R, I64], ret: R },
+        BUILTIN_PARSE_I32 => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_PARSE_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_PARSE_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_PANIC => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_TASK_AFTER_MS => BuiltinSig { params: &[I32], ret: R },
+        BUILTIN_TASK_DEADLINE_FAILURE_CODE => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_TASK_JOIN | BUILTIN_TASK_CANCEL | BUILTIN_TASK_IS_DONE
+        | BUILTIN_TASK_IS_CANCELLED | BUILTIN_TASK_IS_COMPLETED
+        | BUILTIN_TASK_IS_FAILED | BUILTIN_TASK_CANCEL_AND_JOIN => {
+            BuiltinSig { params: R1, ret: I64 }
+        }
+        BUILTIN_TASK_JOIN_RESULT => BuiltinSig { params: &[R, I64], ret: R },
+        BUILTIN_TASK_AWAIT_I32 => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_TASK_AWAIT_I64 | BUILTIN_TASK_AWAIT_BOOL => {
+            BuiltinSig { params: R1, ret: I64 }
+        }
+        BUILTIN_TASK_AWAIT_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_TASK_AWAIT_REF => BuiltinSig { params: R1, ret: R },
+        BUILTIN_CANCEL_TOKEN => BuiltinSig { params: R0, ret: R },
+        BUILTIN_CANCEL_CANCEL | BUILTIN_CANCEL_IS_CANCELLED
+        | BUILTIN_CANCEL_THROW_IF_CANCELLED => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_TASK_JOIN_ALL => BuiltinSig { params: R2, ret: R },
+        BUILTIN_REFLECT_KIND | BUILTIN_REFLECT_FIELDS | BUILTIN_REFLECT_ANNOTATIONS => {
+            BuiltinSig { params: R2, ret: R }
+        }
+        BUILTIN_REFLECT_HAS => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_REFLECT_GET => BuiltinSig { params: &[R, R, R, R], ret: R },
+        BUILTIN_REFLECT_FIELD_TYPE | BUILTIN_REFLECT_FIELD_ANNOTATIONS => {
+            BuiltinSig { params: R3, ret: R }
+        }
+        BUILTIN_REFLECT_FIELD_GET => BuiltinSig { params: &[R, R, R, R, R], ret: R },
+        BUILTIN_REFLECT_NEW => BuiltinSig { params: R2, ret: R },
+        BUILTIN_REFLECT_FIELD_SET_I32 => BuiltinSig { params: &[R, R, I32], ret: I64 },
+        BUILTIN_REFLECT_FIELD_SET_I64 => BuiltinSig { params: &[R, R, I64], ret: I64 },
+        BUILTIN_REFLECT_FIELD_SET_F64 => BuiltinSig { params: &[R, R, F64], ret: I64 },
+        BUILTIN_REFLECT_FIELD_SET_BOOL => BuiltinSig { params: &[R, R, I64], ret: I64 },
+        BUILTIN_REFLECT_FIELD_SET_REF => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_CRYPTO_SHA256 | BUILTIN_CRYPTO_SHA1 | BUILTIN_CRYPTO_SHA512
+        | BUILTIN_CRYPTO_SHA1_HEX | BUILTIN_CRYPTO_SHA256_HEX
+        | BUILTIN_CRYPTO_BASE64_ENCODE | BUILTIN_CRYPTO_BASE64_DECODE
+        | BUILTIN_CRYPTO_HEX_DECODE | BUILTIN_COMPRESS_GZIP_BASE64
+        | BUILTIN_COMPRESS_GUNZIP_BASE64 | BUILTIN_COMPRESS_ZLIB_BASE64
+        | BUILTIN_COMPRESS_UNZLIB_BASE64 | BUILTIN_FS_READ_TO_STRING
+        | BUILTIN_FS_CANONICALIZE | BUILTIN_OS_GETENV | BUILTIN_FS_LIST_DIR => {
+            BuiltinSig { params: R1, ret: R }
+        }
+        BUILTIN_OS_PLATFORM | BUILTIN_UUID_NEW | BUILTIN_UUID_V7
+        | BUILTIN_RUNTIME_VERSION | BUILTIN_FS_CWD | BUILTIN_OS_ARGS => {
+            BuiltinSig { params: R0, ret: R }
+        }
+        BUILTIN_CRYPTO_HMAC_SHA256 => BuiltinSig { params: R2, ret: R },
+        BUILTIN_CRYPTO_PBKDF2_SHA256 => BuiltinSig { params: &[R, R, I64], ret: R },
+        BUILTIN_RANDOM_INT => BuiltinSig { params: &[I32, I32], ret: I32 },
+        BUILTIN_RANDOM_FLOAT => BuiltinSig { params: R0, ret: F64 },
+        BUILTIN_FS_WRITE_STRING => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_FS_EXISTS | BUILTIN_FS_REMOVE | BUILTIN_FS_CREATE_DIR_ALL => {
+            BuiltinSig { params: R1, ret: I64 }
+        }
+        BUILTIN_CHANNEL_CREATE => BuiltinSig { params: &[I32], ret: R },
+        BUILTIN_CHANNEL_UNLIMITED => BuiltinSig { params: R0, ret: R },
+        BUILTIN_CHANNEL_SEND_REF => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_CHANNEL_SEND_I32 => BuiltinSig { params: &[R, I32], ret: I64 },
+        BUILTIN_CHANNEL_SEND_I64 => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_SEND_F64 => BuiltinSig { params: &[R, F64], ret: I64 },
+        BUILTIN_CHANNEL_SEND_BOOL => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_TRY_SEND_REF => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_CHANNEL_TRY_SEND_I32 => BuiltinSig { params: &[R, I32], ret: I64 },
+        BUILTIN_CHANNEL_TRY_SEND_I64 => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_TRY_SEND_F64 => BuiltinSig { params: &[R, F64], ret: I64 },
+        BUILTIN_CHANNEL_TRY_SEND_BOOL => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_RECEIVE_REF => BuiltinSig { params: R1, ret: R },
+        BUILTIN_CHANNEL_RECEIVE_I32 => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_CHANNEL_RECEIVE_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_CHANNEL_RECEIVE_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_CHANNEL_RECEIVE_BOOL => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_CHANNEL_CAPACITY | BUILTIN_CHANNEL_LENGTH => {
+            BuiltinSig { params: R1, ret: I32 }
+        }
+        BUILTIN_CHANNEL_CLOSED | BUILTIN_CHANNEL_CLOSE => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_CHANNEL_RECEIVE_OR_REF => BuiltinSig { params: R2, ret: R },
+        BUILTIN_CHANNEL_RECEIVE_OR_I32 => BuiltinSig { params: &[R, I32], ret: I32 },
+        BUILTIN_CHANNEL_RECEIVE_OR_I64 => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_RECEIVE_OR_F64 => BuiltinSig { params: &[R, F64], ret: F64 },
+        BUILTIN_CHANNEL_RECEIVE_OR_BOOL => BuiltinSig { params: &[R, I64], ret: I64 },
+        BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64
+        | BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64 => BuiltinSig { params: R1, ret: R },
+        BUILTIN_RUNTIME_PLATFORM
+        | BUILTIN_RUNTIME_CPU
+        | BUILTIN_RUNTIME_MEMORY
+        | BUILTIN_RUNTIME_DISKS
+        | BUILTIN_RUNTIME_GPUS
+        | BUILTIN_RUNTIME_INFO => BuiltinSig { params: R0, ret: R },
+        BUILTIN_CRYPTO_HMAC_SHA256_HEX => BuiltinSig { params: R2, ret: R },
+        BUILTIN_CRYPTO_PBKDF2_SHA256_HEX => BuiltinSig { params: &[R, R, I64], ret: R },
+        BUILTIN_CHANNEL_SELECT => BuiltinSig { params: R2, ret: I32 },
+        BUILTIN_LOG_CONFIGURE => BuiltinSig { params: &[R, R, I64, I64], ret: I64 },
+        BUILTIN_LOG_SET_LEVEL
+        | BUILTIN_LOG_SET_FORMAT
+        | BUILTIN_LOG_SET_APPENDER
+        | BUILTIN_LOG_SET_LOGGER => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_LOG_SET_MAX_LINES | BUILTIN_LOG_SET_CLOCK => {
+            BuiltinSig { params: &[I64], ret: I64 }
+        }
+        BUILTIN_LOG_LEVEL => BuiltinSig { params: R0, ret: R },
+        BUILTIN_LOG_FLUSH => BuiltinSig { params: R0, ret: I64 },
+        BUILTIN_LOG_INFO_FIELDS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_LOG_EVENT => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_LOG_TRACE | BUILTIN_LOG_DEBUG | BUILTIN_LOG_INFO | BUILTIN_LOG_WARN
+        | BUILTIN_LOG_ERROR => BuiltinSig { params: R0, ret: I64 },
+        BUILTIN_SYS_SYNC_CALL | BUILTIN_SYS_OS_CALL | BUILTIN_SYS_NATIVE_CALL => {
+            BuiltinSig { params: R0, ret: R }
+        }
+        BUILTIN_IO_READ_LINE => BuiltinSig { params: R0, ret: R },
+        BUILTIN_IO_READ_BYTES => BuiltinSig { params: &[R, I64], ret: R },
+        BUILTIN_IO_WRITE_BYTES => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_JSON_ORDER_NEW => BuiltinSig { params: R0, ret: R },
+        BUILTIN_JSON_ORDER_PARSE => BuiltinSig { params: R1, ret: R },
+        BUILTIN_JSON_ORDER_SET => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_JSON_ORDER_GET => BuiltinSig { params: R2, ret: R },
+        BUILTIN_JSON_ORDER_HAS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_JSON_ORDER_KEYS => BuiltinSig { params: R1, ret: R },
+        BUILTIN_JSON_ORDER_REMOVE => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_JSON_ORDER_STRINGIFY => BuiltinSig { params: R1, ret: R },
+        BUILTIN_JSON_ORDER_AS_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_JSON_ORDER_AS_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_JSON_ORDER_AS_BOOL => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_JSON_ORDER_AS_STRING => BuiltinSig { params: R1, ret: R },
+        BUILTIN_JSON_ORDER_SET_BOOL => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_STRING_STARTS_WITH => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_STRING_ENDS_WITH => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_STRING_SUBSTR => BuiltinSig { params: R_I32_I32, ret: R },
+        BUILTIN_STRING_SPLIT => BuiltinSig { params: R2, ret: R },
+        BUILTIN_STRING_TRIM => BuiltinSig { params: R1, ret: R },
+        BUILTIN_STRING_TO_UPPER => BuiltinSig { params: R1, ret: R },
+        BUILTIN_STRING_TO_LOWER => BuiltinSig { params: R1, ret: R },
+        BUILTIN_STRING_TO_INT => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_STRING_TO_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_STRING_TO_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_STRING_REPLACE => BuiltinSig { params: R3, ret: R },
+        BUILTIN_STRING_INDEX_OF => BuiltinSig { params: R2, ret: I32 },
+        BUILTIN_STRING_AS_BYTES => BuiltinSig { params: R1, ret: R },
+        BUILTIN_COLLECTION_LEN => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_BYTES_LEN => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_BYTES_AS_STRING => BuiltinSig { params: R1, ret: R },
+        BUILTIN_BYTES_GET => BuiltinSig { params: R_I32, ret: I32 },
+        BUILTIN_LIST_NEW | BUILTIN_MAP_NEW | BUILTIN_SET_NEW | BUILTIN_QUEUE_NEW
+        | BUILTIN_ARRAY_NEW => BuiltinSig { params: R0, ret: R },
+        BUILTIN_SEQ_PUSH_REF => BuiltinSig { params: p(0)?, ret: I64 },
+        BUILTIN_SEQ_PUSH_I32 => BuiltinSig { params: p(1)?, ret: I64 },
+        BUILTIN_SEQ_PUSH_I64 => BuiltinSig { params: p(2)?, ret: I64 },
+        BUILTIN_SEQ_PUSH_F64 => BuiltinSig { params: p(3)?, ret: I64 },
+        BUILTIN_SEQ_PUSH_BOOL => BuiltinSig { params: p(2)?, ret: I64 },
+        BUILTIN_SEQ_POP_REF | BUILTIN_SEQ_GET_REF => {
+            BuiltinSig { params: if id == BUILTIN_SEQ_POP_REF { R1 } else { R_I32 }, ret: R }
+        }
+        BUILTIN_SEQ_POP_I32 => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_SEQ_POP_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_SEQ_POP_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_SEQ_POP_BOOL => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_SEQ_GET_I32 => BuiltinSig { params: R_I32, ret: I32 },
+        BUILTIN_SEQ_GET_I64 => BuiltinSig { params: R_I32, ret: I64 },
+        BUILTIN_SEQ_GET_F64 => BuiltinSig { params: R_I32, ret: F64 },
+        BUILTIN_SEQ_GET_BOOL => BuiltinSig { params: R_I32, ret: I64 },
+        BUILTIN_SEQ_SET_REF => BuiltinSig { params: p(5)?, ret: I64 },
+        BUILTIN_SEQ_SET_I32 => BuiltinSig { params: p(6)?, ret: I64 },
+        BUILTIN_SEQ_SET_I64 => BuiltinSig { params: p(7)?, ret: I64 },
+        BUILTIN_SEQ_SET_F64 => BuiltinSig { params: p(8)?, ret: I64 },
+        BUILTIN_SEQ_SET_BOOL => BuiltinSig { params: p(7)?, ret: I64 },
+        BUILTIN_REF_EQUALS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_SEQ_INSERT_REF => BuiltinSig { params: p(5)?, ret: I64 },
+        BUILTIN_SEQ_INSERT_I32 => BuiltinSig { params: p(6)?, ret: I64 },
+        BUILTIN_SEQ_INSERT_I64 => BuiltinSig { params: p(7)?, ret: I64 },
+        BUILTIN_SEQ_INSERT_F64 => BuiltinSig { params: p(8)?, ret: I64 },
+        BUILTIN_SEQ_INSERT_BOOL => BuiltinSig { params: p(7)?, ret: I64 },
+        BUILTIN_SEQ_CONTAINS_REF | BUILTIN_SEQ_CONTAINS_I32 => {
+            BuiltinSig { params: p(0)?, ret: I64 }
+        }
+        BUILTIN_SEQ_CONTAINS_I64 | BUILTIN_SEQ_CONTAINS_BOOL => {
+            BuiltinSig { params: p(2)?, ret: I64 }
+        }
+        BUILTIN_SEQ_CONTAINS_F64 => BuiltinSig { params: p(3)?, ret: I64 },
+        BUILTIN_COLLECTION_CLEAR => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_SEQ_JOIN_REF => BuiltinSig { params: R2, ret: R },
+        BUILTIN_MAP_SET_REF => BuiltinSig { params: p(4)?, ret: I64 },
+        BUILTIN_MAP_GET_REF | BUILTIN_MAP_HAS_REF | BUILTIN_MAP_REMOVE_REF => {
+            BuiltinSig { params: R2, ret: if id == BUILTIN_MAP_HAS_REF { I64 } else { R } }
+        }
+        BUILTIN_MAP_GETOR_REF => BuiltinSig { params: p(4)?, ret: R },
+        BUILTIN_SET_ADD_REF | BUILTIN_SET_HAS_REF | BUILTIN_SET_REMOVE_REF => {
+            BuiltinSig { params: R2, ret: I64 }
+        }
+        BUILTIN_BYTES_NEW => BuiltinSig { params: &[I64], ret: R },
+        BUILTIN_BYTES_FROM_STRING => BuiltinSig { params: R1, ret: R },
+        BUILTIN_BYTES_SET => BuiltinSig { params: p(6)?, ret: I64 },
+        BUILTIN_BYTES_SLICE => BuiltinSig { params: R_I32_I32, ret: R },
+        BUILTIN_BYTES_CLEAR => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_MAP_KEYS_REF | BUILTIN_MAP_VALUES_REF | BUILTIN_SET_VALUES_REF => {
+            BuiltinSig { params: R1, ret: R }
+        }
+        BUILTIN_SEQ_IS_EMPTY => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_I32_TO_STRING => BuiltinSig { params: &[I32], ret: R },
+        BUILTIN_I64_TO_STRING => BuiltinSig { params: &[I64], ret: R },
+        BUILTIN_U32_TO_STRING => BuiltinSig { params: &[I32], ret: R },
+        BUILTIN_U64_TO_STRING => BuiltinSig { params: &[I64], ret: R },
+        BUILTIN_F64_TO_STRING => BuiltinSig { params: &[F64], ret: R },
+        BUILTIN_BOOL_TO_STRING => BuiltinSig { params: &[I64], ret: R },
+        BUILTIN_REF_TO_STRING => BuiltinSig { params: R1, ret: R },
+        id if (BUILTIN_MAP_SET_BASE..BUILTIN_TYPED_LIMIT).contains(&id) => {
+            return typed_builtin_sig(id);
+        }
+        BUILTIN_JSON_PARSE | BUILTIN_JSON_STRINGIFY | BUILTIN_JSON_PRETTY
+        | BUILTIN_JSON_AS_STRING | BUILTIN_JSON_TYPE | BUILTIN_JSON_KEYS
+        | BUILTIN_YAML_PARSE | BUILTIN_YAML_STRINGIFY => {
+            BuiltinSig { params: R1, ret: R }
+        }
+        BUILTIN_JSON_GET => BuiltinSig { params: R2, ret: R },
+        BUILTIN_JSON_SET | BUILTIN_JSON_PUT => BuiltinSig { params: R3, ret: I64 },
+        BUILTIN_JSON_REMOVE | BUILTIN_JSON_PUSH => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_JSON_HAS => BuiltinSig { params: R2, ret: I64 },
+        BUILTIN_JSON_AS_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_JSON_AS_F64 => BuiltinSig { params: R1, ret: F64 },
+        BUILTIN_JSON_AS_BOOL => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_JSON_LEN => BuiltinSig { params: R1, ret: I32 },
+        BUILTIN_JSON_ARRAY | BUILTIN_JSON_OBJECT | BUILTIN_JSON_NULL => {
+            BuiltinSig { params: R0, ret: R }
+        }
+        BUILTIN_JSON_FROM_STRING => BuiltinSig { params: R1, ret: R },
+        BUILTIN_JSON_FROM_I64 => BuiltinSig { params: &[I64], ret: R },
+        BUILTIN_JSON_FROM_F64 => BuiltinSig { params: &[F64], ret: R },
+        BUILTIN_JSON_FROM_BOOL => BuiltinSig { params: &[I64], ret: R },
+        id if (BUILTIN_LINQ_WHERE_BASE..BUILTIN_LINQ_LIMIT).contains(&id) => {
+            let tag_ret = |tag: u32| -> Option<RegType> {
+                Some(match tag {
+                    0 => RegType::Ref,
+                    1 => RegType::I32,
+                    2 => RegType::I64,
+                    3 => RegType::F64,
+                    4 => RegType::I64,
+                    _ => return None,
+                })
+            };
+            if (BUILTIN_LINQ_WHERE_BASE..BUILTIN_LINQ_ANY_BASE).contains(&id) {
+                BuiltinSig { params: R2, ret: R }
+            } else if (BUILTIN_LINQ_ANY_BASE..BUILTIN_LINQ_COUNT_BASE).contains(&id) {
+                BuiltinSig { params: R2, ret: I64 }
+            } else if (BUILTIN_LINQ_COUNT_BASE..BUILTIN_LINQ_COUNT_PRED_BASE).contains(&id) {
+                BuiltinSig { params: R1, ret: I32 }
+            } else if (BUILTIN_LINQ_COUNT_PRED_BASE..BUILTIN_LINQ_FIRST_BASE).contains(&id) {
+                BuiltinSig { params: R2, ret: I32 }
+            } else if (BUILTIN_LINQ_FIRST_BASE..BUILTIN_LINQ_FIRST_PRED_BASE).contains(&id) {
+                let tag = id - BUILTIN_LINQ_FIRST_BASE;
+                BuiltinSig { params: R1, ret: tag_ret(tag)? }
+            } else if (BUILTIN_LINQ_FIRST_PRED_BASE..BUILTIN_LINQ_MAP_BASE).contains(&id) {
+                let tag = id - BUILTIN_LINQ_FIRST_PRED_BASE;
+                BuiltinSig { params: R2, ret: tag_ret(tag)? }
+            } else {
+                let out_tag = (id - BUILTIN_LINQ_MAP_BASE) % 5;
+                let _ = tag_ret(out_tag)?;
+                BuiltinSig { params: R2, ret: R }
+            }
+        }
+        _ => return None,
+    })
+}
+
+fn typed_builtin_sig(id: u32) -> Option<BuiltinSig> {
+    const R: RegType = RegType::Ref;
+    const A: RegType = RegType::I32;
+    const B: RegType = RegType::I64;
+    const F: RegType = RegType::F64;
+    const E: RegType = RegType::I64;
+    const REGS: [RegType; 5] = [R, A, B, F, E];
+
+    const P1: [&[RegType]; 5] = [&[R, R], &[R, A], &[R, B], &[R, F], &[R, E]];
+    const P2: [[&[RegType]; 5]; 5] = [
+        [&[R, R, R], &[R, R, A], &[R, R, B], &[R, R, F], &[R, R, E]],
+        [&[R, A, R], &[R, A, A], &[R, A, B], &[R, A, F], &[R, A, E]],
+        [&[R, B, R], &[R, B, A], &[R, B, B], &[R, B, F], &[R, B, E]],
+        [&[R, F, R], &[R, F, A], &[R, F, B], &[R, F, F], &[R, F, E]],
+        [&[R, E, R], &[R, E, A], &[R, E, B], &[R, E, F], &[R, E, E]],
+    ];
+
+    // Set operations: base + tag.
+    for (base, _) in [
+        (BUILTIN_SET_ADD_BASE, 0u8),
+        (BUILTIN_SET_HAS_BASE, 1u8),
+        (BUILTIN_SET_REMOVE_BASE, 2u8),
+    ] {
+        if id >= base && id < base + 5 {
+            let tag = (id - base) as usize;
+            let _ = REGS[tag];
+            return Some(BuiltinSig { params: P1[tag], ret: RegType::I64 });
+        }
+    }
+    // Map operations: base + key*5 + value.
+    let maps = [
+        (BUILTIN_MAP_SET_BASE, 0u8),
+        (BUILTIN_MAP_GET_BASE, 1u8),
+        (BUILTIN_MAP_GETOR_BASE, 2u8),
+        (BUILTIN_MAP_HAS_BASE, 3u8),
+        (BUILTIN_MAP_REMOVE_BASE, 4u8),
+    ];
+    for (base, kind) in maps {
+        if id >= base && id < base + 25 {
+            let combo = (id - base) as usize;
+            let (k, v) = (combo / 5, combo % 5);
+            let ret = match kind {
+                0 | 3 => RegType::I64,
+                _ => REGS[v],
+            };
+            let params = match kind {
+                0 | 2 => P2[k][v],
+                1 | 3 | 4 => P1[k],
+                _ => return None,
+            };
+            return Some(BuiltinSig { params, ret });
+        }
+    }
+    None
 }
 
 impl Op {
@@ -273,12 +1243,62 @@ impl Op {
             61 => Op::EqRef,
             62 => Op::NeRef,
             63 => Op::CallIndirect,
+            64 => Op::NegF64,
+            65 => Op::EqF64,
+            66 => Op::NeF64,
+            67 => Op::LtF64,
+            68 => Op::LeF64,
+            69 => Op::GtF64,
+            70 => Op::GeF64,
+            71 => Op::ConvertI32ToF64,
+            72 => Op::ConvertI64ToF64,
+            73 => Op::ConvertF64ToI32,
+            74 => Op::ConvertF64ToI64,
+            75 => Op::RemF64,
+            76 => Op::ConvertU32ToF64,
+            77 => Op::ConvertU64ToF64,
+            78 => Op::ConvertF64ToU32,
+            79 => Op::ConvertF64ToU64,
+            80 => Op::LtU32,
+            81 => Op::LeU32,
+            82 => Op::GtU32,
+            83 => Op::GeU32,
+            84 => Op::LtU64,
+            85 => Op::LeU64,
+            86 => Op::GtU64,
+            87 => Op::GeU64,
+            88 => Op::DivU32,
+            89 => Op::RemU32,
+            90 => Op::DivU64,
+            91 => Op::RemU64,
+            92 => Op::CallBuiltin,
+            93 => Op::CallVirtual,
+            94 => Op::MakeFn,
+            95 => Op::GetGlobalI32,
+            96 => Op::GetGlobalI64,
+            97 => Op::GetGlobalF64,
+            98 => Op::GetGlobalRef,
+            99 => Op::SetGlobalI32,
+            100 => Op::SetGlobalI64,
+            101 => Op::SetGlobalF64,
+            102 => Op::SetGlobalRef,
+            103 => Op::SumMake,
+            104 => Op::SumVariant,
+            105 => Op::SumPayload,
+            106 => Op::SumEquals,
+            107 => Op::TaskLaunch,
+            108 => Op::Rethrow,
+            109 => Op::FinallyEnd,
+            110 => Op::TaskLaunchWith,
             _ => return None,
         })
     }
 
     fn is_terminator(self) -> bool {
-        matches!(self, Op::Ret | Op::Jmp | Op::Throw | Op::Halt)
+        matches!(
+            self,
+            Op::Ret | Op::Jmp | Op::Throw | Op::Rethrow | Op::Halt | Op::FinallyEnd
+        )
     }
 }
 
@@ -324,6 +1344,8 @@ pub enum PoolConst {
     F64(f64),
     /// UTF-8 字符串字面量；解释执行时由宿主驻留为对象句柄。
     Str(String),
+    /// 原始字节字面量（`b"..."`）；解释执行时由宿主分配 byte[] 句柄。
+    Bytes(Vec<u8>),
 }
 
 impl PoolConst {
@@ -331,7 +1353,7 @@ impl PoolConst {
         match self {
             PoolConst::I64(_) => RegType::I64,
             PoolConst::F64(_) => RegType::F64,
-            PoolConst::Str(_) => RegType::Ref,
+            PoolConst::Str(_) | PoolConst::Bytes(_) => RegType::Ref,
         }
     }
 }
@@ -393,6 +1415,7 @@ pub enum BytecodeError {
     UnknownLocal { method: usize, pc: usize, target: u32 },
     UnknownNative { method: usize, pc: usize, handle: u32 },
     UnknownField { method: usize, pc: usize, handle: u32 },
+    UnknownBuiltin { method: usize, pc: usize, id: u32 },
     ReturnTypeMismatch { method: usize, pc: usize },
     HandlerOutOfRange { method: usize, pc: usize },
     BadRetFlag { method: usize, pc: usize },
@@ -417,9 +1440,12 @@ pub enum VmError {
     NullReference,
     IntegerOverflow,
     DivideByZero,
+    FloatUnorderedComparison,
     Thrown(Value),
     Native(String),
     NoReturn,
+    /// Host requested a cooperative reload at the next statement boundary.
+    Reload,
 }
 
 impl From<BytecodeError> for VmError {
@@ -442,10 +1468,147 @@ pub trait VmHost {
         ))
     }
 
+    /// 分配字节串常量句柄（`b"..."` 字面量）。
+    fn intern_bytes(&mut self, _value: &[u8]) -> Result<u64, VmError> {
+        Err(VmError::Native(
+            "byte constants are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// 宿主内置调用（字符串/集合/字节串等）。默认拒绝，生产宿主必须显式实现。
+    fn call_builtin(&mut self, builtin: u32, _args: &[Value]) -> Result<Value, VmError> {
+        Err(VmError::Native(format!(
+            "WBC builtin {builtin} is not supported by this host"
+        )))
+    }
+
+    /// 读取数组/列表元素快照并按 WBC 元素标签（0=Ref,1=I32,2=I64,3=F64,4=Bool）
+    /// 转换，供解释器执行带回调的 Linq 内置。
+    fn collection_snapshot(
+        &mut self,
+        _value: &Value,
+        _tag: u32,
+    ) -> Result<Vec<Value>, VmError> {
+        Err(VmError::Native(
+            "collection callbacks are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// 以模板集合（Array/List）的容器种类构造新集合，元素按元素标签转换。
+    fn make_collection_like(
+        &mut self,
+        _template: &Value,
+        _tag: u32,
+        _items: Vec<Value>,
+    ) -> Result<Value, VmError> {
+        Err(VmError::Native(
+            "collection callbacks are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// 按 receiver 的运行时类型解析虚方法/接口方法目标句柄。
+    fn resolve_virtual(
+        &mut self,
+        _receiver: &Value,
+        _method: MethodHandle,
+    ) -> Result<MethodHandle, VmError> {
+        Err(VmError::Native(format!(
+            "virtual dispatch for method {} is not supported by this host",
+            _method.0
+        )))
+    }
+
     /// 判断抛出值是否可被静态异常类型捕获（含子类/接口实现）。
     /// catch-all（`u32::MAX`）不经过此方法；默认拒绝 typed catch。
     fn exception_is_type(&mut self, _thrown: &Value, _catch_type: TypeHandle) -> bool {
         false
+    }
+
+    /// 读取全局变量槽位；未初始化时返回 `expected` 的零值。
+    fn get_global(&mut self, slot: u32, expected: RegType) -> Result<Value, VmError> {
+        Err(VmError::Native(format!(
+            "WBC global slot {slot} ({expected:?}) is not supported by this host"
+        )))
+    }
+
+    /// 写入全局变量槽位。
+    fn set_global(&mut self, slot: u32, _value: Value) -> Result<(), VmError> {
+        Err(VmError::Native(format!(
+            "WBC global slot {slot} is not supported by this host"
+        )))
+    }
+
+    /// Construct a checked inline sum (`Option`/`Result`) value and return a Ref handle.
+    fn inline_sum_make(
+        &mut self,
+        _layout_code: u32,
+        _variant_high: u32,
+        _payload: Option<Value>,
+    ) -> Result<Value, VmError> {
+        Err(VmError::Native(
+            "inline sum values are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// Return the inline sum's high tag bit (0=low variant, 1=high variant).
+    fn inline_sum_variant(
+        &mut self,
+        _value: Value,
+        _layout_code: u32,
+    ) -> Result<u32, VmError> {
+        Err(VmError::Native(
+            "inline sum values are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// Extract a matched inline sum payload, normalized to its WBC register type.
+    fn inline_sum_payload(
+        &mut self,
+        _value: Value,
+        _layout_code: u32,
+        _variant_high: u32,
+    ) -> Result<Value, VmError> {
+        Err(VmError::Native(
+            "inline sum values are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// Structural equality of two checked inline sum values of the same layout.
+    fn inline_sum_equals(
+        &mut self,
+        _left: Value,
+        _right: Value,
+        _layout_code: u32,
+    ) -> Result<bool, VmError> {
+        Err(VmError::Native(
+            "inline sum values are not supported by this WBC host".into(),
+        ))
+    }
+
+    /// Construct a read-only list of int32 values (Task.JoinAll result).
+    fn make_i32_list(&mut self, _items: Vec<i32>) -> Result<Value, VmError> {
+        Err(VmError::Native(
+            "i32 list construction is not supported by this WBC host".into(),
+        ))
+    }
+
+    /// Cooperative watch/hot-reload boundary. Hosts return `VmError::Reload`
+    /// when a validated replacement image is queued.
+    fn poll_reload(&mut self) -> Result<(), VmError> {
+        Ok(())
+    }
+
+    /// Spawn a WBC task on a host-provided worker thread. Returning `None`
+    /// keeps the interpreter's lazy inline task fallback.
+    fn spawn_task(
+        &mut self,
+        _method: u64,
+        _args: Vec<Value>,
+        _token: Option<u64>,
+        _unit: &CodeUnit,
+        _method_codes: &HashMap<MethodHandle, u32>,
+    ) -> Option<u64> {
+        None
     }
 }
 
@@ -455,23 +1618,46 @@ pub struct VerifyContext<'a> {
     pub fields: &'a HashMap<FieldHandle, RegType>,
 }
 
+fn sum_variant(layout: InlineSum, high: u8) -> Option<InlineVariant> {
+    match high {
+        0 => Some(layout.family().variants()[0]),
+        1 => Some(layout.family().variants()[1]),
+        _ => None,
+    }
+}
+
+fn sum_payload_reg(layout: InlineSum, variant: InlineVariant) -> Option<RegType> {
+    if layout == InlineSum::RcOptionI64 {
+        return (variant == InlineVariant::Some).then_some(RegType::Ref);
+    }
+    let payload = layout.payload(variant)?;
+    Some(match payload {
+        SumPayload::Bool => RegType::I64,
+        SumPayload::Signed(SumWidth::W8 | SumWidth::W16 | SumWidth::W32)
+        | SumPayload::Unsigned(SumWidth::W8 | SumWidth::W16 | SumWidth::W32) => RegType::I32,
+        SumPayload::Signed(SumWidth::W64) | SumPayload::Unsigned(SumWidth::W64) => RegType::I64,
+        SumPayload::Float(_) => RegType::F64,
+        SumPayload::OwnedStr | SumPayload::OwnedBytes => RegType::Ref,
+    })
+}
+
 /// 验证整个方法单元。任何方法失败即整体拒绝。
 pub fn verify_unit(methods: &[MethodCode], ctx: &VerifyContext) -> Result<(), BytecodeError> {
     if methods.len() > MAX_METHODS_PER_UNIT {
         return Err(BytecodeError::TooManyMethods(methods.len()));
     }
     for (index, method) in methods.iter().enumerate() {
-        verify_method(methods, index, method, ctx)?;
+        verify_method_types(methods, index, method, ctx)?;
     }
     Ok(())
 }
 
-fn verify_method(
+pub fn verify_method_types(
     methods: &[MethodCode],
     method: usize,
     mc: &MethodCode,
     ctx: &VerifyContext,
-) -> Result<(), BytecodeError> {
+) -> Result<Vec<Option<Vec<Option<RegType>>>>, BytecodeError> {
     let n = mc.code.len();
     if n == 0 {
         return Err(BytecodeError::EmptyMethod(method));
@@ -515,22 +1701,45 @@ fn verify_method(
                 reg(ins.a, pc)?;
                 reg(ins.b, pc)?;
             }
-            Op::Const32 | Op::NewObj => reg(ins.a, pc)?,
-            Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32 => {
+            Op::Const32 | Op::NewObj | Op::GetGlobalI32 | Op::GetGlobalI64
+            | Op::GetGlobalF64 | Op::GetGlobalRef => reg(ins.a, pc)?,
+            Op::MakeFn => reg(ins.a, pc)?,
+            Op::TaskLaunch => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                let start = ins.imm as usize;
+                if start + ins.c as usize > regs {
+                    return Err(BytecodeError::ArgWindowOutOfRange { method, pc });
+                }
+            }
+            Op::SetGlobalI32 | Op::SetGlobalI64 | Op::SetGlobalF64 | Op::SetGlobalRef => {
+                reg(ins.a, pc)?;
+            }
+            Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32
+            | Op::DivU32 | Op::RemU32 => {
                 reg(ins.a, pc)?;
                 reg(ins.b, pc)?;
                 reg(ins.c, pc)?;
             }
-            Op::NegI32 | Op::WrapI32 | Op::TruncI64ToI32 | Op::WidenI32ToI64 => {
+            Op::NegI32 | Op::WrapI32 | Op::TruncI64ToI32 | Op::WidenI32ToI64
+            | Op::NegF64
+            | Op::ConvertI32ToF64 | Op::ConvertI64ToF64
+            | Op::ConvertF64ToI32 | Op::ConvertF64ToI64
+            | Op::ConvertU32ToF64 | Op::ConvertU64ToF64
+            | Op::ConvertF64ToU32 | Op::ConvertF64ToU64 => {
                 reg(ins.a, pc)?;
                 reg(ins.b, pc)?;
             }
             Op::IncI32 => reg(ins.a, pc)?,
             Op::AddI64 | Op::SubI64 | Op::MulI64 | Op::DivI64 | Op::ModI64
+            | Op::DivU64 | Op::RemU64
             | Op::AndI64 | Op::OrI64
-            | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64
+            | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::RemF64
+            | Op::EqF64 | Op::NeF64 | Op::LtF64 | Op::LeF64 | Op::GtF64 | Op::GeF64
             | Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64
-            | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32 => {
+            | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32
+            | Op::LtU32 | Op::LeU32 | Op::GtU32 | Op::GeU32
+            | Op::LtU64 | Op::LeU64 | Op::GtU64 | Op::GeU64 => {
                 reg(ins.a, pc)?;
                 reg(ins.b, pc)?;
                 reg(ins.c, pc)?;
@@ -566,7 +1775,7 @@ fn verify_method(
                 reg(ins.b, pc)?;
                 reg(ins.c, pc)?;
             }
-            Op::CallNative => {
+            Op::CallNative | Op::CallVirtual => {
                 reg(ins.a, pc)?;
                 check_arg_window(*ins, regs, method, pc)?;
                 let sig = ctx.natives.get(&MethodHandle(ins.imm)).ok_or(BytecodeError::UnknownNative {
@@ -604,8 +1813,69 @@ fn verify_method(
                 reg(ins.a, pc)?;
                 reg(ins.b, pc)?;
             }
-            Op::Throw => reg(ins.a, pc)?,
-            Op::Nop | Op::Halt => {}
+            Op::CallBuiltin => {
+                reg(ins.a, pc)?;
+                check_arg_window(*ins, regs, method, pc)?;
+                let sig = builtin_sig(ins.imm)
+                    .ok_or(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm })?;
+                let variadic_log = (BUILTIN_LOG_TRACE..=BUILTIN_LOG_ERROR).contains(&ins.imm);
+                let variadic_sys = ins.imm == BUILTIN_SYS_SYNC_CALL
+                    || ins.imm == BUILTIN_SYS_OS_CALL
+                    || ins.imm == BUILTIN_SYS_NATIVE_CALL;
+                if variadic_log || variadic_sys {
+                    if ins.c == 0 {
+                        return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
+                    }
+                } else if sig.params.len() != ins.c as usize {
+                    return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
+                }
+            }
+            Op::SumMake => {
+                reg(ins.a, pc)?;
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                if sum_payload_reg(layout, variant).is_some() {
+                    reg(ins.b, pc)?;
+                }
+            }
+            Op::SumVariant => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                if InlineSum::from_code(ins.imm).is_none() || ins.c > 1 {
+                    return Err(BytecodeError::BadTag(ins.c));
+                }
+            }
+            Op::SumPayload => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                if sum_payload_reg(layout, variant).is_none() {
+                    return Err(BytecodeError::BadTag(ins.c));
+                }
+            }
+            Op::SumEquals => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                reg(ins.c, pc)?;
+                if InlineSum::from_code(ins.imm).is_none() {
+                    return Err(BytecodeError::BadTag(ins.imm as u8));
+                }
+            }
+            Op::Throw | Op::Rethrow => reg(ins.a, pc)?,
+            Op::TaskLaunchWith => {
+                reg(ins.a, pc)?;
+                reg(ins.b, pc)?;
+                let start = ins.imm as usize;
+                if start + ins.c as usize > regs {
+                    return Err(BytecodeError::ArgWindowOutOfRange { method, pc });
+                }
+            }
+            Op::FinallyEnd | Op::Nop | Op::Halt => {}
         }
     }
     if !mc.code[n - 1].op.is_terminator() {
@@ -617,6 +1887,7 @@ fn verify_method(
             || h.try_end as usize > n
             || h.try_start >= h.try_end
             || h.exception_reg as usize >= regs
+            || (h.cleanup_pc != u32::MAX && h.cleanup_pc as usize >= n)
         {
             return Err(BytecodeError::HandlerOutOfRange { method, pc: h.handler_pc as usize });
         }
@@ -666,7 +1937,8 @@ fn verify_method(
                 let t = mc.pool[ins.imm as usize].reg_type();
                 write(&mut out, ins.a, t);
             }
-            Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32 => {
+            Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32
+            | Op::DivU32 | Op::RemU32 => {
                 read(&state, ins.b, RegType::I32, pc)?;
                 read(&state, ins.c, RegType::I32, pc)?;
                 write(&mut out, ins.a, RegType::I32);
@@ -688,6 +1960,7 @@ fn verify_method(
                 write(&mut out, ins.a, RegType::I64);
             }
             Op::AddI64 | Op::SubI64 | Op::MulI64 | Op::DivI64 | Op::ModI64
+            | Op::DivU64 | Op::RemU64
             | Op::AndI64 | Op::OrI64 => {
                 read(&state, ins.b, RegType::I64, pc)?;
                 read(&state, ins.c, RegType::I64, pc)?;
@@ -701,10 +1974,61 @@ fn verify_method(
                 read(&state, ins.a, RegType::I64, pc)?;
                 write(&mut out, ins.a, RegType::I64);
             }
-            Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 => {
+            Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::RemF64 => {
                 read(&state, ins.b, RegType::F64, pc)?;
                 read(&state, ins.c, RegType::F64, pc)?;
                 write(&mut out, ins.a, RegType::F64);
+            }
+            Op::NegF64 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::F64);
+            }
+            Op::EqF64 | Op::NeF64 | Op::LtF64 | Op::LeF64 | Op::GtF64 | Op::GeF64 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                read(&state, ins.c, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::ConvertI32ToF64 => {
+                read(&state, ins.b, RegType::I32, pc)?;
+                write(&mut out, ins.a, RegType::F64);
+            }
+            Op::ConvertI64ToF64 => {
+                read(&state, ins.b, RegType::I64, pc)?;
+                write(&mut out, ins.a, RegType::F64);
+            }
+            Op::ConvertF64ToI32 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::I32);
+            }
+            Op::ConvertF64ToI64 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::ConvertU32ToF64 => {
+                read(&state, ins.b, RegType::I32, pc)?;
+                write(&mut out, ins.a, RegType::F64);
+            }
+            Op::ConvertU64ToF64 => {
+                read(&state, ins.b, RegType::I64, pc)?;
+                write(&mut out, ins.a, RegType::F64);
+            }
+            Op::ConvertF64ToU32 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::I32);
+            }
+            Op::ConvertF64ToU64 => {
+                read(&state, ins.b, RegType::F64, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::LtU32 | Op::LeU32 | Op::GtU32 | Op::GeU32 => {
+                read(&state, ins.b, RegType::I32, pc)?;
+                read(&state, ins.c, RegType::I32, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::LtU64 | Op::LeU64 | Op::GtU64 | Op::GeU64 => {
+                read(&state, ins.b, RegType::I64, pc)?;
+                read(&state, ins.c, RegType::I64, pc)?;
+                write(&mut out, ins.a, RegType::I64);
             }
             // Wang 标量（含 bool）在 WBC 中统一为 i64 字；比较结果为 i64 0/1。
             Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64 => {
@@ -757,9 +2081,39 @@ fn verify_method(
                     write(&mut out, ins.a, callee.sig.ret);
                 }
             }
-            Op::CallNative => {
+            Op::CallNative | Op::CallVirtual => {
                 let sig = &ctx.natives[&MethodHandle(ins.imm)];
                 check_arg_types(method, pc, &state, ins, &sig.params)?;
+                if sig.ret != RegType::Void {
+                    write(&mut out, ins.a, sig.ret);
+                }
+            }
+            Op::CallBuiltin => {
+                let sig = builtin_sig(ins.imm)
+                    .ok_or(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm })?;
+                let variadic = (BUILTIN_LOG_TRACE..=BUILTIN_LOG_ERROR).contains(&ins.imm)
+                    || ins.imm == BUILTIN_SYS_SYNC_CALL
+                    || ins.imm == BUILTIN_SYS_OS_CALL
+                    || ins.imm == BUILTIN_SYS_NATIVE_CALL;
+                if variadic {
+                    if ins.c == 0 {
+                        return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
+                    }
+                    for r in ins.b..ins.b.saturating_add(ins.c) {
+                        read_known(&state, r, pc)?;
+                    }
+                    let first = read_known(&state, ins.b, pc)?;
+                    if first != RegType::Ref {
+                        return Err(BytecodeError::TypeMismatch {
+                            method,
+                            pc,
+                            expected: RegType::Ref,
+                            found: first,
+                        });
+                    }
+                } else {
+                    check_arg_types(method, pc, &state, ins, sig.params)?;
+                }
                 if sig.ret != RegType::Void {
                     write(&mut out, ins.a, sig.ret);
                 }
@@ -777,6 +2131,37 @@ fn verify_method(
                 }
             }
             Op::NewObj => write(&mut out, ins.a, RegType::Ref),
+            Op::MakeFn => write(&mut out, ins.a, RegType::Ref),
+            Op::TaskLaunch => {
+                read(&state, ins.b, RegType::Ref, pc)?;
+                let start = ins.imm as usize;
+                for r in start..start + ins.c as usize {
+                    if state.get(r).copied().flatten().is_none() {
+                        return Err(BytecodeError::UninitializedRegister {
+                            method,
+                            pc,
+                            reg: r as u8,
+                        });
+                    }
+                }
+                write(&mut out, ins.a, RegType::Ref);
+            }
+            Op::GetGlobalI32 => write(&mut out, ins.a, RegType::I32),
+            Op::GetGlobalI64 => write(&mut out, ins.a, RegType::I64),
+            Op::GetGlobalF64 => write(&mut out, ins.a, RegType::F64),
+            Op::GetGlobalRef => write(&mut out, ins.a, RegType::Ref),
+            Op::SetGlobalI32 => {
+                read(&state, ins.a, RegType::I32, pc)?;
+            }
+            Op::SetGlobalI64 => {
+                read(&state, ins.a, RegType::I64, pc)?;
+            }
+            Op::SetGlobalF64 => {
+                read(&state, ins.a, RegType::F64, pc)?;
+            }
+            Op::SetGlobalRef => {
+                read(&state, ins.a, RegType::Ref, pc)?;
+            }
             Op::GetField => {
                 read(&state, ins.b, RegType::Ref, pc)?;
                 let t = ctx.fields[&FieldHandle(ins.imm)];
@@ -791,8 +2176,52 @@ fn verify_method(
                 read(&state, ins.b, RegType::Ref, pc)?;
                 write(&mut out, ins.a, RegType::I64);
             }
-            Op::Throw => {
+            Op::SumMake => {
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                if let Some(expected) = sum_payload_reg(layout, variant) {
+                    read(&state, ins.b, expected, pc)?;
+                }
+                write(&mut out, ins.a, RegType::Ref);
+            }
+            Op::SumVariant => {
+                read(&state, ins.b, RegType::Ref, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::SumPayload => {
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                let expected = sum_payload_reg(layout, variant)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                read(&state, ins.b, RegType::Ref, pc)?;
+                write(&mut out, ins.a, expected);
+            }
+            Op::SumEquals => {
+                read(&state, ins.b, RegType::Ref, pc)?;
+                read(&state, ins.c, RegType::Ref, pc)?;
+                write(&mut out, ins.a, RegType::I64);
+            }
+            Op::Throw | Op::Rethrow => {
                 read_known(&state, ins.a, pc)?;
+            }
+            Op::FinallyEnd => {}
+            Op::TaskLaunchWith => {
+                read(&state, ins.b, RegType::Ref, pc)?;
+                let start = ins.imm as usize;
+                for r in start..start + ins.c as usize {
+                    if state.get(r).copied().flatten().is_none() {
+                        return Err(BytecodeError::UninitializedRegister {
+                            method,
+                            pc,
+                            reg: r as u8,
+                        });
+                    }
+                }
+                write(&mut out, ins.a, RegType::Ref);
             }
         }
 
@@ -856,21 +2285,37 @@ fn verify_method(
         };
         match ins.op {
             Op::Mov => check(ins.b)?,
-            Op::NegI64 | Op::NotI64 | Op::WrapI64
-            | Op::NegI32 | Op::WrapI32 | Op::TruncI64ToI32 | Op::WidenI32ToI64 => check(ins.b)?,
+            Op::NegI64 | Op::NotI64 | Op::WrapI64 | Op::NegF64
+            | Op::NegI32 | Op::WrapI32 | Op::TruncI64ToI32 | Op::WidenI32ToI64
+            | Op::ConvertI32ToF64 | Op::ConvertI64ToF64
+            | Op::ConvertF64ToI32 | Op::ConvertF64ToI64
+            | Op::ConvertU32ToF64 | Op::ConvertU64ToF64
+            | Op::ConvertF64ToU32 | Op::ConvertF64ToU64 => check(ins.b)?,
             Op::IncI64 | Op::IncI32 => check(ins.a)?,
             Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32
+            | Op::DivU32 | Op::RemU32
             | Op::AddI64 | Op::SubI64 | Op::MulI64 | Op::DivI64 | Op::ModI64
+            | Op::DivU64 | Op::RemU64
             | Op::AndI64 | Op::OrI64
-            | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64
+            | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::RemF64
+            | Op::EqF64 | Op::NeF64 | Op::LtF64 | Op::LeF64 | Op::GtF64 | Op::GeF64
             | Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64
-            | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32 => {
+            | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32
+            | Op::LtU32 | Op::LeU32 | Op::GtU32 | Op::GeU32
+            | Op::LtU64 | Op::LeU64 | Op::GtU64 | Op::GeU64 => {
                 check(ins.b)?;
                 check(ins.c)?;
             }
             Op::Jz | Op::Jnz => check(ins.a)?,
-            Op::CallLocal | Op::CallNative => {
+            Op::CallLocal | Op::CallNative | Op::CallBuiltin | Op::CallVirtual => {
                 for r in ins.b as usize..ins.b as usize + ins.c as usize {
+                    check(r as u8)?;
+                }
+            }
+            Op::TaskLaunch => {
+                check(ins.b)?;
+                let start = ins.imm as usize;
+                for r in start..start + ins.c as usize {
                     check(r as u8)?;
                 }
             }
@@ -892,15 +2337,39 @@ fn verify_method(
                 }
             }
             Op::GetField | Op::IsNull => check(ins.b)?,
+            Op::SetGlobalI32 | Op::SetGlobalI64 | Op::SetGlobalF64 | Op::SetGlobalRef => {
+                check(ins.a)?
+            }
             Op::SetField => {
                 check(ins.a)?;
                 check(ins.b)?;
             }
-            Op::Throw => check(ins.a)?,
+            Op::SumMake => {
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                if sum_payload_reg(layout, variant).is_some() {
+                    check(ins.b)?;
+                }
+            }
+            Op::SumVariant | Op::SumPayload => check(ins.b)?,
+            Op::SumEquals => {
+                check(ins.b)?;
+                check(ins.c)?;
+            }
+            Op::Throw | Op::Rethrow => check(ins.a)?,
+            Op::TaskLaunchWith => {
+                check(ins.b)?;
+                let start = ins.imm as usize;
+                for r in start..start + ins.c as usize {
+                    check(r as u8)?;
+                }
+            }
             _ => {}
         }
     }
-    Ok(())
+    Ok(in_types)
 }
 
 fn check_arg_window(ins: Instruction, regs: usize, method: usize, pc: usize) -> Result<(), BytecodeError> {
@@ -910,6 +2379,18 @@ fn check_arg_window(ins: Instruction, regs: usize, method: usize, pc: usize) -> 
         return Err(BytecodeError::ArgWindowOutOfRange { method, pc });
     }
     Ok(())
+}
+
+fn builtin_any_arg(id: u32, index: usize) -> bool {
+    match id {
+        BUILTIN_JSON_ORDER_SET | BUILTIN_JSON_ORDER_SET_BOOL => index == 2,
+        BUILTIN_JSON_ORDER_STRINGIFY
+        | BUILTIN_JSON_ORDER_AS_I64
+        | BUILTIN_JSON_ORDER_AS_F64
+        | BUILTIN_JSON_ORDER_AS_BOOL
+        | BUILTIN_JSON_ORDER_AS_STRING => index == 0,
+        _ => false,
+    }
 }
 
 fn check_arg_types(
@@ -923,7 +2404,7 @@ fn check_arg_types(
         let r = ins.b as usize + i;
         match state[r] {
             None => return Err(BytecodeError::UninitializedRegister { method, pc, reg: r as u8 }),
-            Some(found) if found != *expected => {
+            Some(found) if found != *expected && !builtin_any_arg(ins.imm, i) => {
                 return Err(BytecodeError::TypeMismatch {
                     method,
                     pc,
@@ -939,7 +2420,7 @@ fn check_arg_types(
 
 fn successors(ins: Instruction, pc: usize) -> Vec<usize> {
     match ins.op {
-        Op::Ret | Op::Throw | Op::Halt => vec![],
+        Op::Ret | Op::Throw | Op::Rethrow | Op::Halt | Op::FinallyEnd => vec![],
         Op::Jmp => vec![ins.imm as usize],
         Op::Jz | Op::Jnz => vec![pc + 1, ins.imm as usize],
         _ => vec![pc + 1],
@@ -950,17 +2431,29 @@ fn writes_reg(ins: Instruction) -> Option<u8> {
     match ins.op {
         Op::Mov | Op::Const32 | Op::Const64
         | Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32
+        | Op::DivU32 | Op::RemU32
         | Op::NegI32 | Op::WrapI32 | Op::TruncI64ToI32 | Op::WidenI32ToI64
         | Op::AddI64 | Op::SubI64 | Op::MulI64 | Op::DivI64 | Op::ModI64
+        | Op::DivU64 | Op::RemU64
         | Op::AndI64 | Op::OrI64 | Op::NegI64 | Op::NotI64 | Op::WrapI64
-        | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64
+        | Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::RemF64 | Op::NegF64
+        | Op::EqF64 | Op::NeF64 | Op::LtF64 | Op::LeF64 | Op::GtF64 | Op::GeF64
+        | Op::ConvertI32ToF64 | Op::ConvertI64ToF64
+        | Op::ConvertF64ToI32 | Op::ConvertF64ToI64
+        | Op::ConvertU32ToF64 | Op::ConvertU64ToF64
+        | Op::ConvertF64ToU32 | Op::ConvertF64ToU64
         | Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64
         | Op::EqI32 | Op::NeI32 | Op::LtI32 | Op::LeI32 | Op::GtI32 | Op::GeI32
-        | Op::NewObj | Op::GetField | Op::IsNull
-        | Op::CallLocal | Op::CallNative | Op::CallIndirect
+        | Op::LtU32 | Op::LeU32 | Op::GtU32 | Op::GeU32
+        | Op::LtU64 | Op::LeU64 | Op::GtU64 | Op::GeU64
+        | Op::NewObj | Op::MakeFn | Op::TaskLaunch | Op::TaskLaunchWith
+        | Op::GetGlobalI32 | Op::GetGlobalI64 | Op::GetGlobalF64
+        | Op::GetGlobalRef | Op::GetField | Op::IsNull
+        | Op::CallLocal | Op::CallNative | Op::CallIndirect | Op::CallBuiltin | Op::CallVirtual
         | Op::XorI64 | Op::ShlI64 | Op::ShrSI64 | Op::ShrUI64
         | Op::XorI32 | Op::ShlI32 | Op::ShrSI32 | Op::ShrUI32
-        | Op::EqRef | Op::NeRef => Some(ins.a),
+        | Op::EqRef | Op::NeRef
+        | Op::SumMake | Op::SumVariant | Op::SumPayload | Op::SumEquals => Some(ins.a),
         // 读改写同一寄存器；槽位的确定赋值由读取检查覆盖。
         Op::IncI64 | Op::IncI32 => None,
         _ => None,
@@ -1066,6 +2559,11 @@ impl CodeUnit {
                         out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
                         out.extend_from_slice(bytes);
                     }
+                    PoolConst::Bytes(v) => {
+                        out.push(3);
+                        out.extend_from_slice(&(v.len() as u32).to_le_bytes());
+                        out.extend_from_slice(v);
+                    }
                 }
             }
             out.extend_from_slice(&(m.handlers.len() as u32).to_le_bytes());
@@ -1135,6 +2633,14 @@ impl CodeUnit {
                         let bytes = r.take(len as usize)?;
                         let text = std::str::from_utf8(bytes).map_err(|_| UnitError::InvalidUtf8)?;
                         PoolConst::Str(text.to_owned())
+                    }
+                    3 => {
+                        let len = r.u32()?;
+                        if len as usize > MAX_STRING_CONST_BYTES {
+                            return Err(UnitError::StringTooLarge(len));
+                        }
+                        let bytes = r.take(len as usize)?.to_vec();
+                        PoolConst::Bytes(bytes)
                     }
                     _ => return Err(UnitError::Bytecode(BytecodeError::BadTag(tag))),
                 };
@@ -1211,6 +2717,19 @@ pub fn run(
     host: &mut dyn VmHost,
     ctx: &VerifyContext,
 ) -> Result<Value, VmError> {
+    let method_codes = HashMap::new();
+    run_with_methods(unit, entry, args, host, ctx, &method_codes)
+}
+
+/// 同 [`run`]，并携带 `MethodHandle -> code.method` 表以支持虚/接口方法分发到本单元字节码。
+pub fn run_with_methods(
+    unit: &CodeUnit,
+    entry: usize,
+    args: &[Value],
+    host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
+) -> Result<Value, VmError> {
     verify_unit(&unit.methods, ctx)?;
     let method = unit.methods.get(entry).ok_or(VmError::EntryOutOfRange(entry))?;
     if args.len() != method.sig.params.len() {
@@ -1220,7 +2739,7 @@ pub fn run(
         });
     }
     let mut depth = 0usize;
-    run_method(unit, entry, args, host, &mut depth)
+    run_method(unit, entry, args, host, ctx, method_codes, &mut depth)
 }
 
 fn find_exception_handler(
@@ -1242,11 +2761,800 @@ fn find_exception_handler(
     None
 }
 
+enum PendingUnwind {
+    Catch(ExceptionHandler, Value),
+    Propagate(Value),
+}
+
+fn dispatch_thrown(
+    mc: &MethodCode,
+    pc: usize,
+    thrown: Value,
+    host: &mut dyn VmHost,
+    regs: &mut [Value],
+    next_pc: &mut usize,
+    pending: &mut Option<PendingUnwind>,
+) -> bool {
+    if let Some(handler) = find_exception_handler(mc, pc, &thrown, host) {
+        if handler.cleanup_pc != u32::MAX {
+            *pending = Some(PendingUnwind::Catch(handler, thrown));
+            *next_pc = handler.cleanup_pc as usize;
+        } else {
+            regs[handler.exception_reg as usize] = thrown;
+            *next_pc = handler.handler_pc as usize;
+        }
+        return true;
+    }
+    if let Some(handler) = mc.handlers.iter().find(|handler| {
+        handler.cleanup_pc != u32::MAX
+            && (handler.try_start as usize..handler.try_end as usize).contains(&pc)
+    }) {
+        *pending = Some(PendingUnwind::Propagate(thrown));
+        *next_pc = handler.cleanup_pc as usize;
+        return true;
+    }
+    false
+}
+
+fn linq_builtin_shape(id: u32) -> Option<(u8, u32, u32)> {
+    let tag = |base: u32| Some((id.checked_sub(base)?, id.checked_sub(base)?));
+    if (BUILTIN_LINQ_WHERE_BASE..BUILTIN_LINQ_ANY_BASE).contains(&id) {
+        let (input, output) = tag(BUILTIN_LINQ_WHERE_BASE)?;
+        Some((0, input, output))
+    } else if (BUILTIN_LINQ_ANY_BASE..BUILTIN_LINQ_ALL_BASE).contains(&id) {
+        let (input, _) = tag(BUILTIN_LINQ_ANY_BASE)?;
+        Some((1, input, 0))
+    } else if (BUILTIN_LINQ_ALL_BASE..BUILTIN_LINQ_COUNT_BASE).contains(&id) {
+        let (input, _) = tag(BUILTIN_LINQ_ALL_BASE)?;
+        Some((2, input, 0))
+    } else if (BUILTIN_LINQ_COUNT_BASE..BUILTIN_LINQ_COUNT_PRED_BASE).contains(&id) {
+        let (input, _) = tag(BUILTIN_LINQ_COUNT_BASE)?;
+        Some((3, input, 0))
+    } else if (BUILTIN_LINQ_COUNT_PRED_BASE..BUILTIN_LINQ_FIRST_BASE).contains(&id) {
+        let (input, _) = tag(BUILTIN_LINQ_COUNT_PRED_BASE)?;
+        Some((4, input, 0))
+    } else if (BUILTIN_LINQ_FIRST_BASE..BUILTIN_LINQ_FIRST_PRED_BASE).contains(&id) {
+        let (input, output) = tag(BUILTIN_LINQ_FIRST_BASE)?;
+        Some((5, input, output))
+    } else if (BUILTIN_LINQ_FIRST_PRED_BASE..BUILTIN_LINQ_MAP_BASE).contains(&id) {
+        let (input, _) = tag(BUILTIN_LINQ_FIRST_PRED_BASE)?;
+        Some((6, input, input))
+    } else if (BUILTIN_LINQ_MAP_BASE..BUILTIN_LINQ_LIMIT).contains(&id) {
+        let combo = id - BUILTIN_LINQ_MAP_BASE;
+        Some((7, combo / 5, combo % 5))
+    } else {
+        None
+    }
+}
+
+fn linq_callback(unit: &CodeUnit, callback: Value, item: Value, host: &mut dyn VmHost,
+    ctx: &VerifyContext, method_codes: &HashMap<MethodHandle, u32>, depth: &mut usize,
+) -> Result<Value, VmError> {
+    let Value::Ref(raw) = callback else {
+        return Err(VmError::TypeFault {
+            expected: RegType::Ref,
+            found: callback.reg_type(),
+        });
+    };
+    if raw > u32::MAX as u64 {
+        return Err(VmError::Native(format!(
+            "WBC callback is not a function reference: {raw:#x}"
+        )));
+    }
+    let handle = MethodHandle(raw as u32);
+    if let Some(&local) = method_codes.get(&handle) {
+        run_method(unit, local as usize, &[item], host, ctx, method_codes, depth)
+    } else {
+        host.call_native(handle, &[item])
+    }
+}
+
+fn linq_truthy(value: Value) -> Result<bool, VmError> {
+    match value {
+        Value::Bool(v) => Ok(v),
+        Value::I64(v) => Ok(v != 0),
+        Value::I32(v) => Ok(v != 0),
+        other => Err(VmError::TypeFault {
+            expected: RegType::Bool,
+            found: other.reg_type(),
+        }),
+    }
+}
+
+const WBC_TASK_HANDLE_TAG: u32 = 0xFFFF_FFFF;
+const WBC_CANCEL_HANDLE_TAG: u32 = 0xFFFF_FFFE;
+const WBC_TASK_HANDLE_BASE: u64 = (WBC_TASK_HANDLE_TAG as u64) << 32;
+const WBC_CANCEL_HANDLE_BASE: u64 = (WBC_CANCEL_HANDLE_TAG as u64) << 32;
+static WBC_TASK_NEXT: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WbcTaskState {
+    Pending,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+struct WbcTask {
+    method: u64,
+    args: Vec<Value>,
+    token: Option<u64>,
+    state: WbcTaskState,
+    cancel_requested: bool,
+    result: Option<Value>,
+    thrown: Option<Value>,
+    deadline_at: Option<std::time::Instant>,
+    deadline_failure: i32,
+    spawned: bool,
+}
+
+fn wbc_task_table() -> &'static Mutex<HashMap<u64, WbcTask>> {
+    static TABLE: OnceLock<Mutex<HashMap<u64, WbcTask>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn wbc_task_condvar() -> &'static Condvar {
+    static COND: OnceLock<Condvar> = OnceLock::new();
+    COND.get_or_init(Condvar::new)
+}
+
+thread_local! {
+    static WBC_CURRENT_TASK: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// True when the worker currently executing on this thread was cancelled.
+pub(crate) fn wbc_current_task_cancelled() -> bool {
+    WBC_CURRENT_TASK.with(|slot| {
+        let Some(id) = slot.get() else { return false };
+        let table = wbc_task_table().lock().expect("task table poisoned");
+        let Some(task) = table.get(&id) else { return true };
+        if task.cancel_requested || task.state == WbcTaskState::Cancelled {
+            return true;
+        }
+        task.token.is_some_and(|handle| {
+            let cancel_id = handle & 0xFFFF_FFFF;
+            *wbc_cancel_table()
+                .lock()
+                .expect("cancel table poisoned")
+                .get(&cancel_id)
+                .unwrap_or(&true)
+        })
+    })
+}
+
+fn wbc_cancel_table() -> &'static Mutex<HashMap<u64, bool>> {
+    static TABLE: OnceLock<Mutex<HashMap<u64, bool>>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn create_wbc_task(function: u64, args: Vec<Value>, token: Option<u64>) -> u64 {
+    let id = WBC_TASK_NEXT.fetch_add(1, Ordering::Relaxed);
+    let handle = WBC_TASK_HANDLE_BASE | id;
+    wbc_task_table().lock().expect("task table poisoned").insert(
+        id,
+        WbcTask {
+            method: function,
+            args,
+            token,
+            state: WbcTaskState::Pending,
+            cancel_requested: false,
+            result: None,
+            thrown: None,
+            deadline_at: None,
+            deadline_failure: 0,
+            spawned: false,
+        },
+    );
+    handle
+}
+
+pub(crate) fn spawn_wbc_task_with<F>(
+    method: u64,
+    args: Vec<Value>,
+    token: Option<u64>,
+    runner: F,
+) -> u64
+where
+    F: FnOnce() -> Result<Value, VmError> + Send + 'static,
+{
+    let id = WBC_TASK_NEXT.fetch_add(1, Ordering::Relaxed);
+    let handle = WBC_TASK_HANDLE_BASE | id;
+    wbc_task_table().lock().expect("task table poisoned").insert(
+        id,
+        WbcTask {
+            method,
+            args,
+            token,
+            state: WbcTaskState::Pending,
+            cancel_requested: false,
+            result: None,
+            thrown: None,
+            deadline_at: None,
+            deadline_failure: 0,
+            spawned: true,
+        },
+    );
+    let spawned = std::thread::Builder::new()
+        .name(format!("wang-wbc-task-{id}"))
+        .spawn(move || {
+            WBC_CURRENT_TASK.with(|slot| slot.set(Some(id)));
+            let outcome = runner();
+            let token_cancelled = {
+                let table = wbc_task_table().lock().expect("task table poisoned");
+                table.get(&id).and_then(|task| task.token).is_some_and(|handle| {
+                    let cancel_id = handle & 0xFFFF_FFFF;
+                    *wbc_cancel_table()
+                        .lock()
+                        .expect("cancel table poisoned")
+                        .get(&cancel_id)
+                        .unwrap_or(&true)
+                })
+            };
+            let mut table = wbc_task_table().lock().expect("task table poisoned");
+            if let Some(task) = table.get_mut(&id) {
+                let cancelled = task.cancel_requested || token_cancelled;
+                if cancelled {
+                    task.state = WbcTaskState::Cancelled;
+                } else {
+                    match outcome {
+                        Ok(value) => {
+                            task.state = WbcTaskState::Completed;
+                            task.result = Some(value);
+                        }
+                        Err(VmError::Thrown(value)) => {
+                            task.state = WbcTaskState::Failed;
+                            task.thrown = Some(value);
+                        }
+                        Err(_) => {
+                            task.state = WbcTaskState::Failed;
+                            task.thrown = Some(Value::I64(0));
+                        }
+                    }
+                }
+            }
+            wbc_task_condvar().notify_all();
+            WBC_CURRENT_TASK.with(|slot| slot.set(None));
+        });
+    if spawned.is_err() {
+        let mut table = wbc_task_table().lock().expect("task table poisoned");
+        if let Some(task) = table.get_mut(&id) {
+            task.state = WbcTaskState::Failed;
+            task.thrown = Some(Value::I64(0));
+        }
+        wbc_task_condvar().notify_all();
+    }
+    handle
+}
+
+fn create_wbc_after_ms_task(delay_ms: i64) -> u64 {
+    let id = WBC_TASK_NEXT.fetch_add(1, Ordering::Relaxed);
+    let handle = WBC_TASK_HANDLE_BASE | id;
+    let (state, deadline_at, deadline_failure) = if (0..=60_000).contains(&delay_ms) {
+        (
+            WbcTaskState::Pending,
+            Some(std::time::Instant::now() + std::time::Duration::from_millis(delay_ms as u64)),
+            0,
+        )
+    } else {
+        (WbcTaskState::Failed, None, 1)
+    };
+    wbc_task_table().lock().expect("task table poisoned").insert(
+        id,
+        WbcTask {
+            method: u64::MAX,
+            args: Vec::new(),
+            token: None,
+            state,
+            cancel_requested: false,
+            result: None,
+            thrown: None,
+            deadline_at,
+            deadline_failure,
+            spawned: false,
+        },
+    );
+    handle
+}
+
+fn refresh_wbc_deadline(task: &mut WbcTask) {
+    if task.state == WbcTaskState::Pending
+        && task.deadline_at.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+    {
+        task.state = WbcTaskState::Completed;
+        task.result = Some(Value::I64(0));
+    }
+}
+
+fn wbc_task_id(value: Value) -> Result<u64, VmError> {
+    match value {
+        Value::Ref(handle) if (handle >> 32) as u32 == WBC_TASK_HANDLE_TAG => {
+            Ok(handle & 0xFFFF_FFFF)
+        }
+        _ => Err(VmError::Native("expected a Task receiver".into())),
+    }
+}
+
+fn wbc_cancel_id(value: Value) -> Result<u64, VmError> {
+    match value {
+        Value::Ref(handle) if (handle >> 32) as u32 == WBC_CANCEL_HANDLE_TAG => {
+            Ok(handle & 0xFFFF_FFFF)
+        }
+        _ => Err(VmError::Native("expected a CancellationToken receiver".into())),
+    }
+}
+
+fn join_wbc_task(
+    id: u64,
+    unit: &CodeUnit,
+    host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
+    depth: &mut usize,
+) -> Result<(WbcTaskState, Option<Value>, Option<Value>), VmError> {
+    let (method, worker_args, deadline_at) = {
+        let mut guard = wbc_task_table().lock().expect("task table poisoned");
+        loop {
+            let Some(task) = guard.get_mut(&id) else {
+                return Err(VmError::Native(format!("unknown task id {id}")));
+            };
+            refresh_wbc_deadline(task);
+            if task.state != WbcTaskState::Pending {
+                return Ok((task.state, task.result, task.thrown));
+            }
+            if task.spawned {
+                let (next, _) = wbc_task_condvar()
+                    .wait_timeout(guard, std::time::Duration::from_millis(10))
+                    .expect("task table poisoned");
+                guard = next;
+                continue;
+            }
+            let token_cancelled = task.token.is_some_and(|handle| {
+                let cancel_id = handle & 0xFFFF_FFFF;
+                *wbc_cancel_table()
+                    .lock()
+                    .expect("cancel table poisoned")
+                    .get(&cancel_id)
+                    .unwrap_or(&true)
+            });
+            if task.cancel_requested || token_cancelled {
+                task.state = WbcTaskState::Cancelled;
+                return Ok((WbcTaskState::Cancelled, None, None));
+            }
+            break (task.method, task.args.clone(), task.deadline_at);
+        }
+    };
+    let outcome = if method == u64::MAX {
+        if let Some(deadline) = deadline_at {
+            let now = std::time::Instant::now();
+            if deadline > now {
+                std::thread::sleep(deadline - now);
+            }
+        }
+        Ok(Value::I64(0))
+    } else {
+        match method_codes.get(&MethodHandle(method as u32)) {
+            Some(&local) => {
+                run_method(unit, local as usize, &worker_args, host, ctx, method_codes, depth)
+            }
+            None => Err(VmError::Thrown(Value::I64(0))),
+        }
+    };
+    let token_cancelled = {
+        let table = wbc_task_table().lock().expect("task table poisoned");
+        table.get(&id).and_then(|task| task.token).is_some_and(|handle| {
+            let cancel_id = handle & 0xFFFF_FFFF;
+            *wbc_cancel_table()
+                .lock()
+                .expect("cancel table poisoned")
+                .get(&cancel_id)
+                .unwrap_or(&true)
+        })
+    };
+    let (state, result, thrown) = if token_cancelled {
+        (WbcTaskState::Cancelled, None, None)
+    } else {
+        match outcome {
+            Ok(value) => (WbcTaskState::Completed, Some(value), None),
+            Err(VmError::Thrown(value)) => (WbcTaskState::Failed, None, Some(value)),
+            Err(_) => (WbcTaskState::Failed, None, Some(Value::I64(0))),
+        }
+    };
+    let mut table = wbc_task_table().lock().expect("task table poisoned");
+    if let Some(task) = table.get_mut(&id) {
+        task.state = state;
+        task.result = result;
+        task.thrown = thrown;
+    }
+    Ok((state, result, thrown))
+}
+
+fn coerce_task_result(value: Value, expected: RegType) -> Result<Value, VmError> {
+    Ok(match (expected, value) {
+        (RegType::I32, Value::I32(v)) => Value::I32(v),
+        (RegType::I32, Value::I64(v)) => Value::I32(v as i32),
+        (RegType::I64, Value::I64(v)) => Value::I64(v),
+        (RegType::I64, Value::I32(v)) => Value::I64(i64::from(v)),
+        (RegType::I64, Value::Bool(v)) => Value::I64(i64::from(v)),
+        (RegType::Bool, Value::Bool(v)) => Value::Bool(v),
+        (RegType::Bool, Value::I64(v)) => Value::Bool(v != 0),
+        (RegType::Bool, Value::I32(v)) => Value::Bool(v != 0),
+        (RegType::F64, Value::F64(v)) => Value::F64(v),
+        (RegType::Ref, Value::Ref(v)) => Value::Ref(v),
+        (RegType::Ref, Value::I64(v)) => Value::Ref(v as u64),
+        (_, value) => value,
+    })
+}
+
+fn run_wbc_task_builtin(
+    unit: &CodeUnit,
+    builtin: u32,
+    args: &[Value],
+    host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
+    depth: &mut usize,
+) -> Result<Value, VmError> {
+    let int_arg = |i: usize| -> Result<i64, VmError> {
+        match args.get(i) {
+            Some(Value::I32(v)) => Ok(i64::from(*v)),
+            Some(Value::I64(v)) => Ok(*v),
+            _ => Err(VmError::Native(format!(
+                "WBC task builtin {builtin} arg {i}: expected integer"
+            ))),
+        }
+    };
+    let task_arg = |i: usize| -> Result<u64, VmError> {
+        wbc_task_id(
+            args.get(i)
+                .copied()
+                .ok_or_else(|| VmError::Native("missing Task argument".into()))?,
+        )
+    };
+    match builtin {
+        BUILTIN_TASK_AFTER_MS => Ok(Value::Ref(create_wbc_after_ms_task(int_arg(0)?))),
+        BUILTIN_TASK_DEADLINE_FAILURE_CODE => {
+            let id = task_arg(0)?;
+            let table = wbc_task_table().lock().expect("task table poisoned");
+            let code = table.get(&id).map_or(0, |task| task.deadline_failure);
+            Ok(Value::I32(code))
+        }
+        BUILTIN_TASK_JOIN => {
+            let id = task_arg(0)?;
+            let (state, _, _) =
+                join_wbc_task(id, unit, host, ctx, method_codes, depth)?;
+            Ok(Value::I64(i64::from(state == WbcTaskState::Completed)))
+        }
+        BUILTIN_TASK_CANCEL => {
+            let id = task_arg(0)?;
+            let token = {
+                let mut table = wbc_task_table().lock().expect("task table poisoned");
+                let Some(task) = table.get_mut(&id) else {
+                    return Err(VmError::Native(format!("unknown task id {id}")));
+                };
+                refresh_wbc_deadline(task);
+                let accepted = task.state == WbcTaskState::Pending && !task.cancel_requested;
+                if accepted {
+                    task.cancel_requested = true;
+                }
+                (accepted, task.token)
+            };
+            if let Some(handle) = token.1 {
+                let cancel_id = handle & 0xFFFF_FFFF;
+                let mut cancels = wbc_cancel_table().lock().expect("cancel table poisoned");
+                if let Some(flag) = cancels.get_mut(&cancel_id) {
+                    *flag = true;
+                }
+            }
+            Ok(Value::I64(i64::from(token.0)))
+        }
+        BUILTIN_TASK_IS_DONE => {
+            let id = task_arg(0)?;
+            let mut table = wbc_task_table().lock().expect("task table poisoned");
+            let done = match table.get_mut(&id) {
+                Some(task) => {
+                    refresh_wbc_deadline(task);
+                    task.state != WbcTaskState::Pending
+                }
+                None => true,
+            };
+            Ok(Value::I64(i64::from(done)))
+        }
+        BUILTIN_TASK_IS_CANCELLED => {
+            let id = task_arg(0)?;
+            let (cancelled, token) = {
+                let mut table = wbc_task_table().lock().expect("task table poisoned");
+                let cancelled = match table.get_mut(&id) {
+                    Some(task) => {
+                        refresh_wbc_deadline(task);
+                        task.cancel_requested || task.state == WbcTaskState::Cancelled
+                    }
+                    None => true,
+                };
+                (cancelled, table.get(&id).and_then(|task| task.token))
+            };
+            let token_cancelled = token.is_some_and(|handle| {
+                let cancel_id = handle & 0xFFFF_FFFF;
+                *wbc_cancel_table()
+                    .lock()
+                    .expect("cancel table poisoned")
+                    .get(&cancel_id)
+                    .unwrap_or(&true)
+            });
+            Ok(Value::I64(i64::from(cancelled || token_cancelled)))
+        }
+        BUILTIN_TASK_IS_COMPLETED => {
+            let id = task_arg(0)?;
+            let mut table = wbc_task_table().lock().expect("task table poisoned");
+            let done = table.get_mut(&id).is_some_and(|task| {
+                refresh_wbc_deadline(task);
+                task.state == WbcTaskState::Completed
+            });
+            Ok(Value::I64(i64::from(done)))
+        }
+        BUILTIN_TASK_IS_FAILED => {
+            let id = task_arg(0)?;
+            let table = wbc_task_table().lock().expect("task table poisoned");
+            let failed = table
+                .get(&id)
+                .is_some_and(|task| task.state == WbcTaskState::Failed);
+            Ok(Value::I64(i64::from(failed)))
+        }
+        BUILTIN_TASK_CANCEL_AND_JOIN => {
+            let id = task_arg(0)?;
+            let token = {
+                let mut table = wbc_task_table().lock().expect("task table poisoned");
+                let mut token = None;
+                if let Some(task) = table.get_mut(&id) {
+                    refresh_wbc_deadline(task);
+                    if task.state == WbcTaskState::Pending {
+                        task.cancel_requested = true;
+                        token = task.token;
+                    }
+                }
+                token
+            };
+            if let Some(handle) = token {
+                let cancel_id = handle & 0xFFFF_FFFF;
+                if let Some(flag) = wbc_cancel_table()
+                    .lock()
+                    .expect("cancel table poisoned")
+                    .get_mut(&cancel_id)
+                {
+                    *flag = true;
+                }
+            }
+            let (state, _, _) =
+                join_wbc_task(id, unit, host, ctx, method_codes, depth)?;
+            Ok(Value::I64(i64::from(state == WbcTaskState::Cancelled)))
+        }
+        BUILTIN_TASK_JOIN_RESULT => {
+            let id = task_arg(0)?;
+            let layout_code = int_arg(1)? as u32;
+            let (state, result, thrown) =
+                join_wbc_task(id, unit, host, ctx, method_codes, depth)?;
+            let (variant_high, payload) = match state {
+                WbcTaskState::Completed => (0u32, result.unwrap_or(Value::I64(0))),
+                WbcTaskState::Failed => (
+                    1u32,
+                    match thrown {
+                        Some(Value::I32(v)) => Value::I32(v),
+                        Some(Value::I64(v)) => Value::I32(v as i32),
+                        _ => Value::I32(0),
+                    },
+                ),
+                _ => (1u32, Value::I32(0)),
+            };
+            host.inline_sum_make(layout_code, variant_high, Some(payload))
+        }
+        BUILTIN_TASK_AWAIT_I32
+        | BUILTIN_TASK_AWAIT_I64
+        | BUILTIN_TASK_AWAIT_F64
+        | BUILTIN_TASK_AWAIT_REF
+        | BUILTIN_TASK_AWAIT_BOOL => {
+            let id = task_arg(0)?;
+            let (state, result, thrown) =
+                join_wbc_task(id, unit, host, ctx, method_codes, depth)?;
+            match state {
+                WbcTaskState::Completed => {
+                    let expected = match builtin {
+                        BUILTIN_TASK_AWAIT_I32 => RegType::I32,
+                        BUILTIN_TASK_AWAIT_I64 => RegType::I64,
+                        BUILTIN_TASK_AWAIT_F64 => RegType::F64,
+                        BUILTIN_TASK_AWAIT_REF => RegType::Ref,
+                        _ => RegType::Bool,
+                    };
+                    coerce_task_result(result.unwrap_or(Value::I64(0)), expected)
+                }
+                WbcTaskState::Failed => Err(VmError::Thrown(thrown.unwrap_or(Value::I64(0)))),
+                WbcTaskState::Cancelled => Err(VmError::Native("task cancelled".into())),
+                WbcTaskState::Pending => Err(VmError::Native("task did not complete".into())),
+            }
+        }
+        BUILTIN_CANCEL_TOKEN => {
+            let id = WBC_TASK_NEXT.fetch_add(1, Ordering::Relaxed);
+            wbc_cancel_table()
+                .lock()
+                .expect("cancel table poisoned")
+                .insert(id, false);
+            Ok(Value::Ref(WBC_CANCEL_HANDLE_BASE | id))
+        }
+        BUILTIN_CANCEL_CANCEL => {
+            let id = wbc_cancel_id(args.first().copied().unwrap_or(Value::Ref(0)))?;
+            let mut table = wbc_cancel_table().lock().expect("cancel table poisoned");
+            if let Some(flag) = table.get_mut(&id) {
+                *flag = true;
+            }
+            Ok(Value::I64(0))
+        }
+        BUILTIN_CANCEL_IS_CANCELLED => {
+            let id = wbc_cancel_id(args.first().copied().unwrap_or(Value::Ref(0)))?;
+            let table = wbc_cancel_table().lock().expect("cancel table poisoned");
+            Ok(Value::I64(i64::from(*table.get(&id).unwrap_or(&true))))
+        }
+        BUILTIN_CANCEL_THROW_IF_CANCELLED => {
+            let id = wbc_cancel_id(args.first().copied().unwrap_or(Value::Ref(0)))?;
+            let table = wbc_cancel_table().lock().expect("cancel table poisoned");
+            if *table.get(&id).unwrap_or(&true) {
+                return Err(VmError::Native("operation cancelled".into()));
+            }
+            Ok(Value::I64(0))
+        }
+        BUILTIN_TASK_JOIN_ALL => {
+            let first = task_arg(0)?;
+            let second = task_arg(1)?;
+            let mut items = Vec::with_capacity(2);
+            for id in [first, second] {
+                let (state, result, _) =
+                    join_wbc_task(id, unit, host, ctx, method_codes, depth)?;
+                let value = if state == WbcTaskState::Completed {
+                    match result {
+                        Some(Value::I32(v)) => v,
+                        Some(Value::I64(v)) => v as i32,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                items.push(value);
+            }
+            host.make_i32_list(items)
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn run_builtin_with_callbacks(
+    unit: &CodeUnit,
+    builtin: u32,
+    args: &[Value],
+    host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
+    depth: &mut usize,
+) -> Result<Value, VmError> {
+    if (BUILTIN_TASK_AFTER_MS..=BUILTIN_TASK_JOIN_ALL).contains(&builtin) {
+        return run_wbc_task_builtin(unit, builtin, args, host, ctx, method_codes, depth);
+    }
+    let Some((shape, input_tag, output_tag)) = linq_builtin_shape(builtin) else {
+        return host.call_builtin(builtin, args);
+    };
+    let receiver = *args.first().ok_or_else(|| {
+        VmError::Native(format!("WBC builtin {builtin}: missing receiver"))
+    })?;
+    if shape == 3 {
+        let value = host.call_builtin(BUILTIN_COLLECTION_LEN, &[receiver])?;
+        return match value {
+            Value::I32(_) => Ok(value),
+            _ => Err(VmError::Native(format!(
+                "WBC builtin {builtin}: len returned non-i32"
+            ))),
+        };
+    }
+    let callback = if shape == 5 {
+        None
+    } else {
+        Some(args.get(1).copied().ok_or_else(|| {
+            VmError::Native(format!("WBC builtin {builtin}: missing callback"))
+        })?)
+    };
+    match shape {
+        0 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            let mut out = Vec::new();
+            for item in items {
+                if linq_truthy(linq_callback(
+                    unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                )?)? {
+                    out.push(item);
+                }
+            }
+            host.make_collection_like(&receiver, output_tag, out)
+        }
+        1 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            for item in items {
+                if linq_truthy(linq_callback(
+                    unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                )?)? {
+                    return Ok(Value::I64(1));
+                }
+            }
+            Ok(Value::I64(0))
+        }
+        2 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            for item in items {
+                if !linq_truthy(linq_callback(
+                    unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                )?)? {
+                    return Ok(Value::I64(0));
+                }
+            }
+            Ok(Value::I64(1))
+        }
+        4 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            let mut count = 0i32;
+            for item in items {
+                if linq_truthy(linq_callback(
+                    unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                )?)? {
+                    count = count.wrapping_add(1);
+                }
+            }
+            Ok(Value::I32(count))
+        }
+        5 | 6 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            for item in items {
+                let selected = if shape == 5 {
+                    true
+                } else {
+                    linq_truthy(linq_callback(
+                        unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                    )?)?
+                };
+                if selected {
+                    return Ok(item);
+                }
+            }
+            Err(VmError::Native(format!(
+                "WBC builtin {builtin}: first found no matching element"
+            )))
+        }
+        7 => {
+            let items = host.collection_snapshot(&receiver, input_tag)?;
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(linq_callback(
+                    unit, callback.unwrap(), item, host, ctx, method_codes, depth,
+                )?);
+            }
+            host.make_collection_like(&receiver, output_tag, out)
+        }
+        _ => unreachable!(),
+    }
+}
+
+pub(crate) fn run_worker_method(
+    unit: &CodeUnit,
+    method_index: usize,
+    args: &[Value],
+    host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
+) -> Result<Value, VmError> {
+    let mut depth = 0usize;
+    run_method(unit, method_index, args, host, ctx, method_codes, &mut depth)
+}
+
 fn run_method(
     unit: &CodeUnit,
     method_index: usize,
     args: &[Value],
     host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
     depth: &mut usize,
 ) -> Result<Value, VmError> {
     *depth += 1;
@@ -1254,7 +3562,7 @@ fn run_method(
         *depth -= 1;
         return Err(VmError::CallDepthExceeded);
     }
-    let result = run_body(unit, method_index, args, host, depth);
+    let result = run_body(unit, method_index, args, host, ctx, method_codes, depth);
     *depth -= 1;
     result
 }
@@ -1264,6 +3572,8 @@ fn run_body(
     method_index: usize,
     args: &[Value],
     host: &mut dyn VmHost,
+    ctx: &VerifyContext,
+    method_codes: &HashMap<MethodHandle, u32>,
     depth: &mut usize,
 ) -> Result<Value, VmError> {
     let mc = &unit.methods[method_index];
@@ -1279,13 +3589,14 @@ fn run_body(
         regs[i] = *arg;
     }
     let mut pc = 0usize;
+    let mut pending_unwind: Option<PendingUnwind> = None;
     while pc < mc.code.len() {
         let ins = mc.code[pc];
         let a = ins.a as usize;
         let b = ins.b as usize;
         let c = ins.c as usize;
         match ins.op {
-            Op::Nop => {}
+            Op::Nop => host.poll_reload()?,
             Op::Mov => regs[a] = regs[b],
             Op::Const32 => regs[a] = Value::I32(ins.imm as i32),
             Op::Const64 => {
@@ -1293,25 +3604,26 @@ fn run_body(
                     PoolConst::I64(v) => Value::I64(*v),
                     PoolConst::F64(v) => Value::F64(*v),
                     PoolConst::Str(v) => Value::Ref(host.intern_string(v)?),
+                    PoolConst::Bytes(v) => Value::Ref(host.intern_bytes(v)?),
                 };
             }
             Op::AddI32 | Op::SubI32 | Op::MulI32 | Op::DivI32 | Op::ModI32 => {
                 let (x, y) = (expect_i32(regs[b])?, expect_i32(regs[c])?);
                 let v = match ins.op {
-                    Op::AddI32 => x.checked_add(y).ok_or(VmError::IntegerOverflow)?,
-                    Op::SubI32 => x.checked_sub(y).ok_or(VmError::IntegerOverflow)?,
-                    Op::MulI32 => x.checked_mul(y).ok_or(VmError::IntegerOverflow)?,
+                    Op::AddI32 => x.wrapping_add(y),
+                    Op::SubI32 => x.wrapping_sub(y),
+                    Op::MulI32 => x.wrapping_mul(y),
                     Op::ModI32 => {
                         if y == 0 {
                             return Err(VmError::DivideByZero);
                         }
-                        x.checked_rem(y).ok_or(VmError::IntegerOverflow)?
+                        x.wrapping_rem(y)
                     }
                     _ => {
                         if y == 0 {
                             return Err(VmError::DivideByZero);
                         }
-                        x.checked_div(y).ok_or(VmError::IntegerOverflow)?
+                        x.wrapping_div(y)
                     }
                 };
                 regs[a] = Value::I32(v);
@@ -1345,22 +3657,22 @@ fn run_body(
             | Op::AndI64 | Op::OrI64 => {
                 let (x, y) = (expect_i64(regs[b])?, expect_i64(regs[c])?);
                 let v = match ins.op {
-                    Op::AddI64 => x.checked_add(y).ok_or(VmError::IntegerOverflow)?,
-                    Op::SubI64 => x.checked_sub(y).ok_or(VmError::IntegerOverflow)?,
-                    Op::MulI64 => x.checked_mul(y).ok_or(VmError::IntegerOverflow)?,
+                    Op::AddI64 => x.wrapping_add(y),
+                    Op::SubI64 => x.wrapping_sub(y),
+                    Op::MulI64 => x.wrapping_mul(y),
                     Op::AndI64 => x & y,
                     Op::OrI64 => x | y,
                     Op::ModI64 => {
                         if y == 0 {
                             return Err(VmError::DivideByZero);
                         }
-                        x.checked_rem(y).ok_or(VmError::IntegerOverflow)?
+                        x.wrapping_rem(y)
                     }
                     _ => {
                         if y == 0 {
                             return Err(VmError::DivideByZero);
                         }
-                        x.checked_div(y).ok_or(VmError::IntegerOverflow)?
+                        x.wrapping_div(y)
                     }
                 };
                 regs[a] = Value::I64(v);
@@ -1390,14 +3702,104 @@ fn run_body(
                 };
                 regs[a] = Value::I64(v);
             }
-            Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 => {
+            Op::AddF64 | Op::SubF64 | Op::MulF64 | Op::DivF64 | Op::RemF64 => {
                 let (x, y) = (expect_f64(regs[b])?, expect_f64(regs[c])?);
                 regs[a] = Value::F64(match ins.op {
                     Op::AddF64 => x + y,
                     Op::SubF64 => x - y,
                     Op::MulF64 => x * y,
-                    _ => x / y,
+                    Op::DivF64 => x / y,
+                    Op::RemF64 => crate::ir::float_remainder(x, y),
+                    _ => unreachable!(),
                 });
+            }
+            Op::NegF64 => {
+                let x = expect_f64(regs[b])?;
+                regs[a] = Value::F64(-x);
+            }
+            Op::EqF64 | Op::NeF64 | Op::LtF64 | Op::LeF64 | Op::GtF64 | Op::GeF64 => {
+                let (x, y) = (expect_f64(regs[b])?, expect_f64(regs[c])?);
+                let relation = match ins.op {
+                    Op::EqF64 => crate::ir::FloatRelation::Equal,
+                    Op::NeF64 => crate::ir::FloatRelation::NotEqual,
+                    Op::LtF64 => crate::ir::FloatRelation::Less,
+                    Op::LeF64 => crate::ir::FloatRelation::LessEqual,
+                    Op::GtF64 => crate::ir::FloatRelation::Greater,
+                    Op::GeF64 => crate::ir::FloatRelation::GreaterEqual,
+                    _ => unreachable!(),
+                };
+                let held = relation
+                    .evaluate(x, y)
+                    .map_err(|_| VmError::FloatUnorderedComparison)?;
+                regs[a] = Value::I64(i64::from(held));
+            }
+            Op::ConvertI32ToF64 => {
+                let x = expect_i32(regs[b])?;
+                regs[a] = Value::F64(crate::ir::signed_integer_to_f64(i64::from(x)));
+            }
+            Op::ConvertI64ToF64 => {
+                let x = expect_i64(regs[b])?;
+                regs[a] = Value::F64(crate::ir::signed_integer_to_f64(x));
+            }
+            Op::ConvertF64ToI32 => {
+                let x = expect_f64(regs[b])?;
+                regs[a] = Value::I32(crate::ir::f64_to_signed_integer_carrier(x) as i32);
+            }
+            Op::ConvertF64ToI64 => {
+                let x = expect_f64(regs[b])?;
+                regs[a] = Value::I64(crate::ir::f64_to_signed_integer_carrier(x));
+            }
+            Op::ConvertU32ToF64 => {
+                let x = expect_i32(regs[b])?;
+                regs[a] = Value::F64(crate::ir::unsigned_integer_to_f64(x as u32 as u64));
+            }
+            Op::ConvertU64ToF64 => {
+                let x = expect_i64(regs[b])?;
+                regs[a] = Value::F64(crate::ir::unsigned_integer_to_f64(x as u64));
+            }
+            Op::ConvertF64ToU32 => {
+                let x = expect_f64(regs[b])?;
+                regs[a] = Value::I32(crate::ir::f64_to_unsigned_integer_carrier(x) as u32 as i32);
+            }
+            Op::ConvertF64ToU64 => {
+                let x = expect_f64(regs[b])?;
+                regs[a] = Value::I64(crate::ir::f64_to_unsigned_integer_carrier(x) as i64);
+            }
+            Op::LtU32 | Op::LeU32 | Op::GtU32 | Op::GeU32 => {
+                let (x, y) = (expect_i32(regs[b])? as u32, expect_i32(regs[c])? as u32);
+                let held = match ins.op {
+                    Op::LtU32 => x < y,
+                    Op::LeU32 => x <= y,
+                    Op::GtU32 => x > y,
+                    _ => x >= y,
+                };
+                regs[a] = Value::I64(i64::from(held));
+            }
+            Op::LtU64 | Op::LeU64 | Op::GtU64 | Op::GeU64 => {
+                let (x, y) = (expect_i64(regs[b])? as u64, expect_i64(regs[c])? as u64);
+                let held = match ins.op {
+                    Op::LtU64 => x < y,
+                    Op::LeU64 => x <= y,
+                    Op::GtU64 => x > y,
+                    _ => x >= y,
+                };
+                regs[a] = Value::I64(i64::from(held));
+            }
+            Op::DivU32 | Op::RemU32 => {
+                let (x, y) = (expect_i32(regs[b])? as u32, expect_i32(regs[c])? as u32);
+                if y == 0 {
+                    return Err(VmError::DivideByZero);
+                }
+                let v = if ins.op == Op::DivU32 { x / y } else { x % y };
+                regs[a] = Value::I32(v as i32);
+            }
+            Op::DivU64 | Op::RemU64 => {
+                let (x, y) = (expect_i64(regs[b])? as u64, expect_i64(regs[c])? as u64);
+                if y == 0 {
+                    return Err(VmError::DivideByZero);
+                }
+                let v = if ins.op == Op::DivU64 { x / y } else { x % y };
+                regs[a] = Value::I64(v as i64);
             }
             Op::EqI64 | Op::NeI64 | Op::LtI64 | Op::LeI64 | Op::GtI64 | Op::GeI64 => {
                 let (x, y) = (expect_i64(regs[b])?, expect_i64(regs[c])?);
@@ -1477,16 +3879,22 @@ fn run_body(
             Op::CallLocal => {
                 let callee = ins.imm as usize;
                 let call_args = regs[b..b + c].to_vec();
-                match run_method(unit, callee, &call_args, host, depth) {
+                match run_method(unit, callee, &call_args, host, ctx, method_codes, depth) {
                     Ok(value) => {
                         if unit.methods[callee].sig.ret != RegType::Void {
                             regs[a] = value;
                         }
                     }
                     Err(VmError::Thrown(thrown)) => {
-                        if let Some(handler) = find_exception_handler(mc, pc, &thrown, host) {
-                            regs[handler.exception_reg as usize] = thrown;
-                            pc = handler.handler_pc as usize;
+                        if dispatch_thrown(
+                            mc,
+                            pc,
+                            thrown,
+                            host,
+                            &mut regs,
+                            &mut pc,
+                            &mut pending_unwind,
+                        ) {
                             continue;
                         }
                         return Err(VmError::Thrown(thrown));
@@ -1500,6 +3908,110 @@ fn run_body(
                 // 签名已在验证期检查；Void 返回时结果寄存器不会被读取。
                 regs[a] = value;
             }
+            Op::CallVirtual => {
+                let call_args = regs[b..b + c].to_vec();
+                let receiver = call_args.first().copied().ok_or(VmError::TypeFault {
+                    expected: RegType::Ref,
+                    found: RegType::Void,
+                })?;
+                let target = host.resolve_virtual(&receiver, MethodHandle(ins.imm))?;
+                if let Some(&local) = method_codes.get(&target) {
+                    match run_method(unit, local as usize, &call_args, host, ctx, method_codes, depth) {
+                        Ok(value) => {
+                            if unit.methods[local as usize].sig.ret != RegType::Void {
+                                regs[a] = value;
+                            }
+                        }
+                        Err(VmError::Thrown(thrown)) => {
+                            if dispatch_thrown(
+                                mc,
+                                pc,
+                                thrown,
+                                host,
+                                &mut regs,
+                                &mut pc,
+                                &mut pending_unwind,
+                            ) {
+                                continue;
+                            }
+                            return Err(VmError::Thrown(thrown));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    regs[a] = host.call_native(target, &call_args)?;
+                }
+            }
+            Op::CallBuiltin => {
+                let call_args = regs[b..b + c].to_vec();
+                match run_builtin_with_callbacks(
+                    unit,
+                    ins.imm,
+                    &call_args,
+                    host,
+                    ctx,
+                    method_codes,
+                    depth,
+                ) {
+                    Ok(value) => regs[a] = value,
+                    Err(VmError::Thrown(thrown)) => {
+                        if dispatch_thrown(
+                            mc,
+                            pc,
+                            thrown,
+                            host,
+                            &mut regs,
+                            &mut pc,
+                            &mut pending_unwind,
+                        ) {
+                            continue;
+                        }
+                        return Err(VmError::Thrown(thrown));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Op::MakeFn => {
+                regs[a] = Value::Ref(ins.imm as u64);
+            }
+            Op::TaskLaunch => {
+                let function = expect_ref_opt(regs[b])?;
+                let start = ins.imm as usize;
+                let worker_args = regs[start..start + c].to_vec();
+                let handle = host
+                    .spawn_task(function, worker_args.clone(), None, unit, method_codes)
+                    .unwrap_or_else(|| create_wbc_task(function, worker_args, None));
+                regs[a] = Value::Ref(handle);
+            }
+            Op::TaskLaunchWith => {
+                let function = expect_ref_opt(regs[b])?;
+                let start = ins.imm as usize;
+                let token = match regs[start] {
+                    Value::Ref(handle) => Some(handle),
+                    _ => None,
+                };
+                let worker_args = regs[start + 1..start + c].to_vec();
+                let handle = host
+                    .spawn_task(function, worker_args.clone(), token, unit, method_codes)
+                    .unwrap_or_else(|| create_wbc_task(function, worker_args, token));
+                regs[a] = Value::Ref(handle);
+            }
+            Op::GetGlobalI32 => {
+                regs[a] = host.get_global(ins.imm, RegType::I32)?;
+            }
+            Op::GetGlobalI64 => {
+                regs[a] = host.get_global(ins.imm, RegType::I64)?;
+            }
+            Op::GetGlobalF64 => {
+                regs[a] = host.get_global(ins.imm, RegType::F64)?;
+            }
+            Op::GetGlobalRef => {
+                regs[a] = host.get_global(ins.imm, RegType::Ref)?;
+            }
+            Op::SetGlobalI32 => host.set_global(ins.imm, regs[a])?,
+            Op::SetGlobalI64 => host.set_global(ins.imm, regs[a])?,
+            Op::SetGlobalF64 => host.set_global(ins.imm, regs[a])?,
+            Op::SetGlobalRef => host.set_global(ins.imm, regs[a])?,
             Op::Ret => {
                 if ins.b == 0 {
                     return Ok(Value::I64(0));
@@ -1525,15 +4037,51 @@ fn run_body(
                 })?;
                 regs[a] = Value::I64(i64::from(r == 0));
             }
-            Op::Throw => {
+            Op::SumMake => {
+                let layout = InlineSum::from_code(ins.imm)
+                    .ok_or(BytecodeError::BadTag(ins.imm as u8))?;
+                let variant = sum_variant(layout, ins.c)
+                    .ok_or(BytecodeError::BadTag(ins.c))?;
+                let payload = sum_payload_reg(layout, variant).map(|_| regs[b]);
+                regs[a] = host.inline_sum_make(layout.code(), u32::from(ins.c), payload)?;
+            }
+            Op::SumVariant => {
+                let found = host.inline_sum_variant(regs[b], ins.imm)?;
+                regs[a] = Value::I64(i64::from(found == u32::from(ins.c)));
+            }
+            Op::SumPayload => {
+                regs[a] = host.inline_sum_payload(regs[b], ins.imm, u32::from(ins.c))?;
+            }
+            Op::SumEquals => {
+                let equal = host.inline_sum_equals(regs[b], regs[c], ins.imm)?;
+                regs[a] = Value::I64(i64::from(equal));
+            }
+            Op::Throw | Op::Rethrow => {
                 let thrown = regs[a];
-                if let Some(handler) = find_exception_handler(mc, pc, &thrown, host) {
-                    regs[handler.exception_reg as usize] = thrown;
-                    pc = handler.handler_pc as usize;
+                if dispatch_thrown(
+                    mc,
+                    pc,
+                    thrown,
+                    host,
+                    &mut regs,
+                    &mut pc,
+                    &mut pending_unwind,
+                ) {
                     continue;
                 }
                 return Err(VmError::Thrown(thrown));
             }
+            Op::FinallyEnd => match pending_unwind.take() {
+                None => {}
+                Some(PendingUnwind::Catch(handler, thrown)) => {
+                    regs[handler.exception_reg as usize] = thrown;
+                    pc = handler.handler_pc as usize;
+                    continue;
+                }
+                Some(PendingUnwind::Propagate(thrown)) => {
+                    return Err(VmError::Thrown(thrown));
+                }
+            },
             Op::Halt => return Ok(Value::I64(0)),
         }
         pc += 1;
@@ -2092,6 +4640,77 @@ mod tests {
         };
         let mut host = TypedExceptionHost { accept: true };
         assert_eq!(run(&cross_frame, 0, &[], &mut host, &ctx).unwrap(), Value::I32(42));
+    }
+
+    #[test]
+    fn finally_cleanup_runs_before_catch_and_rethrow_propagates() {
+        let (natives, fields) = empty_ctx();
+        let ctx = VerifyContext { natives: &natives, fields: &fields };
+
+        let caught = CodeUnit {
+            methods: vec![MethodCode {
+                sig: MethodSig::new(vec![], RegType::I32),
+                num_regs: 3,
+                pool: vec![],
+                handlers: vec![ExceptionHandler {
+                    catch_type: u32::MAX,
+                    try_start: 2,
+                    try_end: 3,
+                    handler_pc: 5,
+                    cleanup_pc: 3,
+                    exception_reg: 1,
+                }],
+                code: vec![
+                    Instruction::new(Op::Const32, 2, 0, 0, 0),
+                    Instruction::new(Op::Const32, 0, 0, 0, 7),
+                    Instruction::new(Op::Throw, 0, 0, 0, 0),
+                    Instruction::new(Op::IncI32, 2, 0, 0, 0),
+                    Instruction::new(Op::FinallyEnd, 0, 0, 0, 0),
+                    Instruction::new(Op::Const32, 1, 0, 0, 41),
+                    Instruction::new(Op::AddI32, 1, 1, 2, 0),
+                    Instruction::new(Op::Ret, 1, 1, 0, 0),
+                ],
+            }],
+        };
+        let mut host = TypedExceptionHost { accept: false };
+        assert_eq!(run(&caught, 0, &[], &mut host, &ctx).unwrap(), Value::I32(42));
+
+        let propagated = CodeUnit {
+            methods: vec![MethodCode {
+                sig: MethodSig::new(vec![], RegType::I32),
+                num_regs: 3,
+                pool: vec![],
+                handlers: vec![ExceptionHandler {
+                    catch_type: 7,
+                    try_start: 2,
+                    try_end: 3,
+                    handler_pc: 5,
+                    cleanup_pc: 3,
+                    exception_reg: 1,
+                }],
+                code: vec![
+                    Instruction::new(Op::Const32, 2, 0, 0, 0),
+                    Instruction::new(Op::Const32, 0, 0, 0, 7),
+                    Instruction::new(Op::Throw, 0, 0, 0, 0),
+                    Instruction::new(Op::IncI32, 2, 0, 0, 0),
+                    Instruction::new(Op::FinallyEnd, 0, 0, 0, 0),
+                    Instruction::new(Op::Const32, 1, 0, 0, 99),
+                    Instruction::new(Op::Ret, 1, 1, 0, 0),
+                ],
+            }],
+        };
+        let mut host = TypedExceptionHost { accept: false };
+        assert!(matches!(
+            run(&propagated, 0, &[], &mut host, &ctx),
+            Err(VmError::Thrown(Value::I32(7)))
+        ));
+
+        let mut bad_cleanup = caught;
+        bad_cleanup.methods[0].handlers[0].cleanup_pc = 99;
+        assert!(matches!(
+            verify_unit(&bad_cleanup.methods, &ctx).unwrap_err(),
+            BytecodeError::HandlerOutOfRange { .. }
+        ));
     }
 
     #[test]

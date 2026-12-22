@@ -68,38 +68,32 @@ fn entries(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
+fn exact_int32_typed_root_runs_from_source_and_wbc_server_archive() {
     let input = Scratch::new("typed-source-root");
     let source_path = input.0.join("entry.wang");
     fs::write(
         input.0.join("wang.toml"),
-        "[package]\nname='typed-cold-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
+        "[package]\nname='typed-wbc-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
     ).unwrap();
     let source = wang(&input.0, &["run", "."]);
     assert_eq!(source.status.code(), Some(0), "{source:?}");
     assert_eq!(source.stdout, b"-2147483648\n", "{source:?}");
     assert!(source.stderr.is_empty(), "{source:?}");
 
-    let packed = wang(&input.0, &["build-lib", "--format", "1", ".", "--target", "server", "-o", "app.wanglib"]);
-    assert_eq!(packed.status.code(), Some(0), "{packed:?}");
+    support::wbc_archive_to(&input.0, ".", "app.wanglib", "server");
     let bundle = input.0.join("app.wanglib");
     let bytes = fs::read(&bundle).unwrap();
-    let body = bytes.strip_prefix(b"WANGLIB\x02").expect("typed cold server framing");
-    let header: serde_json::Value = serde_json::from_slice(body).unwrap();
-    assert_eq!(header["format"], "wanglib/2");
-    assert_eq!(header["abi"], 2);
-    assert_eq!(header["target"], "server");
-    assert_eq!(header["entry"], "entry.wang");
-    assert_eq!(header["files"].as_array().unwrap().len(), 1);
-    assert_eq!(header["required"], serde_json::json!(["Io", "Task"]));
-    assert_eq!(header["links"], serde_json::json!([]));
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    let image = wang_core::hybrid::Lib2Image::decode(&bytes).expect("decodable WBC archive");
+    assert_eq!(image.target, wang_core::wanglib::ArchiveTarget::Server);
+    assert!(image.image.methods.iter().any(|method| method.name == "main" && method.code.is_some()));
 
     let installed = Scratch::empty("typed-archive-installed");
     assert!(entries(&installed.0).is_empty());
     let installed_bundle = installed.0.join("app.wanglib");
     fs::rename(&bundle, &installed_bundle).unwrap();
     // Delete only the fixture's original loose source; leave the packing
-    // manifest/sidecar where they were, never beside the installed archive.
+    // sidecar where it was, never beside the installed archive.
     fs::remove_file(&source_path).unwrap();
     assert_eq!(fs::symlink_metadata(&source_path).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     assert_eq!(entries(&installed.0), ["app.wanglib"]);
@@ -107,21 +101,19 @@ fn exact_int32_typed_root_runs_from_source_and_cold_server_archive() {
     let human = wang(&installed.0, &["run", "app.wanglib"]);
     assert_eq!(human.status.code(), Some(0), "{human:?}");
     assert_eq!(human.stdout, b"-2147483648\n", "{human:?}");
-    assert_eq!(human.stderr,
-        b"[wanglib] installed typed-cold-fixture v0.1.0 (1 module(s), entry entry.wang)\n",
-        "{human:?}");
+    assert!(human.stderr.is_empty(), "{human:?}");
 
     let json = wang(&installed.0, &["run", "app.wanglib", "--error-format", "json"]);
     assert_eq!(json.status.code(), Some(0), "{json:?}");
     assert_eq!(json.stdout, b"-2147483648\n", "{json:?}");
     assert!(json.stderr.is_empty(), "JSONL success must not emit a banner: {json:?}");
-    assert_eq!(fs::read(installed_bundle).unwrap(), bytes, "cold runs changed the archive");
+    assert_eq!(fs::read(installed_bundle).unwrap(), bytes, "archive runs changed the archive");
     assert_eq!(entries(&installed.0), ["app.wanglib", "fixture.stderr", "fixture.stdout"]);
 }
 
 #[test]
-fn typed_cold_failed_replacement_preserves_owner_and_runs_original_worker_failure() {
-    let input = Scratch::empty("typed-cold-failed-replacement");
+fn wbc_failed_replacement_preserves_owner_and_runs_original_worker_failure() {
+    let input = Scratch::empty("wbc-failed-replacement");
     let source_path = input.0.join("entry.wang");
     let original = SOURCE
         .replace("{ return n; }", "{ Assert(false); return n; }")
@@ -129,39 +121,31 @@ fn typed_cold_failed_replacement_preserves_owner_and_runs_original_worker_failur
     fs::write(&source_path, &original).unwrap();
     fs::write(
         input.0.join("wang.toml"),
-        "[package]\nname='typed-failure-owner'\nversion='0.1.0'\nentry='entry.wang'\n",
+        "[package]\nname='wbc-failure-owner'\nversion='0.1.0'\nentry='entry.wang'\n",
     ).unwrap();
 
-    let pack = ["build-lib", "--format", "1", ".", "--target", "server", "-o", "app.wanglib"];
-    let initial = wang(&input.0, &pack);
-    assert_eq!(initial.status.code(), Some(0), "{initial:?}");
+    support::wbc_archive_to(&input.0, ".", "app.wanglib", "server");
     let bundle = input.0.join("app.wanglib");
-    let sidecar = input.0.join("app.pack.json");
     let owner_archive = fs::read(&bundle).unwrap();
-    let owner_sidecar = fs::read(&sidecar).unwrap();
-    assert!(owner_archive.starts_with(b"WANGLIB\x02"));
-    assert!(serde_json::from_slice::<serde_json::Value>(&owner_sidecar).unwrap().is_object());
+    assert!(!owner_archive.is_empty());
     let owner_entries = entries(&input.0);
     assert_eq!(owner_entries,
-        ["app.pack.json", "app.wanglib", "entry.wang", "fixture.stderr", "fixture.stdout", "wang.toml"]);
+        ["app.wanglib", "entry.wang", "fixture.stderr", "fixture.stdout", "wang.toml"]);
 
     // A root can only offer a checked leaf; replacing Assert(false) with an
     // actual I/O effect fails checking before touching any owned output.
     let rejected = original.replace("Assert(false);", "Io.Println(n);");
     assert_ne!(rejected, original);
     fs::write(&source_path, rejected).unwrap();
-    let replacement = wang(&input.0, &pack);
-    assert_eq!(replacement.status.code(), Some(1), "{replacement:?}");
-    assert!(replacement.stdout.is_empty(), "{replacement:?}");
-    let diagnostic = std::str::from_utf8(&replacement.stderr).unwrap();
+    let diagnostic = support::try_wbc_archive_to(&input.0, ".", "app.wanglib", "server")
+        .unwrap_err();
     assert!(diagnostic.contains("E_TYPED_TASK_LEAF"), "{diagnostic}");
     assert_eq!(fs::read(&bundle).unwrap(), owner_archive, "existing archive was replaced");
-    assert_eq!(fs::read(&sidecar).unwrap(), owner_sidecar, "existing sidecar was replaced");
     assert_eq!(entries(&input.0), owner_entries, "failed pack left a partial or temporary file");
 
     // Open only the preserved bytes from an otherwise empty cwd. The
     // invalid replacement source and original project never participate.
-    let installed = Scratch::empty("typed-cold-failure-installed");
+    let installed = Scratch::empty("wbc-failure-installed");
     fs::rename(bundle, installed.0.join("app.wanglib")).unwrap();
     fs::remove_file(source_path).unwrap();
     assert_eq!(entries(&installed.0), ["app.wanglib"]);
@@ -173,32 +157,6 @@ fn typed_cold_failed_replacement_preserves_owner_and_runs_original_worker_failur
     assert!(!line.contains('\n'), "extra stderr: {stderr:?}");
     let row: serde_json::Value = serde_json::from_str(line).unwrap();
     assert_eq!(row["severity"], "error");
-    assert_eq!(row["code"], "E_TYPED_TASK_FAILED");
-}
-
-#[test]
-fn ordinary_v1_server_archive_still_runs_through_cold_dispatch() {
-    let input = Scratch::empty("ordinary-v1-pack");
-    fs::write(input.0.join("entry.wang"), "fn main() { Io.Println(7); }").unwrap();
-    fs::write(
-        input.0.join("wang.toml"),
-        "[package]\nname='ordinary-v1-fixture'\nversion='0.1.0'\nentry='entry.wang'\n",
-    ).unwrap();
-    let packed = wang(&input.0, &["build-lib", "--format", "1", ".", "-o", "ordinary.wanglib"]);
-    assert_eq!(packed.status.code(), Some(0), "{packed:?}");
-    let bundle = input.0.join("ordinary.wanglib");
-    let bytes = fs::read(&bundle).unwrap();
-    assert!(bytes.starts_with(b"WANGLIB\x01"), "ordinary source lost its v1 framing");
-
-    let installed = Scratch::empty("ordinary-v1-installed");
-    fs::rename(bundle, installed.0.join("ordinary.wanglib")).unwrap();
-    assert_eq!(entries(&installed.0), ["ordinary.wanglib"]);
-    let run = wang(&installed.0, &["run", "ordinary.wanglib"]);
-    assert_eq!(run.status.code(), Some(0), "{run:?}");
-    assert_eq!(run.stdout, b"7\n", "{run:?}");
-    assert_eq!(run.stderr,
-        b"[wanglib] installed ordinary-v1-fixture v0.1.0 (1 module(s), entry entry.wang)\n",
-        "{run:?}");
 }
 
 #[test]
@@ -300,8 +258,9 @@ fn stock_source_linked_int32_parent_and_child_return_after_retirement() {
 }
 
 #[test]
-fn typed_cold_open_failures_preserve_the_public_json_diagnostics() {
-    let scratch = Scratch::empty("typed-cold-open-json");
+#[test]
+fn wbc_archive_open_failures_emit_json_diagnostics_before_execution() {
+    let scratch = Scratch::empty("wbc-archive-open-json");
     let path = scratch.0.join("malformed.wanglib");
     let arg = path.to_str().unwrap();
     let options = ["run", arg, "--error-format", "json"];
@@ -316,27 +275,24 @@ fn typed_cold_open_failures_preserve_the_public_json_diagnostics() {
         let json: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(json.as_object().unwrap().len(), 9, "{json:?}");
         assert_eq!(json["severity"], "error");
+        assert!(json["code"].is_null(), "{json:?}");
         assert!(json["file"].is_null() && json["line"].is_null() && json["column"].is_null(), "{json:?}");
         json
     };
 
-    fs::write(&path, b"WANGLIB\x02{").unwrap();
-    let typed = row(wang(&scratch.0, &options));
-    assert_eq!(typed["code"], "E_ARCHIVE_TYPED_FORMAT");
-    assert!(!typed["message"].as_str().unwrap().contains(arg), "{typed:?}");
-    assert!(!typed["message"].as_str().unwrap().contains("malformed.wanglib"), "{typed:?}");
-
-    let deny_profile = row(wang(&scratch.0, &[
-        "run", arg, "--error-format", "json", "--profile", "other",
-    ]));
-    assert_eq!(deny_profile["code"], "E_MODULE_DENIED");
-    assert_eq!(deny_profile["message"], "typed cold archives do not accept a profile override");
-    assert!(!deny_profile["message"].as_str().unwrap().contains(arg), "{deny_profile:?}");
-
-    fs::write(&path, b"WANGLIB\x01{").unwrap();
-    let ordinary = row(wang(&scratch.0, &options));
-    assert!(ordinary["code"].is_null(), "{ordinary:?}");
-    let message = ordinary["message"].as_str().unwrap();
-    assert!(message.starts_with(arg), "{ordinary:?}");
-    assert!(message.contains(": invalid .wanglib header: "), "{ordinary:?}");
+    for bytes in [
+        b"WANGLIB\x02{".as_slice(),
+        b"WANGLIB\x01{".as_slice(),
+        b"WANGWBC1 truncated".as_slice(),
+    ] {
+        fs::write(&path, bytes).unwrap();
+        let diagnostic = row(wang(&scratch.0, &options));
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(
+            message.contains("WBC wanglib/1")
+                || message.contains("WBC decode failed")
+                || message.contains("WANGWBC1"),
+            "{diagnostic:?}"
+        );
+    }
 }

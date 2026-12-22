@@ -1,22 +1,25 @@
-# wanglib-packaging — 自包含二进制、原生二进制与 `.wanglib` 热更包交付形态
+# wanglib-packaging — 自包含二进制、原生二进制与 `.wanglib` WBC 热更包交付形态
 
 ## Purpose
 
-> 范围：三种交付物（`build-bin --backend vm` 自包含运行时包 / 原生二进制 / `.wanglib`）、构建入口命令、包结构、装载与整模块接管、校验边界与热更约束。
+> 范围：三种交付物（`build-bin --backend vm` 自包含运行时包 / 原生二进制 / `.wanglib` WBC 容器）、构建入口命令、容器结构、装载与整模块接管、校验边界与热更约束。
 > 不含：AOT 代码生成细节（见 [`../build-profiles/spec.md`](../build-profiles/spec.md)）、进程内热更规则（见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md)）、包依赖解析（见 [`../package-registry-git/spec.md`](../package-registry-git/spec.md)）。
-> 实现：`crates/wang-core/src/wanglib.rs`、`crates/wang-cli/src/bundle.rs`、`crates/wang-cli/src/main.rs`（`BuildBin`/`BuildLib`/`Build`、`cmd_build_bin`、`run_embedded`、`cmd_build_lib`、`cmd_run_lib`）。旧导出命令见[退役规范](../native-source-export-retirement/spec.md)。
+> 实现：`crates/wang-core/src/hybrid/{container,build,vm,execution,update}.rs`、`crates/wang-core/src/wanglib/{target,watch}.rs`、`crates/wang-cli/src/{bundle.rs,main.rs}`（`BuildBin`/`BuildLib`/`Build`、`cmd_build_bin`、`run_embedded`、`cmd_build_lib_lib2`、`cmd_run_lib`）。
+> 旧 `WANGLIB\x01` 源码归档、`WANGLIB\x02` 冷帧、`--format` 选择与旧源码归档执行链已从 core/CLI/host/embed 生产路径删除；生产链只接受 `WANGWBC1`（`wanglib/1`，运行时 `wbc/1`）。旧导出命令见[退役规范](../native-source-export-retirement/spec.md)。
 
 ## 总览
 
 | 需求 | 主题 | 状态 |
 |---|---|---|
-| R1-delivery-forms | 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 | [implemented]（打包 + 装载，截至 2026-12-07 实测）；原生程序见[构建模式](../build-profiles/spec.md) |
+| Portable single-file entry paths | 裸文件名入口相对路径打包 | [implemented] |
+| R1-delivery-forms | 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 | [implemented]（WBC 打包 + 装载；全语言 lowering 与移动端/签名证据缺口见 [`docs/wbc-full-runtime-target.md`](../../../docs/wbc-full-runtime-target.md)） |
 | R2-cli-entry | `build-bin` / `build-lib` / `build` 命令关系 | [implemented] |
-| R3-package-layout | `.wanglib` 源码归档结构 | [implemented] |
-| R4-load-takeover | 运行中整工程替换：卸载旧 + 新代码接管 + 重新进入 main | [implemented]（截至 2026-12-06 22:10 实测） |
-| R5-validation | 魔数 / 格式 / ABI 版本校验；签名、依赖闭包哈希、字段布局兼容 | 基础校验 [implemented]；签名 / 依赖闭包 / 字段布局 [planned] |
+| R3-package-layout | `.wanglib` WBC 容器结构 | [implemented] |
+| R4-load-takeover | 运行中整工程/整模块替换与失败保留 | [implemented]（源码 watch 走 `Vm::load`；WBC watch 走 `HybridRegistry` 代际改绑） |
+| R5-validation | 容器魔数 / 版本 / ABI / 目标 / 摘要 / 镜像校验；签名与防回滚 | 基础校验 [implemented]；签名 WBC 更新 API [partial]（feature `publisher-archives` 下的有限 SDK 夹具；生产信任提供者与受保护会话已落地（`TrustProvider` / `ProtectedUpdateSession`）；本机/模拟器/Kiri 验收即可，物理设备另计）；字段布局兼容 [planned] |
 | R6-hot-constraints | 热更包内存边界与 AOT 侧热更 | [planned] |
-| R7-build-bin | 自包含二进制 trailer、内嵌装载、运行时选择与性能边界 | [implemented]（2026-12-07 实测） |
+| R7-build-bin | 自包含二进制 trailer、内嵌 WBC 装载、运行时选择与性能边界 | [implemented] |
+| R8-bundle-staging | 独占暂存文件与原子替换 | [implemented] |
 
 ---
 
@@ -27,28 +30,29 @@ Packaging a bare filename MUST use its working directory as the project root whe
 
 #### Scenario: Sibling import from a bare entry
 - **WHEN** a user runs `wang build-lib main.wang` beside an imported `state.wang`
-- **THEN** both names are relative, contain no host path prefix, and resolve inside the archive.
+- **THEN** module paths in the WBC metadata are logical root-relative names without host path prefixes.
 
-### Requirement: R1-delivery-forms — 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 [implemented]（截至 2026-12-07 实测）
+### Requirement: R1-delivery-forms — 自包含二进制、原生二进制与 `.wanglib` 三种交付形态 [implemented]
 
-构建工具 MUST 明确区分自包含 VM、原生程序与插件归档。
+构建工具 MUST 明确区分自包含 VM、原生程序与 WBC 热更包。
 
 #### Scenario: R1-delivery-forms 场景
-- **Given** 包 `examples\Tour.wang`，**When** 执行 `wang build-lib examples\Tour.wang -o <dir>\tour.wanglib`，**Then** stdout 输出 `wanglib: wrote <dir>\tour.wanglib (1 module(s), 1 KB)`。
-- **Given** 上述 `.wanglib`，**When** 执行 `wang run <dir>\tour.wanglib`，**Then** 装载并运行，stderr 打印 `[wanglib] installed tour v0.1.0 (1 module(s), entry tour.wang)`，stdout 输出程序正常结果。
+- **Given** 源工程，**When** 执行 `wang build-lib <path> -o <dir>`，**Then** stdout 输出 `wanglib (wanglib/1 WBC program container, WANGWBC1; runtime wbc/1): wrote <path> (<n> module(s), <k> KB)` 及 lowered/aot-only/skipped 统计，并写出 `WANGWBC1` 容器与 `.pack.json` sidecar。
+- **Given** 上述 `.wanglib`，**When** 执行 `wang run <dir>.wanglib`，**Then** CLI 通过 WBC 运行时解码并调用已降低的 `main` 导出，stdout 输出程序结果，退出码保持；不打印旧源码归档的安装提示。
 
 **R1-delivery-forms 约束与验证依据**
 
-构建产物分三种形态：`build-bin --backend vm` 自包含二进制（复制 Wang 运行时并内嵌 `.wanglib` 负载，启动时由运行时解释执行）；原生二进制（经 `build` 直接由 Cranelift 生成独立可执行文件）；`.wanglib` 包——**源码归档**（非二进制产物），由解释器装载，用于业务代码热更。
+构建产物分三种形态：`build-bin --backend vm` 自包含二进制（当前 `wang` 运行时副本 + 内嵌 `WANGWBC1` 可执行镜像 + `WANGBIN\x01` trailer，启动时由 WBC 运行时解释执行）；原生二进制（经 `build` / `build-bin --backend native` 由 Cranelift 生成独立可执行文件）；`.wanglib` 包——**WBC 程序容器**（`WANGWBC1`，非源码归档、非原生静态库），由 WBC 运行时装载与热替换。
 
-- 依据：`bundle.rs`（`write_bundle` / `embedded_payload`）；`wanglib.rs` 注释（"source + metadata, loaded by the interpreter, replaced wholesale"）；`main.rs::cmd_build_bin` → `bundle::write_bundle`
-- 约束 1：`.wanglib` 内保存模块源码文本与元数据，装载时重新解析与类型检查，不保存机器码或 AOT 产物。
-- 约束 2：三种形态输入均为同一 `CheckedProject`，产物差异在打包阶段，不在类型检查阶段。
-- 约束 3：`build-bin --backend vm` MUST NOT 调用原生编译器；其执行性能是 VM 级别，MUST NOT 表述为 AOT 性能。
+- 依据：`crates/wang-core/src/hybrid/container.rs`、`hybrid/build.rs`、`hybrid/execution.rs`、`crates/wang-cli/src/main.rs::{cmd_build_lib_lib2,cmd_run_lib,run_embedded}`、`crates/wang-cli/src/bundle.rs`
+- 约束 1：`.wanglib` 内保存 WBC 字节码、`wangmeta` 类型/布局元数据、栈图、可选 `wbc-program/1` 程序段、可选 section 9 `required_capabilities` 与可选 section 10 构建 profile 策略快照（`Lib2Image.policy`）；`build-lib` 不写入源码段。诊断源码段即使存在也不参与执行；旧源码归档格式不再被接受。
+- 约束 2：三种形态输入均为同一 `CheckedProject`，产物差异在检查后的降低/打包阶段，不在类型检查阶段。WBC lowering 尚未覆盖全部语言特性；不得把存在 `aot_only` / `skipped` 的 server 容器表述为完整可移植执行，移动 release 目标要求严格完整 WBC（见 R2/R3）。
+- 约束 3：`build-bin --backend vm` MUST NOT 调用原生编译器；其执行性能是 WBC/VM 级别，MUST NOT 表述为 AOT 性能。该模式只接受完整 lowering（`report.aot_only.is_empty()`），否则以 `E_WBC_INCOMPLETE` 非零退出。
+- 约束 4：热更下载包禁止携带 native slab；`admit_wbc_update` / signed 更新拒绝 `native_slab_present` 或 `hot_update_native_allowed` 的载荷。首发容器结构上保留可选 native slab（section 7），但当前 `build-lib` 不生成 native slab。
 
 ### Requirement: R2-cli-entry — `build-bin` / `build-lib` / `build` 命令关系 [implemented]
 
-构建可执行程序时，`build` 与 `build-bin` 默认 MUST 使用 Cranelift；原生失败必须非零退出，不得回退到 VM。只有 `build-bin --backend vm` 或 `build-bin --vm` 显式选择内嵌解释器。`build-lib` 与 `build --mode lib` 产出源码归档，不是原生库。
+构建可执行程序时，`build` 与 `build-bin` 默认 MUST 使用 Cranelift；原生失败必须非零退出，不得回退到 VM。只有 `build-bin --backend vm` 或 `build-bin --vm` 显式选择内嵌 WBC 执行器。`build-lib` 与 `build --mode lib` 产出 WBC 容器，不是源码归档，也不是原生库。
 
 #### Scenario: 默认及显式原生程序
 - **WHEN** 分别执行 `wang build examples/Hello.wang` 和 `wang build-bin examples/Hello.wang --backend native`
@@ -56,103 +60,111 @@ Packaging a bare filename MUST use its working directory as the project root whe
 
 #### Scenario: 显式 VM 包
 - **WHEN** 执行 `wang build-bin examples/Hello.wang --backend vm -o out`
-- **THEN** 无须原生工具链即可生成自包含程序，清单记录 `target=bin`，运行输出 `hello wang, total = 10`。
+- **THEN** 无须原生工具链即可生成自包含程序，清单记录 `target=bin`，包内嵌 `WANGWBC1` 负载并运行输出 `hello wang, total = 10`。
 
-#### Scenario: 源码归档
+#### Scenario: WBC 容器
 - **WHEN** 执行 `wang build-lib pkg -o out/app.wanglib`
-- **THEN** 在 `out/app.wanglib` 产出源码归档。
+- **THEN** 在 `out/app.wanglib` 产出 `WANGWBC1` 容器，首个 8 字节为 `WANGWBC1`，可由 `Lib2Image::decode` 解码并带 target 元数据。
 
 #### Scenario: 命令发现
 - **WHEN** 执行 `wang --help`
 - **THEN** 子命令列表包含 `run / check / build-bin / build-lib / build / test / task / new / get / add / clean / version`。
 
 #### Scenario: 拒绝已退役入口和冲突的后端参数
-- **WHEN** 请求 `build-cpp`、`build --emit-cpp` 或 `build-bin --backend auto`，或将 `--vm` 与任何 `--backend` 合用
+- **WHEN** 请求 `build-cpp`、`build --emit-cpp`、`build-bin --backend auto`、已移除的 `--format`，或将 `--vm` 与任何 `--backend` 合用
 - **THEN** 命令非零退出，不生成构建产物；旧名称不是兼容别名。
 
 **R2-cli-entry 约束与验证依据**
 
-- 依据：`main.rs::Command`（`BuildBin`、`BuildLib`、`Build`）、`cmd_build_bin`、`cmd_build_inner`、`cmd_build_lib`；`build-profiles` R2 与 `native-source-export-retirement`。
-- 约束 1：`build-bin` 只接受 `native` 和 `vm` 两个后端名。仅显式 VM 模式会在运行时副本尾部追加归档，默认复制当前运行的 `wang`，可用 `--runtime <PATH>` 指定运行时。原生模式拒绝该参数，VM 包拒绝 `--target`。产物 MUST 在仓库外独立运行，不依赖源码目录。
+- 依据：`main.rs::Command`（`BuildBin`、`BuildLib`、`Build`）、`cmd_build_bin_inner`、`cmd_build_inner`、`cmd_build_lib` / `cmd_build_lib_lib2`；`build-profiles` R2/R3 与 `native-source-export-retirement`。
+- 约束 1：`build-bin` 只接受 `native` 和 `vm` 两个后端名。仅显式 VM 模式会在运行时副本尾部追加 WBC 归档，默认复制当前运行的 `wang`，可用 `--runtime <PATH>` 指定运行时。原生模式拒绝该参数，VM 包拒绝 `--target`。产物 MUST 在仓库外独立运行，不依赖源码目录。
 - 约束 2：`build --target native` 是默认目标。仅显式 `build --target wasm` 或 `build --target web` 走实验性 `wasm_bundle`，产出 `index.html`、`wang_wasm.wasm` 与 `bundle.json`。
-- 约束 3：`build-lib` 默认输出 `build/<name>.wanglib`；`-o` 给目录时按包名补全扩展名，给 `.wanglib` 文件时直接采用。`build --mode lib` 使用默认目标或显式 `--target native` 时写入服务端归档，拒绝其他目标。
+- 约束 3：`build-lib` 默认输出 `build/<name>.wanglib`；`-o` 给目录时按包名补全扩展名，给 `.wanglib` 文件时直接采用。`build --mode lib` 使用默认目标或显式原生目标时写入 `ArchiveTarget::Server` 容器，并把所选 native target 记入 sidecar 的 `native_target` / `target_layout`；拒绝 `wasm` 目标与未知目标。
 - 约束 4：`build-bin --mode lib` MUST 显式失败并提示 `build-lib`。Windows x64 MSVC 本机原生构建默认或 `--mode server` 链接控制台子系统，`--mode app` 链接 GUI 子系统；两者不改变 Wang 入口，也不附加窗口宿主。
+- 约束 5：`build-lib --target` 只接受 `server` / `android` / `ios`（大小写不敏感，`ArchiveTarget::parse_library_option`）；未知值、`app` 与编译三元组一律拒绝。`android` / `ios` 构建在写出文件前调用 `ExecutionContract::for_wbc_build(...).require_strict_wbc()`，不完整 lowering 无任何输出。
 
-### Requirement: R7-build-bin — 自包含二进制 trailer 与内嵌装载 [implemented]（2026-12-07 实测）
+### Requirement: R7-build-bin — 自包含二进制 trailer 与内嵌 WBC 装载 [implemented]
 
-`build-bin --backend vm` 产物 MUST 为合法宿主可执行文件；在文件尾部追加 payload、8 字节小端 payload 长度、16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时 MUST 先检查自身尾部：magic 与长度合法则装载内嵌程序，把剩余命令行参数交给 `Os.Args()`，不再进入 CLI 解析；无 trailer 时保持普通 CLI 行为；magic 命中但长度非法 MUST 报错退出，不得静默回退到 CLI。
+`build-bin --backend vm` 产物 MUST 为合法宿主可执行文件；在文件尾部追加 payload、8 字节小端 payload 长度、16 字节 magic。magic 为 `WANGBIN\x01`（9 字节）后补 7 个零字节，总计 16 字节。运行时启动时 MUST 先检查自身尾部：magic 与长度合法则校验 payload 以 `WANGWBC1` 开头并装载内嵌 WBC 程序，把剩余命令行参数交给 `Os.Args()`，不再进入 CLI 解析；无 trailer 时保持普通 CLI 行为；magic 命中但长度非法 MUST 报错退出，不得静默回退到 CLI；payload 非 `WANGWBC1`（含旧 `WANGLIB` 魔数）MUST 报错退出。
 
 #### Scenario: R7-build-bin 场景
 - **Given** 构建出的 `hello.exe`，**When** 复制到仓库外目录执行，**Then** 输出 `hello wang, total = 10`，退出码 `0`。
 
 **R7-build-bin 约束与验证依据**
 
-- 依据：`bundle.rs::write_bundle` / `embedded_payload`；`main.rs::run_embedded`
+- 依据：`bundle.rs::write_bundle` / `embedded_payload`；`main.rs::run_embedded` / `run_wbc_payload`；`hybrid::build::build_wbc_executable`
 - 约束 1：写入 MUST 先写临时文件再 rename，失败不得留下半成品覆盖旧产物。
-- 约束 2：trailer 校验 MUST 同时验证 magic 与长度不越界；损坏 payload 报错退出，不得静默执行空程序。
-- 约束 3：内嵌程序 MUST 支持多模块工程与 `import`（`examples\hotpatch` 两模块实测通过）。
-- 约束 4：当前 payload 固定；运行中替换内嵌程序属 [planned]，外部 `.wanglib` 热更仍按 R4 的装载语义。
+- 约束 2：trailer 校验 MUST 同时验证 magic 与长度不越界；损坏 payload 或 WBC 摘要/镜像校验失败报错退出，不得静默执行空程序。
+- 约束 3：内嵌程序 MUST 支持多模块工程与 `import`；`build-bin --backend vm` 使用 `build_wbc_executable` 生成带 `main` 导出的完整 WBC 镜像，不完整 lowering 构建期拒绝。
+- 约束 4：当前 payload 固定；运行中替换内嵌程序属 [planned]，外部 `.wanglib` 热更仍按 R4/R5 的装载语义。
 
-### Requirement: R3-package-layout — `.wanglib` 源码归档结构 [implemented]
+### Requirement: R3-package-layout — `.wanglib` WBC 容器结构 [implemented]
 
-`.wanglib` 文件 MUST 以魔数 `WANGLIB\x01` 开头，其后为 JSON 头；头内至少包含格式标识、ABI 版本、包名、版本、入口、模块文件表、链接表、所需模块集合与打包策略快照。
+`.wanglib` 文件 MUST 为 `WANGWBC1` 线格式：前 8 字节固定 magic `WANGWBC1`，随后是小端 `u32` WyABI 版本（当前 `WY_ABI_VERSION = 1`）、长度前缀 UTF-8 target 标签（`app` / `server` / `android` / `ios`），然后是一组带独立 ID、长度、SHA-256 与 payload 的 section，文件末尾为整个 body 的 32 字节 SHA-256。产品格式名称为 `wanglib/1`，运行时标识为 `wbc/1`。
 
 #### Scenario: R3-package-layout 场景
-- **Given** 一个 `.wanglib` 文件，**When** 目标装载器打开并读头，**Then** 可读出包名、版本、入口、模块源码与链接表；缺字段或魔数错误 MUST 判定为包损坏。
-- **Given** 包内 `import plugin;` 引用 git tag 依赖，**When** 执行 `wang build-lib <pkg> -o out/app.wanglib` 后 `wang run out\app.wanglib`，**Then** 输出 `plugin-v1`；`wang build <pkg>` 的原生产物运行结果一致。
+- **Given** 一个 `.wanglib` 文件，**When** 装载器调用 `Lib2Image::decode`，**Then** 可读出一致的 target、`WangImage` 元数据、WBC `CodeUnit`、逐方法栈图、可选 `wbc-program/1` 程序段、可选 section 9 `required_capabilities` 与可选 section 10 策略快照 `policy`；缺必需 section、section 重复/未知、section 哈希或整体摘要错误、capability 名称空/重复/越界、策略 JSON 非法或尾部多余字节 MUST 判定为损坏。
+- **Given** 文件以 `WANGLIB\x01` 或 `WANGLIB\x02` 开头，**When** 任一当前装载器打开，**Then** 拒绝该旧格式（`Lib2Error::UnsupportedVersion` 或等价 legacy 诊断），不执行、不安装。
 
 **R3-package-layout 约束与验证依据**
 
-- 依据：`wanglib.rs::LibHeader` / `LibFile` / `LibLink` / `pack`
-- 约束 1：头字段：`format = "wanglib/1"`、`abi: u32`（`ABI_VERSION = 2`）、`name`、`version`、`entry`、`files: [{ name, source }]`、`links: [{ from, package, to }]`、`required: [String]`（所需模块集合）、`policy: ModulePolicy`（打包工程 `[modules]` 策略快照，空策略=unrestricted）。
-- 约束 1a：ABI 2 增加 `required` / `policy` 字段；ABI 1 归档装载时显式拒绝。装载前 capability 校验见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R14。
-- 约束 2：`files` 保存各模块源码文本；`links` 记录包导入别名到模块的映射，供装载时重建模块链接。
-- 约束 3：每个打包操作先独占创建同目录的临时文件，完整写入并刷新后再原子 rename。失败只能清理自身的临时文件，不得改动旧产物或既有兄弟文件。
-- 约束 4：当前头内无独立"注解元数据区"——注解元数据随源码解析后由反射提供（见 [`../annotations-reflection/spec.md`](../annotations-reflection/spec.md) R4）；独立元数据区属后续扩展。
-- 约束 5：`pack` 同时打包文件 import 与 package 依赖；`links` 记录包导入别名到模块的映射。git tag 依赖端到端已验证：源码 `import plugin;` → `build-lib` → `run` 输出 `plugin-v1`；同包 `build` 原生路径同样通过。
+- 依据：`hybrid/container.rs::{WBC_MAGIC,WBC_PRODUCT,WBC_RUNTIME,Lib2Image::encode,Lib2Image::decode}`、`wanglib/target.rs::ArchiveTarget`
+- 约束 1：section 表：`1 = wangmeta`（`WangImage`，含类型/布局/方法/导出元数据）、`2 = wbc-scalar/1`（`CodeUnit`）、`3 = stackmap`（与 `code.methods` 一一对应的 safepoint 栈图）、`4 = diagnostic source`（可选，仅诊断，不参与执行；`build-lib` 不写入）、`6 = wbc-program/1`（可选全语言程序段：模块/类型/函数/常量/全局/导入/异常/debug 等）、`7 = native-slab`（可选首发 native slab，校验 target/ABI 等；热更禁止携带）、`8 = assets`（当前解码跳过）、`9 = capabilities`（可选 required capability 集合：模块根与 `Ffi` / `NativePointer`，构建期由 `required ∪ referenced` 排序去重写出；名称非空唯一且数量 ≤ 4096，非法载荷报 `Lib2Error::InvalidCapabilities`）、`10 = policy`（可选 `Lib2Image.policy: Option<ModulePolicy>` JSON 快照：`build.allowed_modules` 为 `Some` 时写出排序 allow 与排序裁剪 deny，显式空 profile 通过 `profiles.default` 保留；非法 JSON 报 `Lib2Error::InvalidPolicy`）。必需 section 为 1/2/3；重复、未知或超界 section 拒绝；整体摘要不符拒绝；尾部多余字节在 section 解码后拒绝。
+- 约束 2：`Lib2Image::new` / `encode` 前 MUST 验证 `WangImage`、栈图数量与每个栈图、`wbc-program/1` 方法下标边界，`encode` 校验 `required_capabilities` 名称非空、唯一且数量 ≤ 4096；`decode` 还必须核对头部 ABI 与镜像 ABI 一致、目标标签可解析、native slab 的 target 与容器一致，并对空名、重复名、尾部多余字节、>4096 计数返回 `InvalidCapabilities`，对无法解析的 section 10 JSON 返回 `InvalidPolicy`。
+- 约束 3：每个打包操作先在目标目录独占创建临时文件，完整写入并同步后再原子 rename。失败只清理自身临时文件，不得改动旧产物或既有兄弟文件；sidecar `.pack.json` 独立原子写入。
+- 约束 4：容器不承载包名/版本/入口文本字段与源码归档 JSON 头；模块与入口由 `wbc-program/1` / `WangImage` 的逻辑模块路径和导出表表达；包名、版本、源码哈希、lowering 统计与 provenance 声明位于 `.pack.json` sidecar（见 [`docs/archive-provenance.md`](../../../docs/archive-provenance.md)）。sidecar 是元数据，不是运行时授权或签名。
+- 约束 5：`build-lib` 生成的 `.pack.json` 包含 `format = "wang-pack/1"`、`mode = "lib"`、`target = "wanglib-<target>"`、`archive_format = 1`、`archive = "wanglib/1"`、`runtime = "wbc/1"`、`image.sha256`/`bytes`、`stats` 与 `execution` contract；原生目标 sidecar 还记录 `native_target` 与 `target_layout = "wanglib/1-little-endian-target-neutral"`。
 
-### Requirement: R4-load-takeover — 运行中整工程替换：卸载旧 + 新代码接管 + 重新进入 main [implemented]（截至 2026-12-06 22:10 实测）
+### Requirement: R4-load-takeover — 运行中整模块替换：旧代退出 + 新代码接管 + 重新进入入口 [implemented]
 
-`wang run <file|pkg> --watch` 与 `wang run x.wanglib --watch` MUST 为运行中替换，不是"等程序退出再 load 再 run"。主线程执行 VM；后台 watcher 每 200 ms 检测变更，重建后经 `Vm::reload_slot()` / `publish_reload()` 发布；VM 在每条语句安全点 `take_pending_reload()`，对整工程 `load(new, true)`，抛 reload 信号回卷到 `run()` 顶层并重新进入 `main`；旧栈帧丢弃、新代码完全接管。
+源码热更与 `.wanglib` 热更共享“校验后发布候选、VM 在安全点提交、失败保留旧代”的原则，但使用不同的装载路径：
+
+- 源码：`wang run <src> --watch` 通过 `Vm::reload_slot()` / `publish_reload()` 发布 `CheckedProject`，VM 在语句安全点对整工程 `load(new, true)`，抛 reload 信号回卷到 `run()` 顶层并重新进入 `main`；旧栈帧丢弃、新代码完全接管。
+- WBC `.wanglib`：`wang run <file>.wanglib --watch` 使用 `WbcArchiveWatch` 每 200 ms 比较归档内容 SHA-256；只有内容变化且 `Lib2Image::decode` 通过的新字节才发布到 `Vm::hybrid_reload_slot()`。VM 在 WBC 安全点（语句边界 `Op::Nop` 的 `poll_reload`）消费候选，调用 `HybridRegistry::load`：先校验与执行候选全局初始化，再以严格递增 generation 改绑方法槽（`MethodTable::rebind`），归档旧代库供在途帧退出前解析旧代码；随后 `run_hybrid_main_watch` 重新进入入口导出。
 
 #### Scenario: R4-load-takeover 场景（源码 watch）
 - **Given** `tick.wang` 内含 `while true { Io.Println("tick v1"); }`，**When** 执行 `wang run tick.wang --watch` 后把源码改为 `tick v2` 并保存，**Then** stdout 连续出现新代码输出；stderr 依次为 `[wang] watching 1 file(s); press Ctrl+C to stop` 与 `[wang] published new program (1 module(s)) in 2 ms`。
 
-#### Scenario: R4-load-takeover 场景（`.wanglib` watch）
-- **Given** 进程以 `wang run tour.wanglib --watch` 运行并监听替换，**When** 用新归档覆盖该 `.wanglib` 且打开成功，**Then** stderr 打印 `[wanglib] unload old + install new: tour v<ver> (<n> module(s)) in <ms> ms`，新代码完全接管，`hot var` 值保留。
-- **Given** 覆盖后的归档损坏或类型检查失败，**When** watch 轮询打开失败，**Then** 打印 `[wanglib] reload rejected: <原因>`，旧模块继续运行，进程不进入混合新旧状态。
+#### Scenario: R4-load-takeover 场景（`.wanglib` WBC watch）
+- **Given** 进程以 `wang run app.wanglib --watch` 运行并持有兼容的 `hot var`，**When** 用新的有效 `WANGWBC1` 归档原子覆盖该文件，**Then** stderr 出现 `[wanglib] watching WBC archive <path>`；VM 在安全点提交新代、重启入口导出，旧代在无在途帧后回收，进程 PID 不变、兼容 `hot var` 值保留。
+- **Given** 覆盖后的字节损坏、被截断、为旧 `WANGLIB` 魔数或候选全局初始化失败，**When** watch 轮询或 VM 装载失败，**Then** watcher 打印 `[wanglib] WBC reload rejected: <原因>` 或 VM 打印 `[wang] WBC hot-swap rejected: <诊断>`，旧代方法和热状态继续服务；watcher 不把无效字节记为已观测指纹。
 
 **R4-load-takeover 约束与验证依据**
 
-- 依据：`main.rs::cmd_run` / `cmd_run_lib`（watcher 线程 200 ms 轮询、`publish_reload`）、`interp.rs`（`reload_slot` / `publish_reload` / `take_pending_reload`、`exec_stmt` 安全点、`load(program, true)`、`RuntimeError::hot_reload`、`run()` 循环 `continue` 重入 main）、`wanglib.rs::open`
-- 约束 1：整工程整包接管，MUST NOT 做 C# `partial class` 式局部替换，不存在新旧版本同名类型在同一进程内共存；同名类型、函数、全局接管后指向新版本定义。
-- 约束 2：安全点在每条语句处；回卷丢弃旧调用栈，不存在旧栈帧继续跑旧代码；旧版本引用的处置对齐所有权规则（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md) R3）。
-- 约束 3：`load(new, true)` 保留 `hot var` 值并按字段名迁移；类型不匹配的热全局 MUST 拒绝整包装载、旧模块继续服务（不回退默认值；规则见 [`../hot-reload-modules/spec.md`](../hot-reload-modules/spec.md) R2/R5）。
-- 约束 4：装载失败时旧模块保持运行——源码侧 `load` 失败回滚旧 project/globals/functions/structs；watch 轮询打开归档失败打印 `[wanglib] reload rejected: {message}`，不卸载、不半接管。
+- 依据：`main.rs::cmd_run_lib`（`WbcArchiveWatch` 200 ms 轮询、`hybrid_reload_slot` 写入）、`wanglib/watch.rs::WbcArchiveWatch`、`interp.rs::{load_hybrid_module,reload_hybrid_module,run_hybrid_main_watch}`、`hybrid/vm.rs::{HybridRegistry::load,prepare_load,install_prepared,poll_reload}`、`hybrid/bytecode.rs`（`Op::Nop => host.poll_reload()`）
+- 约束 1：整模块代际替换，不做 C# `partial class` 式局部替换，不允许新旧同名类型在同一代共存；新代提交后旧代方法只能通过归档库供既有在途帧完成旧调用。
+- 约束 2：候选装载先完成容器/ABI/target/摘要/镜像/栈图/程序/slab 校验与全局初始化；任何失败不改变已安装方法表、全局存储或 `installed` 摘要，旧代码继续服务。
+- 约束 3：WBC `hot var` 按 `(module, name)` 与精确 `RegType` 匹配复制到新代（`GlobalStorage::copy_hot_from`）；不匹配时采用新代初始化值。WBC 路径不执行源码 VM 的字段级 schema 迁移；需要类字段迁移时使用源码热更路径或冷启动。
+- 约束 4：方法表提交失败 MUST 恢复已改绑槽位的旧实现与 generation，旧代库不归档、句柄表不清空；句柄表跨 reload 保持有效并拒绝陈旧代际句柄。
+- 约束 5：watcher 观测指纹只在校验通过后更新；mtime 单独变化、相同字节或暂时缺失不得触发替换；拒绝后继续监控，后续有效版本仍可提交。CLI/原生宿主 watch 线程结束前须停止并回收。
+- 约束 6：WBC 路径首次装载 `preserve_hot = false` 语义由 `load_hybrid_module` 的空旧状态自然满足；热更路径由 `prepare_load` 在存在同 `image_id` 旧库时复制兼容 hot 全局。
 
-### Requirement: R5-validation — 魔数 / 格式 / ABI 版本校验；签名、依赖闭包、字段布局兼容 [基础 implemented；深度校验 planned]
+### Requirement: R5-validation — 魔数 / 版本 / ABI 目标校验与签名更新 [基础 implemented；签名 partial；布局兼容 planned]
 
-基础校验已实现：魔数、`format` 字符串、ABI 版本不匹配时拒绝装载；包签名/来源校验、依赖闭包哈希比对、字段布局兼容性校验属 [planned]。
+基础校验 MUST 在安装前拒绝旧魔数、ABI 不匹配、未知 target、摘要/section/镜像/程序/栈图/slab/capability/policy 不一致的容器。下载型热更的签名鉴权、严格 WBC/目标/ABI/防回滚校验通过 `wang_core::hybrid::update` 提供 API，但生产信任提供者（`TrustProvider`）、durable `FileRollbackStore` 与 `ProtectedUpdateSession` 已落地；平台验收仍属后续证据。
 
-- 依据：`wanglib.rs::read_header`（魔数 `WANGLIB\x01`、`format != "wanglib/1"`）、`open`（`header.abi != ABI_VERSION` 分支）
-- 约束 1：ABI 不匹配诊断固定为 `{path} uses .wanglib ABI {n} but this runtime supports ABI {m}; rebuild it with `wang build-lib``。
-- 约束 2（planned）：包签名 / 来源校验、依赖包版本与哈希闭包比对、跨版本字段布局兼容校验当前均无实现；落地前 MUST NOT 声称具备。
-- 约束 3：拒绝装载后旧模块保持运行，不回滚已保留的 `hot var` 状态。
+- 依据：`crates/wang-core/src/hybrid/container.rs::Lib2Image::decode`、`hybrid/update.rs`、`hybrid/vm.rs::{HybridRegistry::load_signed_update,LoadSummary}`、`wanglib/target.rs`
+- 约束 1（基础校验 implemented）：`Lib2Error` 区分 `BadMagic` / `UnsupportedVersion(u8)`（`WANGLIB` 前缀旧版本）/ `AbiMismatch` / `BadTarget` / `DuplicateSection` / `UnknownSection` / `SectionHashMismatch` / `DigestMismatch` / `TrailingBytes` / `MissingMeta` / `MissingCode` / `MissingStackMap` / `Wire` / `Image` / `Code` / `StackMap` / `Program` / `Slab` / `Unit` / `InvalidCapabilities` / `InvalidPolicy`。宿主/嵌入/CLI 对 `WANGLIB` 魔数报 legacy 拒绝信息，不安装、不执行。
+- 约束 2（签名更新 partial）：`hybrid::update` 提供 `admit_wbc_update` / `admit_and_commit`、`FileRollbackStore` 与 `RollbackStore`；`publisher-archives` feature 下的 `update::signed` 提供 Ed25519 整包封套（域 `WANG.wbc-hot-update.v1\0`，覆盖 product/channel/target/security_epoch/wbc_abi/完整 payload）、`seal_payload`/`open_payload` AES-256-GCM 封套与 `verify_envelope`。`Vm::/HybridRegistry::load_signed_update` 在验签后检查非零 epoch 不低回滚、target 精确匹配、WBC ABI 精确匹配、禁止 native slab/FullAot、iOS 纯解释约束、严格完整 WBC；先完成装载预检再提交 rollback epoch，任何失败保留旧代与旧 epoch。生产签名密钥管理、可信公钥分发与受保护 rollback 存储接线已由 `TrustProvider`/`FileRollbackStore`/`ProtectedUpdateSession` 覆盖；本机/模拟器/Kiri 验收即可，物理设备与商店验收非门禁，不得按已上架商店系统宣传。
+- 约束 3（planned）：跨版本字段布局兼容、依赖闭包哈希比对与容器内 `signature` section 尚未实现；签名封套是独立更新层，不等于容器内签名段。落地前 MUST NOT 声称容器自身具备签名或依赖闭包校验。
+- 约束 4：任何拒绝都不得替换已安装代；已保留的 hot 状态、方法表、句柄表和当前运行入口保持不变。
 
 #### Scenario: R5-validation 场景
-- **Given** 一个旧 ABI 版本的归档，**When** 当前运行时 `open` 装载，**Then** 报 ABI 不匹配诊断并拒绝，旧模块不受影响。
-- **Given** 目标签名校验落地后，**When** 归档被篡改，**Then** 校验失败、拒绝装载并保留旧模块（当前无此机制）。
+- **Given** 旧 `WANGLIB\x01` / `WANGLIB\x02` 归档或未知 target / ABI 不匹配 / 损坏摘要，**When** 当前运行时装载，**Then** 返回结构化拒绝诊断，不执行候选，旧模块继续服务。
+- **Given** 公开消息 + 签名的 WBC 更新已被宿主以可信公钥验签，**When** 传入较低 security epoch 或篡改封套，**Then** `verify_envelope` / `admit_wbc_update` / `load_signed_update` 拒绝且不提交 epoch 或新代；**Given** 更高合法 epoch 且预检通过，**Then** 安装新代并提交 epoch。
+- **Given** 候选预检失败或 rollback store 提交失败，**When** 执行签名更新，**Then** 旧代继续服务且存储的 epoch 不前进。
 
 ### Requirement: R6-hot-constraints — 热更包内存边界与 AOT 侧热更 [planned]
 
-`.wanglib` 热更 MUST 明确内存边界：被替换模块持有的对象随模块卸载处置；异步/协程中悬挂的旧模块任务 MUST 按取消或等待策略处置，不允许旧版本状态机继续驱动。直接替换原生机器码当前不支持。
+`.wanglib` WBC 热更 MUST 明确内存边界：被替换代际的方法表与旧代库随在途帧退出处置；持有跨代对象引用经句柄表与显式所有权管理，不得让旧版本状态机继续驱动。直接替换原生机器码当前不支持。
 
-- 依据：MainAgent 产品需求（2026-12-06）；所有权与回收现状见 [`../gc-memory/spec.md`](../gc-memory/spec.md) R3/R4、[`../ownership-memory/spec.md`](../ownership-memory/spec.md) R4
-- 约束 1：热更包 MUST NOT 依赖进程内残留的旧模块私有状态跨版本存活。
-- 约束 2：具备[插件宿主](../aot-plugin-host/spec.md)的原生程序可以由 VM 替换外部 `.wanglib`；原生机器码和 `build-bin --backend vm` 的内嵌 payload 不能靠此机制原地替换。
+- 依据：`hybrid/vm.rs`（旧代 `archived` 库与 inflight 计数、`HostHandleTable` 代际）、[`../gc-memory/spec.md`](../gc-memory/spec.md) R3/R4、[`../ownership-memory/spec.md`](../ownership-memory/spec.md) R4
+- 约束 1：热更包 MUST NOT 依赖进程内残留的旧模块私有状态跨版本存活；当前实现的 WBC `hot var` 仅复制匹配的同名同类型全局，复杂状态迁移与内存生命周期硬化仍为后续工作。
+- 约束 2：具备[插件宿主](../aot-plugin-host/spec.md)的原生程序可以由 VM 替换外部 WBC `.wanglib`；原生机器码和 `build-bin --backend vm` 的内嵌 payload 不能靠此机制原地替换。
+- 约束 3：运行时不提供 tracing GC、mark-sweep 或 `gc.collect`；旧代对象按引用计数与句柄表处置，强引用环为设计内泄漏，显式 arena/所有权规则落地前不得宣称自动回收。
 
 #### Scenario: R6-hot-constraints 场景（目标，当前不成立）
-- **Given** 旧模块卸载时持有若干堆对象与一个挂起协程，**When** 新包接管，**Then** 旧模块对象按 arena/所有权规则释放，协程被取消或安全等待，无旧版本悬挂引用。
+- **Given** 旧代持有若干堆对象、显式句柄和挂起任务，**When** 新代接管，**Then** 旧代对象按 arena/所有权规则释放，任务被取消或安全等待，无旧版本悬挂引用；在落地前该内存边界不得标为已实现。
 
 ### Requirement: R8-bundle-staging — 独占暂存文件
 VM 打包器 MUST 在目标目录独占创建临时文件，写入成功后才重命名，出错时只清理本次创建的暂存文件。
@@ -164,21 +176,3 @@ VM 打包器 MUST 在目标目录独占创建临时文件，写入成功后才�
 #### Scenario: 目标拒绝替换
 - **WHEN** 输出路径为已有目录
 - **THEN** 打包失败，原目录不变且不遗留暂存文件。
-
-### Requirement: Report the stage of an unverified local archive comparison
-
-The existing `wang-verify-lib/1` JSON response MUST distinguish a failed reference check from a candidate read failure without requiring clients to parse the legacy error string.
-
-#### Scenario: The trusted reference does not pass validation
-
-- **WHEN** the local reference's dependency, lock, source or policy validation returns diagnostics
-- **THEN** the JSON document reports `unverified` with exit 2, no comparison evidence, and stage `reference_validation`
-- **AND** `diagnostics` keeps the existing query order, codes, notes and available source positions including exclusive-end UTF-8 byte spans
-
-#### Scenario: A different stage does not have compiler diagnoses
-
-- **WHEN** the selected options, reference setup, reference encoding or candidate read fails without compiler diagnostics
-- **THEN** the JSON reports the corresponding stable stage `options`, `reference_setup`, `reference_encoding` or `candidate_read`
-- **AND** the diagnostics array is empty; the legacy error string is unchanged and candidate source locations are not invented
-
-The added fields appear only on JSON exit 2. Exit 0/1 reports and default human output are unchanged. Comparing remains a local read-only operation; it does not decode or run the candidate, invoke hooks, fetch or repair packages, or write locks, archives, or reports.

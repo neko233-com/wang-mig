@@ -32,6 +32,48 @@ impl<H: Host> Vm<H> {
             return None;
         }
         let program = crate::ir::register_program(self.project.as_deref()?, f)?;
+        // The word-frame executor stores one i64 per register; string handles
+        // and builtin calls stay on the checked expression/VM path for now.
+        if program
+            .kinds
+            .iter()
+            .any(|kind| {
+                matches!(
+                    kind,
+                    Kind::Str | Kind::Ref | Kind::PayloadEnum | Kind::InlineSum | Kind::Void
+                )
+            })
+            || matches!(
+                program.result,
+                Kind::Str | Kind::Ref | Kind::PayloadEnum | Kind::InlineSum | Kind::Void
+            )
+        {
+            return None;
+        }
+        let supported = |op: &Op| {
+            matches!(
+                op,
+                Op::Statement(_)
+                    | Op::EndStatement
+                    | Op::Const(..)
+                    | Op::Copy(..)
+                    | Op::CastInteger { .. }
+                    | Op::Unary { .. }
+                    | Op::Binary { .. }
+                    | Op::If { .. }
+                    | Op::Jump(_)
+                    | Op::RangeStart { .. }
+                    | Op::RangeCheck { .. }
+                    | Op::WhileHead { .. }
+                    | Op::WhileCheck { .. }
+                    | Op::LoopNext { .. }
+                    | Op::Call { .. }
+                    | Op::Return(_)
+            )
+        };
+        if program.ops.iter().any(|op| !supported(op)) {
+            return None;
+        }
         if args.len() != program.params
             || program
                 .kinds
@@ -126,16 +168,81 @@ impl<H: Host> Vm<H> {
                 Op::Statement(span) => self.check_cancelled(module, span)?,
                 Op::EndStatement => self.observe_statement(),
                 Op::Const(dst, bits) => self.register_words[frame + dst.index()] = bits,
+                Op::StrConst(_, _)
+                | Op::BytesConst(_, _)
+                | Op::NewObj { .. }
+                | Op::GetField { .. }
+                | Op::SetField { .. }
+                | Op::CallMethod { .. }
+                | Op::CallInterface { .. }
+                | Op::FnRef { .. }
+                | Op::TaskLaunch { .. }
+                | Op::ReturnVoid
+                | Op::GlobalGet { .. }
+                | Op::GlobalSet { .. }
+                | Op::PayloadPack { .. }
+                | Op::PayloadTest { .. }
+                | Op::PayloadExtract { .. }
+                | Op::InlineSumPack { .. }
+                | Op::InlineSumVariant { .. }
+                | Op::InlineSumPayload { .. }
+                | Op::InlineSumEquals { .. }
+                | Op::IntegerShift { .. }
+                | Op::FloatWiden { .. }
+                | Op::RecordSetLane { .. }
+                | Op::RecordGetLane { .. }
+                | Op::RecordGetLaneDynamic { .. }
+                | Op::Builtin { .. } => {
+                    return Err(RuntimeError::new(
+                        module,
+                        span,
+                        "reference register operation requires WBC/VM path",
+                    ));
+                }
                 Op::Copy(dst, src) => {
                     self.register_words[frame + dst.index()] =
                         self.register_words[frame + src.index()]
                 }
                 Op::CastInteger { dst, input } => {
-                    let Kind::Integer(to) = program.kinds[dst.index()] else {
-                        unreachable!("verified integer cast destination")
+                    let from = program.kinds[input.index()];
+                    let to = program.kinds[dst.index()];
+                    let bits = self.register_words[frame + input.index()];
+                    let value = from.value(bits).ok_or_else(|| {
+                        RuntimeError::new(module, Span::default(), "invalid checked cast operand")
+                    })?;
+                    let converted = match to {
+                        Kind::Integer(width) => {
+                            let raw = match (&width, &value) {
+                                (crate::ir::Integer::Unsigned(_), Value::Float(v)) => {
+                                    (*v as u64) as i64
+                                }
+                                (_, Value::Float(v)) => *v as i64,
+                                (_, Value::UInt(v)) => *v as i64,
+                                _ => value.as_i64().unwrap_or(0),
+                            };
+                            let wrapped = width.wrap(raw);
+                            match width {
+                                crate::ir::Integer::Unsigned(_) => Value::UInt(wrapped as u64),
+                                crate::ir::Integer::Signed(_) => Value::Int(wrapped),
+                            }
+                        }
+                        Kind::Float(crate::types::FloatTy::F32) => {
+                            Value::Float((value.as_f64().unwrap_or(0.0) as f32) as f64)
+                        }
+                        Kind::Float(crate::types::FloatTy::F64) => {
+                            Value::Float(value.as_f64().unwrap_or(0.0))
+                        }
+                        _ => {
+                            return Err(RuntimeError::new(
+                                module,
+                                Span::default(),
+                                "invalid checked cast destination",
+                            ))
+                        }
                     };
-                    self.register_words[frame + dst.index()] =
-                        to.wrap(self.register_words[frame + input.index()]);
+                    self.register_words[frame + dst.index()] = to.bits(&converted).ok_or_else(|| {
+                        RuntimeError::new(module, Span::default(), "invalid checked cast result")
+                    })?;
                 }
                 Op::Unary {
                     dst,
@@ -266,7 +373,7 @@ impl<H: Host> Vm<H> {
                             .iter()
                             .map(|&reg| value(reg, span))
                             .collect::<Result<Vec<_>, _>>()?;
-                        let result = self.invoke_resolved_function(f, target, args, span, false)?;
+                        let result = self.invoke_resolved_function(f, target, args, span, true)?;
                         program.kinds[dst.index()].bits(&result).ok_or_else(|| {
                             RuntimeError::new(
                                 module,

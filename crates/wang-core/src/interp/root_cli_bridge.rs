@@ -41,25 +41,10 @@ pub enum FreshCliFailure {
     Run(Vec<Diagnostic>),
 }
 
-// Do not derive the execution origin from the shape of a CheckedProject.
-// ABI 2 rechecks bundled source and can produce an identical checked tree.
-enum FreshCliInput {
-    Source { source: crate::driver::FreshCliSource, stock: bool },
-    Archive(crate::wanglib::LibPackage),
-}
-
 enum TypedRootOrigin<'a> {
     Existing,
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     StockSource(Option<Unretired<'a>>),
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    StockColdJoinAll(Unretired<'a>),
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    StockColdCancelFirst(Unretired<'a>),
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    StockColdJoinResult(Unretired<'a>),
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    StockColdLinkedI32(Unretired<'a>),
     #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
     _Unsupported(std::marker::PhantomData<&'a ()>),
 }
@@ -70,7 +55,7 @@ impl Vm<StdHost> {
     pub fn run_fresh_cli_source(
         source: crate::driver::FreshCliSource, args: Vec<String>,
     ) -> Result<i32, FreshCliFailure> {
-        Self::run_fresh_cli_input(FreshCliInput::Source { source, stock: false }, args)
+        Self::run_fresh_cli_input(source, false, args)
     }
 
     /// Stock source CLI only. An unretired domain is never returned as a
@@ -86,7 +71,7 @@ impl Vm<StdHost> {
         if !deadline {
             let mut once = Some(on_unretired);
             let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-            return Self::run_fresh_cli_input_with_terminal(FreshCliInput::Source { source, stock: true }, args, Some(&mut terminate));
+            return Self::run_fresh_cli_input_with_terminal(source, true, args, Some(&mut terminate));
         }
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
@@ -165,148 +150,6 @@ impl Vm<StdHost> {
         result
     }
 
-    /// Dispatch a reopened ABI 2 package under its installed capability ceiling.
-    #[doc(hidden)]
-    pub fn run_fresh_cli_archive(
-        package: crate::wanglib::LibPackage, args: Vec<String>,
-    ) -> Result<i32, FreshCliFailure> {
-        Self::run_fresh_cli_input(FreshCliInput::Archive(package), args)
-    }
-
-    /// Accept only the packet sealed by the one-shot file opener. A
-    /// caller-assembled LibPackage always takes the ordinary path instead.
-    #[doc(hidden)]
-    pub fn run_opened_cli_archive(
-        packet: crate::wanglib::FreshCliArchive, args: Vec<String>,
-    ) -> Result<i32, FreshCliFailure> {
-        Self::run_opened_cli_ordinary(packet.into_opened(), args)
-    }
-
-    /// A separate stock-only from-file packet and terminal boundary. This
-    /// never installs an archive into an existing VM, and cannot fall back
-    /// to the older typed-leaf runner if a deadline loses its proof.
-    #[doc(hidden)]
-    pub fn run_opened_cli_run_archive(
-        packet: crate::wanglib::FreshCliRunArchive, args: Vec<String>,
-        on_unretired: impl FnOnce(&[Diagnostic]) -> std::convert::Infallible,
-    ) -> Result<i32, FreshCliFailure> {
-        match packet.into_opened() {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            crate::wanglib::Opened::ColdDeadline(root) => {
-                let (program, allowed) = root.into_parts();
-                Self::dispatch_checked_deadline(program, Some(allowed), args, on_unretired)
-            }
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            crate::wanglib::Opened::ColdJoinAll(root) => {
-                let (program, allowed) = root.into_parts();
-                let mut once = Some(on_unretired);
-                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinAll(&mut terminal))
-            }
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            crate::wanglib::Opened::ColdCancelFirst(root) => {
-                let (program, allowed) = root.into_parts();
-                let mut once = Some(on_unretired);
-                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdCancelFirst(&mut terminal))
-            }
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            crate::wanglib::Opened::ColdJoinResult(root) => {
-                let (program, allowed) = root.into_parts();
-                let mut once = Some(on_unretired);
-                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdJoinResult(&mut terminal))
-            }
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            crate::wanglib::Opened::ColdLinkedI32(root) => {
-                let (program, allowed) = root.into_parts();
-                let mut once = Some(on_unretired);
-                let mut terminal = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::StockColdLinkedI32(&mut terminal))
-            }
-            crate::wanglib::Opened::Legacy(package) => {
-                let mut once = Some(on_unretired);
-                let mut terminate = |diagnostics: &[Diagnostic]| once.take().expect("linear CLI terminal")(diagnostics);
-                Self::run_fresh_cli_input_with_terminal(FreshCliInput::Archive(package), args, Some(&mut terminate))
-            }
-            ordinary => Self::run_opened_cli_ordinary(ordinary, args),
-        }
-    }
-
-    fn run_opened_cli_ordinary(
-        opened: crate::wanglib::Opened, args: Vec<String>,
-    ) -> Result<i32, FreshCliFailure> {
-        use crate::wanglib::Opened;
-        match opened {
-            Opened::Legacy(package) => Self::run_fresh_cli_archive(package, args),
-            Opened::Cold(root) => {
-                let (program, allowed) = root.into_parts();
-                Self::run_typed_root(program, Some(allowed), args, TypedRootOrigin::Existing)
-            }
-            Opened::ColdDeadline(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "cold deadline execution requires the stock Windows x64 MSVC one-shot route",
-            )])),
-            Opened::ColdJoinAll(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "cold JoinAll execution requires the stock Windows x64 MSVC one-shot route",
-            )])),
-            Opened::ColdCancelFirst(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "cold CancelAndJoin execution requires the stock Windows x64 MSVC one-shot route",
-            )])),
-            Opened::ColdJoinResult(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "cold JoinResult execution requires the stock Windows x64 MSVC one-shot route",
-            )])),
-            #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            Opened::ColdLinkedI32(_) => Err(FreshCliFailure::Load(vec![Diagnostic::error_code(
-                None, crate::Span::default(), "E_TYPED_TASK_EXECUTOR",
-                "cold linked int32 execution requires the stock Windows x64 MSVC one-shot route",
-            )])),
-        }
-    }
-
-    pub(crate) fn eligible_cold_deadline_root(program: &Arc<CheckedProject>) -> bool {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::prove_deadline_root_sites(program).is_some() }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { let _ = program; false }
-    }
-
-    pub(crate) fn eligible_cold_root(program: &Arc<CheckedProject>) -> bool {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::eligible_root(program) }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { let _ = program; false }
-    }
-
-    pub(crate) fn eligible_cold_join_all_root(program: &Arc<CheckedProject>) -> bool {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::eligible_cold_join_all(program) }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { let _ = program; false }
-    }
-
-    pub(crate) fn eligible_cold_cancel_first_root(program: &Arc<CheckedProject>) -> bool {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::eligible_cold_cancel_first(program) }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { let _ = program; false }
-    }
-
-    pub(crate) fn eligible_cold_join_result_root(program: &Arc<CheckedProject>) -> bool {
-        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { super::typed_task::Grant::eligible_cold_join_result(program) }
-        #[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { let _ = program; false }
-    }
-
-    #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    pub(crate) fn eligible_cold_linked_i32_root(program: &CheckedProject) -> bool {
-        super::typed_task::Grant::eligible_cold_linked_i32(program)
-    }
-
     fn run_typed_root(
         project: Arc<CheckedProject>, allowed: Option<BTreeSet<String>>, args: Vec<String>,
         _origin: TypedRootOrigin<'_>,
@@ -318,7 +161,7 @@ impl Vm<StdHost> {
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         {
             let grant = if project.linked_i32_parent.is_some() {
-                if !matches!(&_origin, TypedRootOrigin::StockSource(Some(_)) | TypedRootOrigin::StockColdLinkedI32(_)) {
+                if !matches!(&_origin, TypedRootOrigin::StockSource(Some(_))) {
                     return Err(denied());
                 }
                 super::typed_task::Grant::root_linked(&project).ok_or_else(denied)?
@@ -329,26 +172,6 @@ impl Vm<StdHost> {
             let (frame, terminal) = match _origin {
                 TypedRootOrigin::StockSource(terminal) => {
                     (if grant.allows_detached_shape() { typed_scalar_frame::Plan::prove(&project) } else { None }, terminal)
-                }
-                TypedRootOrigin::StockColdJoinAll(terminal) => {
-                    if !requires_stock_terminal || !Self::eligible_cold_join_all_root(&project) { return Err(denied()); }
-                    // The original command owns the non-returning terminal.
-                    // Never enter the detached scalar/host executor.
-                    (None, Some(terminal))
-                }
-                TypedRootOrigin::StockColdCancelFirst(terminal) => {
-                    if !requires_stock_terminal || !Self::eligible_cold_cancel_first_root(&project) { return Err(denied()); }
-                    (None, Some(terminal))
-                }
-                TypedRootOrigin::StockColdJoinResult(terminal) => {
-                    if !requires_stock_terminal || !Self::eligible_cold_join_result_root(&project) { return Err(denied()); }
-                    (None, Some(terminal))
-                }
-                TypedRootOrigin::StockColdLinkedI32(terminal) => {
-                    if !requires_stock_terminal || !grant.is_linked() { return Err(denied()); }
-                    // The checked cold file and the real CLI own this terminal.
-                    // Do not enter the detached scalar frame or ordinary VM lane.
-                    (None, Some(terminal))
                 }
                 TypedRootOrigin::Existing => (None, None),
             };
@@ -373,33 +196,24 @@ impl Vm<StdHost> {
         { let _ = (project, allowed, args); Err(denied()) }
     }
 
-    fn run_fresh_cli_input(input: FreshCliInput, args: Vec<String>) -> Result<i32, FreshCliFailure> {
-        Self::run_fresh_cli_input_with_terminal(input, args, None)
+    fn run_fresh_cli_input(
+        source: crate::driver::FreshCliSource, stock: bool, args: Vec<String>,
+    ) -> Result<i32, FreshCliFailure> {
+        Self::run_fresh_cli_input_with_terminal(source, stock, args, None)
     }
 
     fn run_fresh_cli_input_with_terminal(
-        input: FreshCliInput, args: Vec<String>, terminal: Option<Unretired<'_>>,
+        source: crate::driver::FreshCliSource, stock: bool, args: Vec<String>,
+        terminal: Option<Unretired<'_>>,
     ) -> Result<i32, FreshCliFailure> {
-        // Select policy before load or any effect; never treat archive output
-        // as the source route just because its reconstructed AST is the same.
-        let stock_source = matches!(&input, FreshCliInput::Source { stock: true, .. });
-        let (project, allowed) = match input {
-            FreshCliInput::Source { source, stock: _stock } => {
-                let (project, allowed) = source.into_parts();
-                #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                if project.uses_typed_tasks() {
-                    let origin = if _stock { TypedRootOrigin::StockSource(terminal) } else { TypedRootOrigin::Existing };
-                    return Self::run_typed_root(project, allowed, args, origin);
-                }
-                (project, allowed)
-            }
-            FreshCliInput::Archive(package) => {
-                let allowed = package.runtime_capability_ceiling();
-                (package.program, allowed)
-            }
-        };
+        let (project, allowed) = source.into_parts();
+        #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
+        if project.uses_typed_tasks() {
+            let origin = if stock { TypedRootOrigin::StockSource(terminal) } else { TypedRootOrigin::Existing };
+            return Self::run_typed_root(project, allowed, args, origin);
+        }
         Self::run_fresh_cli_inner_with_origin(
-            project, allowed.as_ref(), args, terminal, stock_source,
+            project, allowed.as_ref(), args, terminal, stock,
             #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
             None,
         )

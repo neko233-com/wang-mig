@@ -2,7 +2,6 @@ use std::collections::{BTreeSet, HashMap};
 #[cfg(target_arch = "wasm32")]
 use std::collections::VecDeque;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod deterministic_replay;
@@ -14,8 +13,6 @@ mod hot_console;
 mod source_watch_feedback;
 #[doc(hidden)]
 pub use source_watch_feedback::SourceWatchAttempt;
-#[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-mod protected_activation;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod await_frame_views;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -37,13 +34,6 @@ mod root_cli_bridge;
 mod managed_task;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 mod typed_task;
-mod archive_policy;
-#[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use archive_policy::{HostedArchiveSession, HostedArchiveUpdate};
-#[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-pub use archive_policy::publisher::{
-    trusted_activation, ProtectedArchiveError, ProtectedArchiveOffers, ProtectedOffer, ProtectedOwnedArchive,
-};
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 pub(crate) mod ordinary_join;
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
@@ -84,7 +74,6 @@ pub struct RuntimeError {
     pub span: Span,
     pub trace: Vec<TraceFrame>,
     pub reload: bool,
-    stopped_by_archive_owner: bool,
     pub(crate) captured_task_panic: bool,
     diagnostic_code: Option<&'static str>,
 }
@@ -97,7 +86,6 @@ impl RuntimeError {
             span,
             trace: Vec::new(),
             reload: false,
-            stopped_by_archive_owner: false,
             captured_task_panic: false,
             diagnostic_code: None,
         }
@@ -115,17 +103,9 @@ impl RuntimeError {
             span: Span::default(),
             trace: Vec::new(),
             reload: true,
-            stopped_by_archive_owner: false,
             captured_task_panic: false,
             diagnostic_code: None,
         }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn archive_owner_stop() -> Self {
-        let mut signal = Self::new(0, Span::default(), "owned archive root stopped");
-        signal.stopped_by_archive_owner = true;
-        signal
     }
 
     pub fn diagnostic(&self, project: &CheckedProject) -> Diagnostic {
@@ -405,7 +385,6 @@ enum PublicationPhase {
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     OneShotMain,
     ColdInitialization,
-    OwnedArchiveInitialization,
     HotInitialization,
 }
 
@@ -465,81 +444,20 @@ fn hot_io_gate_classifies_operations_without_invoking_them() {
 }
 
 /// A source-watch candidate carries the effective policy of its checked
-/// project. Archive and other host publications retain the installed policy.
+/// project.
 pub struct PendingReload {
     program: Arc<CheckedProject>,
     policy: ReloadPolicy,
     commit_notice: Option<String>,
-    archive_image: Option<[u8; 32]>,
 }
 
 impl PendingReload {
     pub fn program(&self) -> &Arc<CheckedProject> {
         &self.program
     }
-
-    pub(crate) fn offer_archive(
-        slot: &ReloadSlot,
-        archive: crate::wanglib::ObservedArchive,
-        notice: Option<String>,
-    ) -> bool {
-        Self::offer_archive_with_policy(slot, archive, notice, ReloadPolicy::Keep)
-    }
-
-    fn offer_archive_with_policy(
-        slot: &ReloadSlot,
-        archive: crate::wanglib::ObservedArchive,
-        notice: Option<String>,
-        policy: ReloadPolicy,
-    ) -> bool {
-        let (program, image) = archive.into_program();
-        let candidate = Self {
-            program,
-            policy,
-            commit_notice: notice,
-            archive_image: Some(image),
-        };
-        let displaced = {
-            let Ok(mut pending) = slot.lock() else { return false };
-            pending.replace(candidate)
-        };
-        drop(displaced);
-        true
-    }
-
-    pub(crate) fn withdraw_archive_offer(slot: &ReloadSlot, rejected_image: [u8; 32]) {
-        let obsolete = slot.lock().ok().and_then(|mut pending| {
-            let image = pending.as_ref()?.archive_image?;
-            if image != rejected_image { pending.take() } else { None }
-        });
-        // The restartable VM owns any offer it already took. Destroy only
-        // the unconsumed offer, after releasing the mailbox mutex.
-        drop(obsolete);
-    }
 }
 
 pub type ReloadSlot = Arc<Mutex<Option<PendingReload>>>;
-
-/// Monotonic cooperative stop request for one explicitly controlled Rust archive owner.
-/// This value cannot interrupt host code, a nested frame, or an accepted worker.
-#[derive(Clone, Debug, Default)]
-pub struct OwnedArchiveStop(Arc<AtomicBool>);
-
-impl OwnedArchiveStop {
-    pub fn new() -> Self { Self::default() }
-
-    /// True only for the first request on this signal.
-    pub fn request_stop(&self) -> bool { !self.0.swap(true, Ordering::AcqRel) }
-
-    pub fn is_requested(&self) -> bool { self.0.load(Ordering::Acquire) }
-}
-
-/// An ordinary exit code is not an acknowledgment of an owner stop.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum OwnedArchiveRunOutcome {
-    Exited(i32),
-    StoppedByOwner,
-}
 
 /// Rust-only distinction for cold embedding. Ordinary VM clients receive the
 /// same diagnostics as before, without interpreting their rendered text.
@@ -583,9 +501,6 @@ enum ReloadPolicy {
         #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
         batch: Option<(crate::manifest::portable_release::offline_input::QueuedWatchBatchMarker, u64)>,
     },
-    Archive(Option<BTreeSet<String>>),
-    EmbedArchive(Option<BTreeSet<String>>),
-    HostedArchive(Option<BTreeSet<String>>),
 }
 
 impl ReloadPolicy {
@@ -596,9 +511,6 @@ impl ReloadPolicy {
         let (checked, origin) = match self {
             Self::Keep | Self::HostedSource => return Ok(installed.as_ref()),
             Self::Source(next) | Self::SourceWatch { allowed: next, .. } => (next, "source watch"),
-            Self::Archive(next) => (next, "archive watch"),
-            Self::EmbedArchive(next) => (next, "checked Embed archive"),
-            Self::HostedArchive(next) => (next, "native host archive"),
         };
         if let Some(previous) = installed {
             let escalation = match checked {
@@ -674,18 +586,6 @@ pub struct Vm<H: Host> {
     analysis_stmts: u64,
     pub reload_count: u64,
     reload_slot: ReloadSlot,
-    // A live archive stamp, separate from every watcher's observation.
-    installed_archive_image: Option<[u8; 32]>,
-    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    protected_release_order: Option<Arc<Mutex<archive_policy::publisher::OrderedMailbox>>>,
-    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    activation_gate: std::cell::Cell<protected_activation::Gate>,
-    #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-    protected_sequence: Option<std::num::NonZeroU64>,
-    #[cfg(not(target_arch = "wasm32"))]
-    owned_archive_cold_installed: bool,
-    #[cfg(not(target_arch = "wasm32"))]
-    owned_archive_stop: Option<OwnedArchiveStop>,
     publication_phase: PublicationPhase,
     candidate_arenas: Option<hot_arenas::CandidateArenas>,
     candidate_console: Option<hot_console::CandidateConsoleRef>,
@@ -726,7 +626,9 @@ pub struct Vm<H: Host> {
     pub(crate) net: NetRegistry,
     /// Modules permitted by the project policy. `None` = unrestricted.
     allowed_modules: Option<BTreeSet<String>>,
-    /// 已加载的 wanglib/2 hybrid 模块注册表（含方法槽表与热更改绑）。
+    /// Optional host manifest profile name for `module <X> not allowed by profile <Y>`.
+    host_profile: Option<String>,
+    /// 已加载的 wanglib/1 hybrid 模块注册表（含方法槽表与热更改绑）。
     hybrid: crate::hybrid::vm::HybridRegistry,
 }
 
@@ -766,17 +668,6 @@ impl<H: Host> Vm<H> {
             analysis_stmts: 0,
             reload_count: 0,
             reload_slot: Arc::new(Mutex::new(None)),
-            installed_archive_image: None,
-            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            protected_release_order: None,
-            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            activation_gate: std::cell::Cell::new(protected_activation::Gate::Idle),
-            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            protected_sequence: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            owned_archive_cold_installed: false,
-            #[cfg(not(target_arch = "wasm32"))]
-            owned_archive_stop: None,
             publication_phase: PublicationPhase::Idle,
             candidate_arenas: None,
             candidate_console: None,
@@ -817,6 +708,7 @@ impl<H: Host> Vm<H> {
             #[cfg(not(target_arch = "wasm32"))]
             net: NetRegistry::new(),
             allowed_modules: None,
+            host_profile: None,
             hybrid: crate::hybrid::vm::HybridRegistry::new(),
         }
     }
@@ -825,6 +717,11 @@ impl<H: Host> Vm<H> {
     /// unrestricted (open default policy).
     pub fn set_allowed_modules(&mut self, allowed: Option<&BTreeSet<String>>) {
         self.allowed_modules = allowed.cloned();
+    }
+
+    /// Attach the host manifest profile name used for module-denial diagnostics.
+    pub fn set_host_profile(&mut self, profile: Option<&str>) {
+        self.host_profile = profile.map(str::to_owned);
     }
 
     pub fn host(&mut self) -> &mut H {
@@ -1091,7 +988,10 @@ impl<H: Host> Vm<H> {
     }
 
     pub(crate) fn can_wait_on_channel_pair(&self) -> bool {
-        !self.in_worker || (self.fallible_task && self.current_task.is_some())
+        #[cfg(not(target_arch = "wasm32"))]
+        { !self.in_worker || (self.fallible_task && self.current_task.is_some()) }
+        #[cfg(target_arch = "wasm32")]
+        { false }
     }
 
     pub(crate) fn poll_owned_channel_pair(&self) -> bool {
@@ -1218,19 +1118,19 @@ impl<H: Host> Vm<H> {
 
     pub fn publish_reload(slot: &ReloadSlot, program: Arc<CheckedProject>) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Keep, commit_notice: None, archive_image: None,
+            program, policy: ReloadPolicy::Keep, commit_notice: None,
         });
     }
 
-    /// Offer a checked archive generation together with a line of CLI output
-    /// to emit only if this exact generation commits at a safe point.
+    /// Offer a checked generation together with a line of CLI output to emit
+    /// only if this exact generation commits at a safe point.
     pub fn publish_reload_with_notice(
         slot: &ReloadSlot,
         program: Arc<CheckedProject>,
         notice: String,
     ) {
         Self::publish_candidate(slot, PendingReload {
-            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice), archive_image: None,
+            program, policy: ReloadPolicy::Keep, commit_notice: Some(notice),
         });
     }
 
@@ -1260,7 +1160,7 @@ impl<H: Host> Vm<H> {
                 #[cfg(all(windows, target_arch = "x86_64", target_env = "msvc"))]
                 batch: None,
             },
-            commit_notice: None, archive_image: None,
+            commit_notice: None,
         });
     }
 
@@ -1281,32 +1181,11 @@ impl<H: Host> Vm<H> {
                 policy: ReloadPolicy::SourceWatch {
                     allowed: build.allowed_modules, feedback, batch: Some((marker, ticket)),
                 },
-                commit_notice: None, archive_image: None,
+                commit_notice: None,
             })
         };
         drop(displaced);
         true
-    }
-
-    /// Enqueue the actual observed archive even when it could already be
-    /// installed. The offer must still supersede any older unconsumed slot.
-    #[doc(hidden)]
-    pub fn publish_observed_archive(
-        slot: &ReloadSlot,
-        archive: crate::wanglib::ObservedArchive,
-        notice: String,
-    ) {
-        PendingReload::offer_archive(slot, archive, Some(notice));
-    }
-
-    /// Offer an exact NativePlugin observation for the explicit Rust owner.
-    /// The owner VM, not the watcher, decides whether these bytes are live.
-    #[doc(hidden)]
-    pub fn publish_owned_observed_archive(
-        slot: &ReloadSlot,
-        archive: crate::wanglib::ObservedArchive,
-    ) -> bool {
-        PendingReload::offer_owned_archive(slot, archive)
     }
 
     fn publish_candidate(slot: &ReloadSlot, candidate: PendingReload) {
@@ -1355,59 +1234,12 @@ impl<H: Host> Vm<H> {
         Ok(())
     }
 
-    #[inline]
-    fn activation_quarantined(&self) -> bool {
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { self.activation_gate.get() == protected_activation::Gate::Quarantined }
-        #[cfg(not(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { false }
-    }
-
-    fn activation_requires_idle_guard(&self) -> bool {
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        { self.activation_gate.get() != protected_activation::Gate::Idle }
-        #[cfg(not(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
-        { false }
-    }
-
-    fn quarantine_activation(&self) {
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        self.activation_gate.set(protected_activation::Gate::Quarantined);
-    }
-
-    fn activation_unknown() -> Diagnostic {
-        Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_UNKNOWN",
-            "protected activation state is unresolved; the VM is quarantined")
-    }
-
     fn require_committed_effect(
         &self,
         effect: PublicationEffect<'_>,
         module: usize,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if matches!(self.activation_gate.get(), protected_activation::Gate::Evaluating | protected_activation::Gate::Denied) {
-            // Fail closed, rather than borrowing the normal hot blacklist.
-            // These exact console calls are buffered by HotInitialization.
-            if self.activation_gate.get() == protected_activation::Gate::Evaluating
-                && self.publication_phase == PublicationPhase::HotInitialization
-                && matches!(&effect, PublicationEffect::Builtin("Io.Print" | "Io.Println" | "Io.Eprintln"))
-            {
-                return Ok(());
-            }
-            self.activation_gate.set(protected_activation::Gate::Denied);
-            return Err(RuntimeError::new(module, span, "effect is not allowed before protected activation")
-                .with_code("E_PROTECTED_ACTIVATION_EFFECT"));
-        }
-        if self.publication_phase == PublicationPhase::OwnedArchiveInitialization
-            && matches!(&effect, PublicationEffect::Worker)
-        {
-            let mut error = RuntimeError::new(module, span,
-                "cannot start Wang work during owned archive initialization; launch it from main");
-            error.diagnostic_code = Some("E_OWNED_ARCHIVE_INIT_WORKER");
-            return Err(error);
-        }
         if self.publication_phase != PublicationPhase::HotInitialization {
             return Ok(());
         }
@@ -1482,83 +1314,9 @@ impl<H: Host> Vm<H> {
         self.load_with_policy(source.into_program(), preserve_hot, ReloadPolicy::HostedSource)
     }
 
-    /// Install the first observed archive, pinning the image only after
-    /// the ordinary cold installation succeeds.
-    #[doc(hidden)]
-    pub fn load_observed_archive(
-        &mut self,
-        archive: crate::wanglib::ObservedArchive,
-    ) -> Result<(), Vec<Diagnostic>> {
-        let (program, image) = archive.into_program();
-        self.load_with_image(program, false, ReloadPolicy::Keep, Some(image))
-    }
-
-    /// Install the exact first observed image using owned cold admission.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[doc(hidden)]
-    pub fn load_owned_observed_archive(
-        &mut self,
-        archive: crate::wanglib::ObservedArchive,
-    ) -> Result<(), LoadFailure> {
-        self.load_owned_observed_archive_with_host(archive, None, None)
-    }
-
-    /// Observed owned archive admitted against the host project's module
-    /// policy. The installed policy is the host/ceiling intersection; a
-    /// denied module fails preflight with `E_MODULE_DENIED`.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[doc(hidden)]
-    pub fn load_owned_observed_archive_with_host(
-        &mut self,
-        archive: crate::wanglib::ObservedArchive,
-        host_policy: Option<&crate::manifest::ModulePolicy>,
-        profile: Option<&str>,
-    ) -> Result<(), LoadFailure> {
-        let package = archive.package().clone();
-        package
-            .check_host_admission(host_policy, profile)
-            .map_err(|message| {
-                LoadFailure::Preflight(vec![Diagnostic::error_code(
-                    None, Span::default(), "E_MODULE_DENIED", message,
-                )])
-            })?;
-        let policy = ReloadPolicy::Archive(package.host_admission_allowed(host_policy, profile));
-        let (program, image) = archive.into_program();
-        self.load_for_owned_archive_with_image(program, policy, Some(image))
-    }
-
     #[doc(hidden)]
     pub fn load_for_embedding(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
-        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization, None)
-    }
-
-    /// First install for the explicitly owned Rust archive runner; legacy
-    /// host loading is deliberately not routed through this phase.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[doc(hidden)]
-    pub fn load_for_owned_archive(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
-        self.load_for_owned_archive_with_image(project, ReloadPolicy::Keep, None)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn load_for_owned_archive_with_image(
-        &mut self,
-        project: Arc<CheckedProject>,
-        policy: ReloadPolicy,
-        archive_image: Option<[u8; 32]>,
-    ) -> Result<(), LoadFailure> {
-        if self.project.is_some() || self.scheduler.is_some() || self.in_worker
-            || self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle
-        {
-            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
-                None, Span::default(), "E_OWNED_ARCHIVE_INIT_OWNER", "owned archive setup requires a fresh idle VM",
-            )]));
-        }
-        self.load_staged(
-            project, false, policy, PublicationPhase::OwnedArchiveInitialization, archive_image,
-        )?;
-        self.owned_archive_cold_installed = true;
-        Ok(())
+        self.load_staged(project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization)
     }
 
     fn load_with_policy(
@@ -1567,32 +1325,10 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
     ) -> Result<(), Vec<Diagnostic>> {
-        self.load_with_image(project, preserve_hot, policy, None)
-    }
-
-    fn load_with_image(
-        &mut self,
-        project: Arc<CheckedProject>,
-        preserve_hot: bool,
-        policy: ReloadPolicy,
-        archive_image: Option<[u8; 32]>,
-    ) -> Result<(), Vec<Diagnostic>> {
-        self.load_with_image_committing(project, preserve_hot, policy, archive_image, || {})
-    }
-
-    fn load_with_image_committing(
-        &mut self,
-        project: Arc<CheckedProject>,
-        preserve_hot: bool,
-        policy: ReloadPolicy,
-        archive_image: Option<[u8; 32]>,
-        commit: impl FnOnce(),
-    ) -> Result<(), Vec<Diagnostic>> {
-        self.load_staged_committing(
-            project, preserve_hot, policy, PublicationPhase::ColdInitialization, archive_image, commit,
-        ).map_err(|failure| match failure {
-            LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
-        })
+        self.load_staged(project, preserve_hot, policy, PublicationPhase::ColdInitialization)
+            .map_err(|failure| match failure {
+                LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+            })
     }
 
     fn prepare_globals(
@@ -1600,16 +1336,6 @@ impl<H: Host> Vm<H> {
         project: &CheckedProject,
         preserve_hot: bool,
         policy: &ReloadPolicy,
-    ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
-        self.prepare_globals_speculative(project, preserve_hot, policy, false)
-    }
-
-    fn prepare_globals_speculative(
-        &self,
-        project: &CheckedProject,
-        preserve_hot: bool,
-        policy: &ReloadPolicy,
-        protected: bool,
     ) -> Result<PreparedGlobals, Vec<Diagnostic>> {
         if !project.is_hosted_source_only() && project.has_direct_value_struct_globals() {
             return Err(vec![Diagnostic::error_code(
@@ -1690,34 +1416,12 @@ impl<H: Host> Vm<H> {
         if let Some(previous) = self.project.as_deref().filter(|_| preserve_hot) {
             let schemas = crate::hot_schema::preflight(previous, project)
                 .map_err(|diagnostic| vec![diagnostic])?;
-            let source_watch_lists = matches!(policy, ReloadPolicy::SourceWatch { .. })
-                && self.installed_archive_image.is_none();
+            let source_watch_lists = matches!(policy, ReloadPolicy::SourceWatch { .. });
             let mut migration = HotMigration::new(previous, project, schemas, source_watch_lists);
             let mut sources = HashMap::new();
             for global in previous.globals_in_initialization_order().filter(|g| g.hot) {
                 let owner = migration.schemas.modules.old[global.module];
                 sources.insert((owner, global.name.as_str()), global);
-            }
-            if protected {
-                // Match the exact old/new common hot slots and the live value
-                // used below, before even registering aliases for migration.
-                // A cloned handle/opaque envelope is not detached backing.
-                for global in project.globals_in_initialization_order().filter(|g| g.hot) {
-                    let owner = migration.schemas.modules.new[global.module];
-                    let Some(prior) = sources.get(&(owner, global.name.as_str())) else { continue };
-                    let Some(value) = self.globals.get(&prior.key) else { continue };
-                    let immutable = prior.ty == global.ty && matches!((&global.ty, value),
-                        (Type::Bool, Value::Bool(_)) | (Type::Str, Value::Str(_))
-                        | (Type::Int(_), Value::Int(_)) | (Type::UInt(_), Value::UInt(_))
-                        | (Type::Float(_), Value::Float(_)));
-                    if !immutable {
-                        return Err(vec![Diagnostic::error_code(
-                            Some(project.modules[global.module].source.clone()), global.span,
-                            "E_PROTECTED_ACTIVATION_HOT_VALUE",
-                            "protected activation preserves only exact immutable scalar or string hot values",
-                        )]);
-                    }
-                }
             }
             // Record only direct owners selected by the same hot slot pairing.
             // Do not depend on whether an observer or owner is declared first.
@@ -1794,58 +1498,15 @@ impl<H: Host> Vm<H> {
         preserve_hot: bool,
         policy: ReloadPolicy,
         cold_phase: PublicationPhase,
-        archive_image: Option<[u8; 32]>,
     ) -> Result<(), LoadFailure> {
-        self.load_staged_committing(project, preserve_hot, policy, cold_phase, archive_image, || {})
-    }
-
-    fn load_staged_committing(
-        &mut self,
-        project: Arc<CheckedProject>,
-        preserve_hot: bool,
-        policy: ReloadPolicy,
-        cold_phase: PublicationPhase,
-        archive_image: Option<[u8; 32]>,
-        commit: impl FnOnce(),
-    ) -> Result<(), LoadFailure> {
-        self.load_staged_before_publish(
-            project, preserve_hot, policy, cold_phase, archive_image, None, || Ok(()), commit,
-        )
-    }
-
-    // The ordinary route supplies an infallible no-op before publication, and
-    // keeps its old post-publication commit hook (the session-only mailbox).
-    fn load_staged_before_publish(
-        &mut self,
-        project: Arc<CheckedProject>,
-        preserve_hot: bool,
-        policy: ReloadPolicy,
-        cold_phase: PublicationPhase,
-        archive_image: Option<[u8; 32]>,
-        protected_sequence: Option<std::num::NonZeroU64>,
-        before_publish: impl FnOnce() -> Result<(), (Diagnostic, bool)>,
-        commit: impl FnOnce(),
-    ) -> Result<(), LoadFailure> {
-        if self.activation_quarantined() || (protected_sequence.is_none() && self.activation_requires_idle_guard()) {
-            return Err(LoadFailure::Preflight(vec![Self::activation_unknown()]));
-        }
-        let protective_init = protected_sequence.is_some();
         let hosted = matches!(&policy, ReloadPolicy::HostedSource);
         if hosted != project.is_hosted_source_only()
             || self.project.as_ref().is_some_and(|old| old.is_hosted_source_only() != hosted)
-            || (hosted && (archive_image.is_some() || protective_init || self.call_depth != 0
-                || self.publication_phase != PublicationPhase::Idle))
+            || (hosted && (self.call_depth != 0 || self.publication_phase != PublicationPhase::Idle))
         {
             return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
                 None, Span::default(), "E_HOSTED_SOURCE_ADMISSION",
-                "hosted-source VM programs require an idle hosted-source owner and cannot be installed through ordinary or archive loading",
-            )]));
-        }
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if !protective_init && self.protected_sequence.is_some() {
-            return Err(LoadFailure::Preflight(vec![Diagnostic::error_code(
-                None, Span::default(), "E_PROTECTED_ACTIVATION_OWNER",
-                "ordinary loads cannot replace a VM with a pinned protected release sequence",
+                "hosted-source VM programs require an idle hosted-source owner",
             )]));
         }
         if project.uses_typed_tasks() {
@@ -1861,19 +1522,13 @@ impl<H: Host> Vm<H> {
                 )]));
             }
         }
-        let prepared = if protective_init {
-            self.prepare_globals_speculative(&project, preserve_hot, &policy, true)
-        } else {
-            self.prepare_globals(&project, preserve_hot, &policy)
-        };
         let PreparedGlobals { globals, preserved_keys, dropped } =
-            prepared.map_err(LoadFailure::Preflight)?;
+            self.prepare_globals(&project, preserve_hot, &policy)
+                .map_err(LoadFailure::Preflight)?;
 
         let old_policy = match policy {
             ReloadPolicy::Keep | ReloadPolicy::HostedSource => None,
             ReloadPolicy::Source(next) | ReloadPolicy::SourceWatch { allowed: next, .. }
-            | ReloadPolicy::Archive(next) | ReloadPolicy::EmbedArchive(next)
-            | ReloadPolicy::HostedArchive(next)
                 => Some(std::mem::replace(&mut self.allowed_modules, next)),
         };
         let old_project = self.project.replace(project.clone());
@@ -1903,7 +1558,7 @@ impl<H: Host> Vm<H> {
         // unwind out of an initializer (including through a checked helper).
         // Keep the owner's scratch apart until the speculative work returns.
         // An active main or analysis sink has an outer stack not owned here.
-        let unwindable_hot = cfg!(panic = "unwind") && !protective_init && !hosted
+        let unwindable_hot = cfg!(panic = "unwind") && !hosted
             && self.publication_phase == PublicationPhase::HotInitialization
             && previous_phase == PublicationPhase::Idle
             && self.call_depth == 0 && self.analysis.is_none();
@@ -1931,18 +1586,13 @@ impl<H: Host> Vm<H> {
                                 "failed to initialize global `{}`: {}", global.name, err.message,
                             );
                         }
-                        return Err((err.diagnostic(project.as_ref()), false));
+                        return Err(err.diagnostic(project.as_ref()));
                     }
                 }
             }
             Ok(())
         };
-        let initialized = if protective_init {
-            // A panic is not a Wang catchable initializer error. Keep custody
-            // of the old state on this frame and quarantine conservatively.
-            Ok(std::panic::catch_unwind(std::panic::AssertUnwindSafe(initialize))
-                .unwrap_or_else(|_| Err((Self::activation_unknown(), true))))
-        } else if unwindable_hot {
+        let initialized = if unwindable_hot {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(initialize))
         } else {
             Ok(initialize())
@@ -1952,24 +1602,18 @@ impl<H: Host> Vm<H> {
             self.packed_local_words = packed_local_words;
             self.packed_lists = packed_lists;
             self.dense_list = dense_list;
-            if initialized.is_err() {
+            if initialized.as_ref().map_or(true, |result| result.is_err()) {
                 // Unwound candidate calls may not have decremented their depth.
                 self.call_depth = 0;
             }
         }
         enum PrepublishFailure {
-            Rejected(Diagnostic, bool),
+            Rejected(Diagnostic),
             HostUnwind(Box<dyn std::any::Any + Send>),
         }
         let failure = match initialized {
-            Ok(checked) => checked.and_then(|()| {
-                #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                if self.activation_gate.get() == protected_activation::Gate::Denied {
-                    return Err((Diagnostic::error_code(None, Span::default(), "E_PROTECTED_ACTIVATION_EFFECT",
-                        "protected initializer attempted a prohibited effect"), false));
-                }
-                before_publish()
-            }).err().map(|(diagnostic, uncertain)| PrepublishFailure::Rejected(diagnostic, uncertain)),
+            Ok(Ok(())) => None,
+            Ok(Err(diagnostic)) => Some(PrepublishFailure::Rejected(diagnostic)),
             Err(payload) => Some(PrepublishFailure::HostUnwind(payload)),
         };
         if let Some(failure) = failure {
@@ -1985,35 +1629,19 @@ impl<H: Host> Vm<H> {
             self.publication_phase = previous_phase;
             #[cfg(target_arch = "wasm32")]
             { self.coroutines = old_coroutines; }
-            let (diagnostic, uncertain) = match failure {
-                PrepublishFailure::Rejected(diagnostic, uncertain) => (diagnostic, uncertain),
+            return match failure {
+                PrepublishFailure::Rejected(diagnostic) =>
+                    Err(LoadFailure::Initialization(vec![diagnostic])),
                 // Restore VM state without pretending to undo effects outside
                 // it or swallowing the host's original panic.
                 PrepublishFailure::HostUnwind(payload) => std::panic::resume_unwind(payload),
             };
-            if uncertain {
-                self.quarantine_activation();
-            }
-            return Err(LoadFailure::Initialization(vec![diagnostic]));
         }
         self.candidate_arenas = previous_candidate_arenas;
         self.candidate_console = previous_console;
         let committed_console = candidate_console.map(|console| console.take());
         self.publication_phase = previous_phase;
-        // Publish the exact archive identity with the new state, before any
-        // post-commit host callback. Earlier failures leave the old stamp alone.
-        self.installed_archive_image = archive_image;
-        #[cfg(not(target_arch = "wasm32"))]
-        if !preserve_hot {
-            self.owned_archive_cold_installed = false;
-        }
         self.reload_count += u64::from(old_project.is_some());
-        #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-        if let Some(sequence) = protected_sequence {
-            self.protected_sequence = Some(sequence);
-            self.activation_gate.set(protected_activation::Gate::Idle);
-        }
-        commit();
         // The committed VM no longer needs either old owner. A running
         // frame or worker can still retain its own generation independently.
         drop(old_globals);
@@ -2032,7 +1660,7 @@ impl<H: Host> Vm<H> {
     #[doc(hidden)]
     pub fn load_for_analysis(&mut self, project: Arc<CheckedProject>) -> Result<(), LoadFailure> {
         let loaded = self.load_staged(
-            project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization, None,
+            project, false, ReloadPolicy::Keep, PublicationPhase::ColdInitialization,
         );
         if let Err(LoadFailure::Initialization(diags)) = &loaded {
             self.finish_analysis(Err(diags));
@@ -2041,20 +1669,10 @@ impl<H: Host> Vm<H> {
     }
 
     pub fn run(&mut self) -> Result<i32, Vec<Diagnostic>> {
-        if self.activation_requires_idle_guard() {
-            return Err(vec![Self::activation_unknown()]);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        { self.owned_archive_cold_installed = false; }
         if let Some(sink) = &self.analysis {
             sink.set_heap(crate::value::heap_live_count());
         }
-        let result = self.run_inner().and_then(|outcome| match outcome {
-            OwnedArchiveRunOutcome::Exited(code) => Ok(code),
-            OwnedArchiveRunOutcome::StoppedByOwner => Err(vec![Diagnostic::error_plain(
-                "owner stop was observed outside the controlled archive entry",
-            )]),
-        });
+        let result = self.run_inner();
         self.finish_analysis(result.as_ref().copied().map_err(Vec::as_slice));
         result
     }
@@ -2075,30 +1693,6 @@ impl<H: Host> Vm<H> {
             ),
         };
         sink.finish(status, exit_code, message, detail, elapsed_ms, profile);
-    }
-
-    /// Run the explicitly installed owned root, observing stop only at its restart boundary.
-    /// A stopped root still drains its accepted finite work before returning.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[doc(hidden)]
-    pub fn run_owned_archive_until(
-        &mut self, stop: &OwnedArchiveStop,
-    ) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
-        if self.activation_requires_idle_guard() {
-            return Err(vec![Self::activation_unknown()]);
-        }
-        if !self.owned_archive_cold_installed || self.in_worker || self.call_depth != 0
-            || self.publication_phase != PublicationPhase::Idle || self.scheduler.is_some()
-            || self.owned_archive_stop.is_some()
-        {
-            return Err(vec![Diagnostic::error_code(None, Span::default(),
-                "E_OWNED_ARCHIVE_RUN_OWNER", "controlled archive run requires the fresh owned installation")]);
-        }
-        self.owned_archive_cold_installed = false;
-        self.owned_archive_stop = Some(stop.clone());
-        let result = self.run_inner();
-        self.owned_archive_stop = None;
-        result
     }
 
     // A checked library is a valid hosted project, not necessarily a runnable
@@ -2155,21 +1749,14 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    fn run_inner(&mut self) -> Result<OwnedArchiveRunOutcome, Vec<Diagnostic>> {
-        if self.activation_requires_idle_guard() {
-            return Err(vec![Self::activation_unknown()]);
-        }
+    fn run_inner(&mut self) -> Result<i32, Vec<Diagnostic>> {
         loop {
             let Some(project) = self.project.clone() else {
                 return Err(vec![Diagnostic::error_plain("no program loaded")]);
             };
             let entry = Self::run_entry(&project).map_err(|error| vec![error])?;
             match self.invoke_main(entry, PublicationPhase::RestartableMain) {
-                Ok(value) => return Ok(OwnedArchiveRunOutcome::Exited(self.finish_main_success(value))),
-                Err(err) if err.stopped_by_archive_owner => {
-                    self.join_coroutines();
-                    return Ok(OwnedArchiveRunOutcome::StoppedByOwner);
-                }
+                Ok(value) => return Ok(self.finish_main_success(value)),
                 Err(err) if err.reload => {
                     // A watcher published a new program at a safe point.
                     // `main` restarts below against the swapped-in project.
@@ -2189,11 +1776,6 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: Vec<Value>,
     ) -> Result<Value, Vec<Diagnostic>> {
-        if self.activation_requires_idle_guard() {
-            return Err(vec![Self::activation_unknown()]);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        { self.owned_archive_cold_installed = false; }
         let Some(project) = self.project.clone() else {
             return Err(vec![Diagnostic::error_plain("no program loaded")]);
         };
@@ -2214,20 +1796,82 @@ impl<H: Host> Vm<H> {
         }
     }
 
-    /// 加载一个 `wanglib/2` 模块（字节流）。重复加载同一镜像会按代际改绑方法槽。
+    /// 加载一个 `wanglib/1` WBC 模块（字节流）。重复加载同一镜像会按代际改绑方法槽。
     pub fn load_hybrid_module(
         &mut self,
         bytes: &[u8],
     ) -> Result<crate::hybrid::vm::LoadSummary, RuntimeError> {
-        self.hybrid.load(bytes).map_err(hybrid_err)
+        self.hybrid.set_host_args(self.host.args());
+        self.check_wbc_capabilities(bytes)?;
+        let summary = self.hybrid.load_cold(bytes).map_err(hybrid_err)?;
+        self.release_new_hybrid_handles();
+        // 宿主加载发生在 WBC 帧之外；旧代代码没有在途帧时立即回收。
+        self.hybrid.drain_archived();
+        Ok(summary)
     }
 
-    /// 热更：重新加载 `wanglib/2` 模块，方法槽表改绑到新代代码；旧代库归档保留。
+    /// 热更：重新加载 `wanglib/1` WBC 模块，方法槽表改绑到新代代码；无在途帧时回收旧代库。
     pub fn reload_hybrid_module(
         &mut self,
         bytes: &[u8],
     ) -> Result<crate::hybrid::vm::LoadSummary, RuntimeError> {
-        self.hybrid.load(bytes).map_err(hybrid_err)
+        self.hybrid.set_host_args(self.host.args());
+        self.check_wbc_capabilities(bytes)?;
+        let summary = self.hybrid.load(bytes).map_err(hybrid_err)?;
+        self.release_new_hybrid_handles();
+        self.hybrid.drain_archived();
+        Ok(summary)
+    }
+
+    fn check_wbc_capabilities(&self, bytes: &[u8]) -> Result<(), RuntimeError> {
+        let image = crate::hybrid::Lib2Image::decode(bytes).map_err(|error| {
+            RuntimeError::new(0, Span::default(), format!("WBC decode failed: {error}"))
+        })?;
+        let archive_allow = image
+            .policy
+            .as_ref()
+            .filter(|policy| !policy.is_default())
+            .map(|policy| policy.effective_allow(None));
+        let selected_profile = image.selected_profile.as_deref();
+        for capability in &image.required_capabilities {
+            if let Some(allowed) = &self.allowed_modules {
+                if !allowed.contains(capability) {
+                    let message = match self.host_profile.as_deref() {
+                        Some(profile) => {
+                            format!("module `{capability}` not allowed by profile `{profile}`")
+                        }
+                        None => format!(
+                            "WBC capability `{capability}` is disabled by the project module policy"
+                        ),
+                    };
+                    return Err(RuntimeError::new(0, Span::default(), message)
+                        .with_code("E_MODULE_DENIED"));
+                }
+            }
+            if let Some(allowed) = &archive_allow {
+                if !allowed.contains(capability) {
+                    let message = match selected_profile {
+                        Some(profile) => {
+                            format!("module `{capability}` not allowed by profile `{profile}`")
+                        }
+                        None => format!(
+                            "WBC capability `{capability}` exceeds the archive profile policy"
+                        ),
+                    };
+                    return Err(RuntimeError::new(0, Span::default(), message)
+                        .with_code("E_MODULE_DENIED"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Release every internal handle that is neither pinned by the host nor
+    /// referenced by a WBC global slot. Host-registered handles stay alive
+    /// until the host releases them explicitly.
+    fn release_new_hybrid_handles(&mut self) {
+        let all = self.hybrid.handles().live_handles();
+        self.hybrid.release_handles_unreferenced(&all);
     }
 
     /// 按导出名调用已加载 hybrid 模块的导出方法。
@@ -2236,10 +1880,18 @@ impl<H: Host> Vm<H> {
         name: &str,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let bc_args = self
-            .to_bc_values(args)?;
-        let result = self.hybrid.call_export(name, &bc_args).map_err(hybrid_err)?;
-        Ok(self.from_bc_value(result))
+        self.hybrid.set_host_args(self.host.args());
+        let bc_args = match self.to_bc_values(args) {
+            Ok(args) => args,
+            Err(error) => {
+                self.release_new_hybrid_handles();
+                return Err(error);
+            }
+        };
+        let result = self.hybrid.call_export(name, &bc_args);
+        let converted = result.map(|value| self.from_bc_value(value));
+        self.release_new_hybrid_handles();
+        converted.map_err(hybrid_err)
     }
 
     /// 按方法槽句柄调用已加载 hybrid 模块的方法（当前代库优先，归档旧代库兜底）。
@@ -2248,12 +1900,18 @@ impl<H: Host> Vm<H> {
         handle: crate::hybrid::abi::MethodHandle,
         args: &[Value],
     ) -> Result<Value, RuntimeError> {
-        let bc_args = self.to_bc_values(args)?;
-        let result = self
-            .hybrid
-            .call_method_global(handle, &bc_args)
-            .map_err(hybrid_err)?;
-        Ok(self.from_bc_value(result))
+        self.hybrid.set_host_args(self.host.args());
+        let bc_args = match self.to_bc_values(args) {
+            Ok(args) => args,
+            Err(error) => {
+                self.release_new_hybrid_handles();
+                return Err(error);
+            }
+        };
+        let result = self.hybrid.call_method_global(handle, &bc_args);
+        let converted = result.map(|value| self.from_bc_value(value));
+        self.release_new_hybrid_handles();
+        converted.map_err(hybrid_err)
     }
 
     /// 当前已注册的 hybrid 导出名。
@@ -2261,9 +1919,76 @@ impl<H: Host> Vm<H> {
         self.hybrid.export_names()
     }
 
+    /// Register a host-native closure for a WBC `extern fn` method handle.
+    pub fn register_hybrid_native(
+        &mut self,
+        handle: crate::hybrid::abi::MethodHandle,
+        sig: crate::hybrid::bytecode::MethodSig,
+        call: Box<
+            dyn FnMut(
+                    &[crate::hybrid::bytecode::Value],
+                    &mut crate::hybrid::vm::HostHandleTable,
+                ) -> Result<crate::hybrid::bytecode::Value, crate::hybrid::bytecode::VmError>
+                + Send,
+        >,
+    ) -> Result<(), crate::hybrid::vm::VmModuleError> {
+        self.hybrid.register_native(handle, sig, call)
+    }
+
     /// 当前跨边界句柄表存活句柄数（诊断 / 测试用）。
     pub fn hybrid_handle_count(&self) -> usize {
         self.hybrid.handle_count()
+    }
+
+    /// 当前归档旧代库数量；宿主 reload 后应为 0（无在途帧）。
+    pub fn hybrid_archived_count(&self) -> usize {
+        self.hybrid.archived_count()
+    }
+
+    /// 共享 WBC 热更邮箱；watch 线程写入已校验的 `WANGWBC1` 字节。
+    pub fn hybrid_reload_slot(&self) -> crate::hybrid::vm::WbcReloadSlot {
+        self.hybrid.reload_slot()
+    }
+
+    /// 协作式运行 WBC 导出入口：遇到 `Reload` 时换入邮箱中的新镜像并重新进入入口。
+    pub fn run_hybrid_main_watch(
+        &mut self,
+        entry: &str,
+        args: &[Value],
+    ) -> Result<i32, RuntimeError> {
+        loop {
+            match self.call_hybrid_export(entry, args) {
+                Ok(value) => {
+                    return Ok(match value {
+                        Value::Int(value) => value as i32,
+                        Value::UInt(value) => value as i32,
+                        Value::Bool(value) => i32::from(value),
+                        _ => 0,
+                    });
+                }
+                Err(error) if error.reload => {
+                    if let Some(bytes) = self.hybrid.take_reload() {
+                        if let Err(error) = self.check_wbc_capabilities(&bytes) {
+                            self.host.eprint(&format!(
+                                "[wang] WBC hot-swap rejected: {}\n", error.message
+                            ));
+                            continue;
+                        }
+                        match self.hybrid.load(&bytes) {
+                            Ok(_) => {
+                                self.release_new_hybrid_handles();
+                                self.hybrid.drain_archived();
+                            }
+                            Err(load_error) => self.host.eprint(&format!(
+                                "[wang] WBC hot-swap rejected: {load_error}\n"
+                            )),
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn join_coroutines(&mut self) {
@@ -2675,42 +2400,7 @@ impl<H: Host> Vm<H> {
     }
 
     fn poll_reload_boundary(&mut self) -> Result<(), RuntimeError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.publication_phase == PublicationPhase::RestartableMain && self.call_depth == 1
-            && self.owned_archive_stop.as_ref().is_some_and(OwnedArchiveStop::is_requested)
-        {
-            return Err(RuntimeError::archive_owner_stop());
-        }
         if let Some(candidate) = self.take_pending_reload() {
-            #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-            let ordered = if let Some(mailbox) = &self.protected_release_order {
-                use crate::wanglib::publisher::session_order::ApplyMode;
-                let guard = match archive_policy::publisher::ApplyingOffer::begin(mailbox, candidate.archive_image) {
-                    Ok(guard) => guard,
-                    Err(message) => {
-                        self.host.eprint(&format!("[wang] hot-swap rejected: {message}\n"));
-                        return Ok(());
-                    }
-                };
-                let same_image = candidate.archive_image == self.installed_archive_image;
-                if (guard.mode == ApplyMode::MetadataOnly) != same_image {
-                    drop(guard);
-                    self.host.eprint("[wang] hot-swap rejected: ordered archive identity disagreement\n");
-                    return Ok(());
-                }
-                if same_image {
-                    guard.commit();
-                    return Ok(());
-                }
-                Some(guard)
-            } else {
-                None
-            };
-            if candidate.archive_image.is_some() && candidate.archive_image == self.installed_archive_image {
-                // The publisher already superseded the pending slot. Only
-                // this VM knows which image is actually still live.
-                return Ok(());
-            }
             let source_watch = matches!(&candidate.policy, ReloadPolicy::Source(_) | ReloadPolicy::SourceWatch { .. });
             let source_feedback = match &candidate.policy {
                 ReloadPolicy::SourceWatch { feedback, .. } => *feedback,
@@ -2726,19 +2416,18 @@ impl<H: Host> Vm<H> {
                 }
                 _ => (None, None),
             };
-            let archive_watch = matches!(&candidate.policy, ReloadPolicy::Archive(_) | ReloadPolicy::HostedArchive(_));
-            let commit = move || {
-                #[cfg(all(feature = "publisher-archives", target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
-                if let Some(guard) = ordered {
-                    guard.commit();
-                }
-            };
             let installation = match Self::run_entry(&candidate.program) {
-                Ok(_) => self.load_with_image_committing(
-                    candidate.program, true, candidate.policy, candidate.archive_image, commit,
-                ),
+                Ok(_) => self
+                    .load_staged(
+                        candidate.program,
+                        true,
+                        candidate.policy,
+                        PublicationPhase::ColdInitialization,
+                    )
+                    .map_err(|failure| match failure {
+                        LoadFailure::Preflight(diags) | LoadFailure::Initialization(diags) => diags,
+                    }),
                 Err(mut diagnostic) => {
-                    let _aborted = commit;
                     diagnostic.code = Some("E_HOT_RELOAD_ENTRY".into());
                     Err(vec![diagnostic])
                 }
@@ -2770,8 +2459,6 @@ impl<H: Host> Vm<H> {
                         .map(|diag| {
                             let mut summary = match (diag.code.as_deref(), source_watch) {
                                 (Some(code), true) => format!("{code}: {}", diag.message),
-                                (Some("E_HOT_RELOAD_POLICY_WIDEN"), false) if archive_watch =>
-                                    format!("E_HOT_RELOAD_POLICY_WIDEN: {}", diag.message),
                                 _ => diag.message.clone(),
                             };
                             if let (Some("E_HOT_SCHEMA_INCOMPATIBLE"), Some(file), Some(span)) =
@@ -5544,5 +5231,11 @@ impl<H: Host> Vm<H> {
 }
 
 fn hybrid_err(e: crate::hybrid::vm::VmModuleError) -> RuntimeError {
+    if matches!(
+        e,
+        crate::hybrid::vm::VmModuleError::Run(crate::hybrid::bytecode::VmError::Reload)
+    ) {
+        return RuntimeError::hot_reload();
+    }
     RuntimeError::new(0, Span::default(), format!("hybrid 模块错误: {e}"))
 }

@@ -30,7 +30,6 @@ mod bundle;
 mod build_plan;
 mod bytemsg233;
 mod hot_session;
-mod archive_interface;
 mod inspect;
 mod native_build_session;
 mod native_release_publish;
@@ -63,7 +62,6 @@ mod test_result;
 mod diagnostic_explain;
 mod layout_diff;
 mod schema_diff;
-mod verify_lib;
 mod retention;
 mod script;
 mod workspace_output;
@@ -299,9 +297,6 @@ enum Command {
     StableSymbols {
         #[command(flatten)]
         input: inspect::Input,
-        /// Independently verify an archive against this authorized local source project.
-        #[arg(long)]
-        verify_source: Option<PathBuf>,
     },
     /// Inspect typed statement control flow (not executable bytecode).
     Ir(inspect::Input),
@@ -394,9 +389,8 @@ enum Command {
         #[arg(long, requires = "derive_selector")]
         derive_selector_sha256: Option<String>,
     },
-    /// Build a hot-reloadable `.wanglib`. Format 2 (default) = Hybrid AOT/WangLib
-    /// final hot-update container (container format v2, `WANGLIB\x02`), not a
-    /// "second generation" scheme. Format 1 = deprecated legacy source archive.
+    /// Build a hot-reloadable `.wanglib` in the final WBC Hybrid AOT/WangLib
+    /// container (`WANGWBC1`, `wanglib/1`).
     BuildLib {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -406,18 +400,10 @@ enum Command {
         /// Deployment target recorded in the archive: server, android or ios.
         #[arg(long, default_value = "server")]
         target: String,
-        /// Include independently verifiable source claims (server only; no build hooks).
+        /// Include independently verifiable source claims in the pack sidecar (server only; no build hooks).
         #[arg(long)]
         provenance: bool,
-        /// Archive format: 2 = default Hybrid AOT/WangLib container v2 (`WANGLIB\x02`,
-        /// final hot-update format); 1 = deprecated legacy source archive (`WANGLIB\x01`).
-        #[arg(long, default_value = "2")]
-        format: String,
     },
-    /// Compare ordinary .wanglib bytes against a fresh local-only check; no hooks or execution.
-    VerifyLib(verify_lib::Options),
-    /// Check an ordinary archive and report its local typed scalar interface; never run it.
-    ArchiveInterface(archive_interface::Options),
     /// Build with Cranelift or generate an experimental WebAssembly bundle.
     Build {
         #[arg(default_value = ".")]
@@ -447,11 +433,6 @@ enum Command {
         /// Diagnostic output format: `text` (default) or `json`.
         #[arg(long, default_value = "text")]
         error_format: String,
-        /// Archive format for `--mode lib`: 2 = default Hybrid AOT/WangLib container v2
-        /// (`WANGLIB\x02`, final hot-update format); 1 = deprecated legacy source archive.
-        /// Ignored by bin/server/app builds unless explicitly passed.
-        #[arg(long)]
-        format: Option<String>,
     },
     /// Run a Wang program under the instrumented function profiler.
     Pprof {
@@ -764,8 +745,8 @@ fn main() {
         Command::ResourcePartitionRevision(input) => resource_partition_revision::run(input),
         #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
         Command::ResourcePartitionCandidate(input) => resource_partition_candidate::run(input),
-        Command::StableSymbols { input, verify_source } => {
-            return inspect::query(input, inspect::View::StableSymbols(verify_source))
+        Command::StableSymbols { input } => {
+            return inspect::query(input, inspect::View::StableSymbols)
         }
         Command::Ir(input) => return inspect::query(input, inspect::View::Ir),
         Command::Capabilities { json } => return inspect::capabilities(json),
@@ -831,10 +812,8 @@ fn main() {
                 derive_selector.as_deref().zip(derive_selector_sha256.as_deref()),
             )
         }
-        Command::VerifyLib(options) => exit(verify_lib::run(options)),
-        Command::ArchiveInterface(options) => exit(archive_interface::run(options)),
-        Command::BuildLib { path, out, target, provenance, format } => {
-            cmd_build_lib(&path, out.as_deref(), &target, provenance, &format)
+        Command::BuildLib { path, out, target, provenance } => {
+            cmd_build_lib(&path, out.as_deref(), &target, provenance)
         }
         Command::Build {
             path,
@@ -846,7 +825,6 @@ fn main() {
             plan,
             profile,
             error_format,
-            format,
         } => {
             if plan {
                 exit(build_plan::run(
@@ -862,7 +840,6 @@ fn main() {
                 all,
                 profile.as_deref(),
                 &error_format,
-                format.as_deref(),
             )
         }
         Command::Pprof { path, top, json, sample_rate } => {
@@ -1089,14 +1066,10 @@ fn cmd_run(
     }
     if workspace_member.is_none() && path.extension().and_then(|e| e.to_str()) == Some("wanglib") {
         if !watch && error_format == "json" {
-            let host_policy = Project::discover(path)
-                .ok()
-                .filter(|project| !project.manifest.modules.is_default())
-                .map(|project| project.manifest.modules);
-            run_diagnostics::run_archive(path, args, module_profile, host_policy.as_ref());
+            run_diagnostics::run_archive(path, args);
             return Ok(());
         }
-        return cmd_run_lib(path, watch, args, module_profile);
+        return cmd_run_lib(path, watch, args);
     }
     if !watch && error_format == "json" {
         run_diagnostics::run_source(path, workspace_member, args, module_profile);
@@ -1265,89 +1238,125 @@ fn cmd_run(
     run_vm_once(&mut vm, true)
 }
 
-fn cmd_run_lib(
-    path: &Path, watch: bool, args: Vec<String>, module_profile: Option<&str>,
-) -> Result<(), String> {
-    use wang_core::wanglib::{ArchiveWatch, open_fresh_cli_run_archive};
-    // When a host project manifest is discoverable from the archive path, its
-    // `[modules]` policy narrows archive admission as the host policy; a
-    // standalone archive with no manifest stays under its own baked ceiling.
-    let host_policy = Project::discover(path)
-        .ok()
-        .filter(|project| !project.manifest.modules.is_default())
-        .map(|project| project.manifest.modules);
+fn run_wbc_payload(payload: &[u8], args: Vec<String>) -> Result<i32, String> {
+    use wang_core::hybrid::{Lib2Image, WBC_MAGIC};
+    if !payload.starts_with(WBC_MAGIC) {
+        return Err("payload is not a WBC wanglib/1 image".into());
+    }
+    let image = Lib2Image::decode(payload).map_err(|e| format!("WBC decode failed: {e}"))?;
+    let main = image
+        .image
+        .methods
+        .iter()
+        .find(|method| method.name == "main" && method.code.is_some())
+        .ok_or_else(|| "WBC payload has no lowered `main`".to_string())?;
+    let mut vm = Vm::new(StdHost::with_args(args.clone()));
+    let summary = vm
+        .load_hybrid_module(payload)
+        .map_err(|error| format!("WBC load failed: {}", error.message))?;
+    let entry = summary
+        .exports
+        .iter()
+        .find(|name| name.ends_with(".main"))
+        .or_else(|| summary.exports.iter().find(|name| name.as_str() == "main"))
+        .cloned()
+        .ok_or_else(|| "WBC payload does not export `main`".to_string())?;
+    let main_args = match main.params.len() {
+        0 => Vec::new(),
+        1 => vec![wang_core::Value::array(
+            args.into_iter().map(wang_core::Value::str).collect(),
+        )],
+        _ => return Err("WBC `main` has an unsupported signature".into()),
+    };
+    let value = vm
+        .call_hybrid_export(&entry, &main_args)
+        .map_err(|error| format!("WBC main failed: {}", error.message))?;
+    Ok(match value {
+        wang_core::Value::Int(value) => value as i32,
+        wang_core::Value::UInt(value) => value as i32,
+        wang_core::Value::Bool(value) => i32::from(value),
+        _ => 0,
+    })
+}
+
+fn cmd_run_lib(path: &Path, watch: bool, args: Vec<String>) -> Result<(), String> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if !bytes.starts_with(wang_core::hybrid::WBC_MAGIC) {
+        return Err(format!(
+            "{} is not a WBC wanglib/1 archive (expected WANGWBC1); legacy WANGLIB source archives are not executable",
+            path.display()
+        ));
+    }
     if !watch {
-        let packet = open_fresh_cli_run_archive(path, module_profile, host_policy.as_ref())?;
-        eprintln!("{}", packet.banner());
-        return finish_fresh_vm_once(
-            Vm::<StdHost>::run_opened_cli_run_archive(packet, args, |diagnostics| {
-                print_diagnostics(diagnostics);
-                exit(1)
-            }),
-            |diags| render_diagnostics(&diags),
-        );
+        let code = run_wbc_payload(&bytes, args)?;
+        if code != 0 {
+            exit(code);
+        }
+        return Ok(());
     }
-    let (archive, observer) = ArchiveWatch::open_observed(path)?;
-    let first = archive.package();
-    if first.program.uses_channel_pair_select() {
-        return Err("Channel.Select does not support hot reload (--watch)".into());
-    }
-    if first.program.uses_deadline_tasks() {
-        return Err("Task.AfterMs does not support hot reload (--watch)".into());
-    }
-    if first.program.uses_resumable_tasks() {
-        return Err("Task.LaunchResumable does not support hot reload (--watch)".into());
-    }
-    eprintln!(
-        "[wanglib] installed {} v{} ({} module(s), entry {})",
-        first.name,
-        first.display_version(),
-        first.program.modules.len(),
-        first.entry
-    );
-    let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load_cli_observed_archive_with_host(archive, host_policy.as_ref(), module_profile)
-        .map_err(|diags| render_diagnostics(&diags))?;
-    {
-        let mut observer = observer;
-        let slot = vm.reload_slot();
-        let lib_path = path.to_path_buf();
-        let trace_stats = std::env::var("WANG_WATCH_STATS").as_deref() == Ok("1");
-        std::thread::spawn(move || {
-            eprintln!(
-                "[wanglib] watching {}; replace it to hot-swap",
-                lib_path.display()
-            );
-            loop {
-                std::thread::sleep(Duration::from_millis(200));
-                let started = Instant::now();
-                let offered = observer.poll_cli_reload(&lib_path, &slot, |package| {
-                    format!(
-                        "[wanglib] unload old + install new: {} v{} ({} module(s), checked in {} ms)",
-                        package.name,
-                        package.display_version(),
-                        package.program.modules.len(),
-                        started.elapsed().as_millis()
-                    )
-                });
-                match offered {
-                    Ok(true) if trace_stats => eprintln!("[wanglib] archive-watch queued=1"),
-                    Ok(_) => {}
-                    Err(message) => eprintln!("[wanglib] reload rejected: {}", message),
+    use wang_core::wanglib::WbcArchiveWatch;
+    let image = wang_core::hybrid::Lib2Image::decode(&bytes)
+        .map_err(|error| format!("WBC decode failed: {error}"))?;
+    let main_params = image
+        .image
+        .methods
+        .iter()
+        .find(|method| method.name == "main" && method.code.is_some())
+        .map(|method| method.params.len())
+        .unwrap_or(0);
+    let mut vm = Vm::new(StdHost::with_args(args.clone()));
+    let summary = vm
+        .load_hybrid_module(&bytes)
+        .map_err(|error| format!("WBC load failed: {}", error.message))?;
+    let entry = summary
+        .exports
+        .iter()
+        .find(|name| name.ends_with(".main"))
+        .or_else(|| summary.exports.iter().find(|name| name.as_str() == "main"))
+        .cloned()
+        .ok_or_else(|| "WBC payload does not export `main`".to_string())?;
+    let main_args = match main_params {
+        0 => Vec::new(),
+        1 => vec![wang_core::Value::array(
+            args.into_iter().map(wang_core::Value::str).collect(),
+        )],
+        _ => return Err("WBC `main` has an unsupported signature".into()),
+    };
+    let (_watched, mut watcher) = WbcArchiveWatch::open(path)?;
+    let slot = vm.hybrid_reload_slot();
+    let watched_path = path.to_path_buf();
+    std::thread::spawn(move || {
+        eprintln!("[wanglib] watching WBC archive {}", watched_path.display());
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            match watcher.poll(&watched_path) {
+                Ok(Some(next)) => {
+                    *slot.lock().expect("reload slot poisoned") = Some(next);
                 }
+                Ok(None) => {}
+                Err(error) => eprintln!("[wanglib] WBC reload rejected: {error}"),
             }
-        });
+        }
+    });
+    let code = vm
+        .run_hybrid_main_watch(&entry, &main_args)
+        .map_err(|error| error.message)?;
+    if code != 0 {
+        exit(code);
     }
-    run_vm_once(&mut vm, true)
+    Ok(())
 }
 
 fn run_embedded(payload: &[u8], args: Vec<String>) -> Result<(), String> {
-    let package = wang_core::wanglib::open_bytes(payload)
-        .map_err(|error| format!("embedded .wanglib: {}", error))?;
-    let mut vm = Vm::new(StdHost::with_args(args));
-    vm.load(package.program.clone(), false)
-        .map_err(|diags| render_diagnostics(&diags))?;
-    run_vm_once(&mut vm, true)
+    if !payload.starts_with(wang_core::hybrid::WBC_MAGIC) {
+        return Err("embedded payload is not a WBC wanglib/1 image (legacy WANGLIB source archives are not executable)".into());
+    }
+    let code = run_wbc_payload(payload, args)?;
+    if code != 0 {
+        exit(code);
+    }
+    Ok(())
 }
 
 fn finish_fresh_vm_once(
@@ -1388,83 +1397,21 @@ fn finish_vm_result(
     }
 }
 
-/// `.wanglib` 归档格式选择。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LibArchiveFormat {
-    /// 现有源码归档（`WANGLIB\x01`，装载时重新检查编译）。
-    Source,
-    /// wanglib/2 混合镜像（WBC 字节码 + 标量签名镜像）。
-    Hybrid,
-}
-
-fn parse_lib_archive_format(value: &str) -> Result<LibArchiveFormat, String> {
-    match value {
-        "1" => {
-            eprintln!(
-                "warning: --format 1 (legacy WANGLIB\\x01 source archive) is deprecated; \
-                 wanglib/2 (--format 2) is the default and final hot-update format"
-            );
-            Ok(LibArchiveFormat::Source)
-        }
-        "2" => Ok(LibArchiveFormat::Hybrid),
-        other => Err(format!(
-            "unknown archive format `{other}`; use 1 or 2 (2 = wanglib/2 default, 1 = deprecated legacy source archive)"
-        )),
-    }
-}
-
 fn cmd_build_lib(
     path: &Path,
     out: Option<&Path>,
     target: &str,
     provenance: bool,
-    format: &str,
 ) -> Result<(), String> {
-    let format = parse_lib_archive_format(format)?;
     let target = wang_core::wanglib::ArchiveTarget::parse_library_option(target)?;
     let project = Project::discover(path)?;
-    if provenance {
-        return match format {
-            LibArchiveFormat::Source => {
-                wang_core::wanglib::provenance::pack(&project, out, target.tag()).map(|_| ())
-            }
-            // The hybrid archive carries no source envelope, so provenance
-            // claims are recorded in the pack.json sidecar instead of being
-            // embedded in the image (see pack_lib2_manifest).
-            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, true, None, None),
-        };
-    }
-    with_lifecycle(&project, None, || cmd_build_lib_op(path, out, target, format, None))
+    with_lifecycle(&project, None, || {
+        cmd_build_lib_lib2(path, out, target, provenance, None, None)
+    })
 }
 
-/// Shared library pack operation. Callers own the lifecycle hook wrap: the
-/// direct `build-lib` command wraps it, and `build --mode lib` enters the
-/// lifecycle through `cmd_build_one` before reaching this op.
-fn cmd_build_lib_op(
-    path: &Path,
-    out: Option<&Path>,
-    target: wang_core::wanglib::ArchiveTarget,
-    format: LibArchiveFormat,
-    module_profile: Option<&str>,
-) -> Result<(), String> {
-    match format {
-        LibArchiveFormat::Source => {
-            if target == wang_core::wanglib::ArchiveTarget::Server {
-                // A pre-build hook may have changed the project manifest.
-                let active = Project::discover(path)?;
-                return wang_core::wanglib::pack_cli_server(&active, out, |name, version, count, entry| {
-                    pack_metadata(name, version, count, entry, "lib", "wanglib-server", None)
-                }).map(|_| ());
-            }
-            cmd_build_lib_inner(path, out, target, module_profile)
-        }
-        LibArchiveFormat::Hybrid => cmd_build_lib_lib2(path, out, target, false, module_profile, None),
-    }
-}
-
-/// Resolve the output file the same way the source-archive packer does:
-/// an explicit `.wanglib` path wins; otherwise the stem is derived from the
-/// package name (default directory `build/`).
+/// Resolve the output `.wanglib` path: an explicit file path wins; otherwise
+/// the stem is derived from the package name (default directory `build/`).
 fn lib_output_path(out: Option<&Path>, build: &Build) -> PathBuf {
     match out {
         Some(path) if path.extension().and_then(|e| e.to_str()) == Some("wanglib") => path.to_path_buf(),
@@ -1493,8 +1440,17 @@ fn cmd_build_lib_lib2(
             return Err("build failed".into());
         }
     };
-    let (_image, bytes, report) = wang_core::hybrid::build_lib2(&build, target)
-        .map_err(|e| format!("wanglib/2 build failed: {e}"))?;
+    let (image, bytes, report) = wang_core::hybrid::build_lib2(&build, target)
+        .map_err(|e| format!("wanglib build failed: {e}"))?;
+    let contract = wang_core::hybrid::ExecutionContract::for_wbc_build(&report, target);
+    if matches!(
+        target,
+        wang_core::wanglib::ArchiveTarget::Android | wang_core::wanglib::ArchiveTarget::Ios
+    ) {
+        contract
+            .require_strict_wbc()
+            .map_err(|e| format!("strict mobile WBC release rejected: {e}"))?;
+    }
     let out_path = lib_output_path(out, &build);
     if let Some(parent) = out_path.parent() {
         std::fs::create_dir_all(parent)
@@ -1503,21 +1459,32 @@ fn cmd_build_lib_lib2(
     publish_lib2_archive(&out_path, &bytes)?;
 
     let image_digest = sha256_hex(&bytes);
-    let manifest = pack_lib2_manifest(&build, target, &report, &image_digest, bytes.len(), record_provenance, native_target)?;
+    let manifest = pack_lib2_manifest(
+        &build,
+        target,
+        &report,
+        &contract,
+        &image.static_paths,
+        &image_digest,
+        bytes.len(),
+        record_provenance,
+        native_target,
+    )?;
     let sidecar = out_path.with_extension("pack.json");
     write_sidecar_atomic(&sidecar, &manifest)?;
 
     println!(
-        "wanglib (Hybrid AOT/WangLib, container format v2 / WANGLIB\\x02; not a second-generation scheme): wrote {} ({} module(s), {} KB)",
+        "wanglib (wanglib/1 WBC program container, WANGWBC1; runtime wbc/1): wrote {} ({} module(s), {} KB)",
         out_path.display(),
         build.program.modules.len(),
         bytes.len() / 1024
     );
     println!(
-        "  lowered: {}; aot-only: {}; skipped: {}",
+        "  lowered: {}; aot-only: {}; skipped: {}; wbc_complete: {}",
         report.lowered.len(),
         report.aot_only.len(),
         report.skipped_functions,
+        contract.wbc_complete,
     );
     Ok(())
 }
@@ -1592,14 +1559,15 @@ fn write_sidecar_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     result
 }
 
-/// Build the format-2 pack.json sidecar. The format-1 report fields are kept
-/// verbatim so existing readers keep working; hybrid-only metadata is added
-/// alongside: archive format, image digest/byte size, lowering statistics, and
-/// an optional provenance claims block.
+/// Build the WBC pack.json sidecar: archive format, image digest/byte size,
+/// lowering statistics, execution contract, and an optional provenance claims
+/// block.
 fn pack_lib2_manifest(
     build: &Build,
     target: wang_core::wanglib::ArchiveTarget,
     report: &wang_core::hybrid::BuildReport,
+    contract: &wang_core::hybrid::ExecutionContract,
+    static_paths: &[String],
     image_digest: &str,
     image_bytes: usize,
     record_provenance: bool,
@@ -1612,8 +1580,11 @@ fn pack_lib2_manifest(
         "compiler_version": env!("CARGO_PKG_VERSION"),
         "mode": "lib",
         "target": format!("wanglib-{}", target.tag()),
-        "archive_format": 2,
-        "archive": "wanglib/2",
+        "module_profile": &build.profile,
+        "static_paths": static_paths,
+        "archive_format": 1,
+        "archive": wang_core::hybrid::WBC_PRODUCT,
+        "runtime": wang_core::hybrid::WBC_RUNTIME,
         "source_files": build.program.modules.len(),
         "entry_module": build.program.entry,
         "image": {
@@ -1625,11 +1596,21 @@ fn pack_lib2_manifest(
             "aot_only": report.aot_only.len(),
             "skipped": report.skipped_functions,
         },
+        "execution": {
+            "requested": contract.requested.as_str(),
+            "wbc_methods": contract.wbc_methods,
+            "unresolved_methods": contract.unresolved_methods,
+            "skipped_functions": contract.skipped_functions,
+            "native_slab_present": contract.native_slab_present,
+            "hot_update_native_allowed": contract.hot_update_native_allowed,
+            "apple_pure_interpreter_required": contract.apple_pure_interpreter_required,
+            "wbc_complete": contract.wbc_complete,
+        },
     });
     if let Some(native_target) = native_target {
         doc["native_target"] = serde_json::Value::String(native_target.to_string());
         doc["target_layout"] =
-            serde_json::Value::String("wanglib/2-little-endian-target-neutral".into());
+            serde_json::Value::String("wanglib/1-little-endian-target-neutral".into());
     }
     if record_provenance {
         let claims: Vec<serde_json::Value> = build
@@ -1662,18 +1643,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
-}
-
-fn cmd_build_lib_inner(
-    path: &Path,
-    out: Option<&Path>,
-    target: wang_core::wanglib::ArchiveTarget,
-    module_profile: Option<&str>,
-) -> Result<(), String> {
-    let build = compile_with(path, module_profile).map_err(|_| "build failed".to_string())?;
-    let report = pack_manifest(&build, "lib", &format!("wanglib-{}", target.tag()), None)?;
-    wang_core::wanglib::pack_for_target_with_manifest(&build, out, target, &report)?;
-    Ok(())
 }
 
 fn profile_rows(state: &AnalysisState, top: usize) -> Vec<serde_json::Value> {
@@ -2543,7 +2512,19 @@ fn cmd_build_bin_inner(
         }
     }
     debug_assert!(use_bundle);
-    let payload = wang_core::wanglib::encode_for(build, mode)?;
+    let payload = match wang_core::hybrid::build::build_wbc_executable(
+        build,
+        wang_core::wanglib::ArchiveTarget::Server,
+    ) {
+        Ok((_image, bytes, report)) if report.aot_only.is_empty() => bytes,
+        Ok((_image, _bytes, report)) => {
+            return Err(format!(
+                "E_WBC_INCOMPLETE: build-bin --backend vm requires complete WBC lowering; unresolved={:?}",
+                report.aot_only
+            ));
+        }
+        Err(error) => return Err(format!("build-bin WBC lowering failed: {error}")),
+    };
     let dir = out
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| build.root.join("build"));
@@ -2578,10 +2559,9 @@ fn cmd_build(
     all: bool,
     module_profile: Option<&str>,
     _error_format: &str,
-    format: Option<&str>,
 ) -> Result<(), String> {
     let Some(workspace) = requested_workspace(path, all)? else {
-        return cmd_build_one(path, target, out, mode, plugins, module_profile, format);
+        return cmd_build_one(path, target, out, mode, plugins, module_profile);
     };
     let outputs = workspace_output::plan(&workspace, out, target, mode)?;
     for member in &workspace.members {
@@ -2593,7 +2573,7 @@ fn cmd_build(
     }
     run_workspace_members_parallel(&workspace, |member, _| {
         let member_out = outputs.get(&member.root).map(PathBuf::as_path);
-        cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile, format)
+        cmd_build_one(&member.root, target, member_out.or(out), mode, plugins, module_profile)
     })
 }
 
@@ -2604,12 +2584,11 @@ fn cmd_build_one(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
-    format: Option<&str>,
 ) -> Result<(), String> {
     let project = Project::discover(path)?;
     validate_profile(&project, module_profile)?;
     with_lifecycle(&project, module_profile, || {
-        cmd_build_inner(path, target, out, mode, plugins, module_profile, format)
+        cmd_build_inner(path, target, out, mode, plugins, module_profile)
     })
 }
 
@@ -2620,23 +2599,11 @@ fn cmd_build_inner(
     mode: &str,
     plugins: bool,
     module_profile: Option<&str>,
-    format: Option<&str>,
 ) -> Result<(), String> {
     let mode = mode.to_ascii_lowercase();
-    let archive_format = match format {
-        Some(value) => parse_lib_archive_format(value)?,
-        None if mode == "lib" => LibArchiveFormat::Hybrid,
-        None => LibArchiveFormat::Source,
-    };
-    if mode != "lib" && archive_format != LibArchiveFormat::Source {
-        return Err(
-            "--format 2 requires --mode lib; bin/server/app builds only support the default source archive"
-                .into(),
-        );
-    }
     if mode == "lib" {
-        // `server` is the desktop deployment tag and the wanglib/2 byte layout
-        // is explicitly little-endian/target-neutral. Cross hosts may still
+        // `server` is the desktop deployment tag and the WBC layout is
+        // explicitly little-endian/target-neutral. Cross hosts may still
         // request a concrete compiler target so the sidecar records which
         // Windows/Linux/etc. consumer the archive is intended for.
         let native_target = if target == "native" {
@@ -2646,20 +2613,12 @@ fn cmd_build_inner(
                 .map_err(|_| format!("unknown lib target `{target}` (use native, or a native target such as windows / x86_64-pc-windows-msvc)"))?;
             Some(triple.to_string())
         };
-        // `build --mode lib` keeps the profile-aware pack route; the direct
-        // `build-lib` command owns the typed cold pack server arm in the op.
+        // `build --mode lib` always emits the final WBC Hybrid AOT/WangLib
+        // container; `build-lib` passes the deployment target directly.
         let archive_target = wang_core::wanglib::ArchiveTarget::Server;
-        return match archive_format {
-            LibArchiveFormat::Source => {
-                if native_target.is_some() {
-                    return Err("--format 1 is host-only; use --format 2 for cross-target wanglib/2".into());
-                }
-                cmd_build_lib_inner(path, out, archive_target, module_profile)
-            }
-            LibArchiveFormat::Hybrid => cmd_build_lib_lib2(
-                path, out, archive_target, false, module_profile, native_target.as_deref(),
-            ),
-        };
+        return cmd_build_lib_lib2(
+            path, out, archive_target, false, module_profile, native_target.as_deref(),
+        );
     }
     validate_binary_mode(&mode)?;
     match target {

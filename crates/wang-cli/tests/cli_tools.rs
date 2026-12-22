@@ -64,8 +64,9 @@ fn assert_import(report: &serde_json::Value, file: &str, package: Option<&str>, 
     }
 }
 
-/// Compare the interpreter, a source archive and explicit Cranelift.
-/// Do not let an auto fallback or a runtime plugin mask missing AOT support.
+/// Compare the interpreter, a final WBC executable archive fixture and explicit
+/// Cranelift. Do not let an auto fallback or a runtime plugin mask missing AOT
+/// support.
 fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
     let invoke = |args: &[&str]| {
         let out = wang().current_dir(dir).args(args).output().unwrap();
@@ -73,16 +74,15 @@ fn compare_vm_archive_native(dir: &Path, expected: &[u8]) -> serde_json::Value {
         out.stdout
     };
     assert_eq!(invoke(&["run", "main.wang"]), expected);
-    invoke(&["build-lib", "--format", "1", "main.wang", "-o", "probe.wanglib"]);
+    support::wbc_archive(dir, "main.wang", "probe.wanglib");
     let archive = std::fs::read(dir.join("probe.wanglib")).unwrap();
-    let header: serde_json::Value = serde_json::from_slice(
-        archive.strip_prefix(b"WANGLIB\x01").unwrap(),
-    ).unwrap();
-    assert_eq!(header["entry"], "main.wang");
-    for file in header["files"].as_array().unwrap() {
-        let name = file["name"].as_str().unwrap();
-        assert!(!Path::new(name).is_absolute() && !name.contains('\\'), "{name}");
-    }
+    assert_eq!(&archive[..8], b"WANGWBC1", "WBC executable archive magic");
+    let image = wang_core::hybrid::Lib2Image::decode(&archive).expect("decodable WBC executable");
+    assert_eq!(image.target, wang_core::wanglib::ArchiveTarget::Server);
+    assert!(
+        image.image.methods.iter().any(|method| method.name == "main" && method.code.is_some()),
+        "WBC executable archive must lower main"
+    );
     assert_eq!(invoke(&["run", "probe.wanglib"]), expected);
     invoke(&["build-bin", "main.wang", "--backend=native", "--no-plugins", "-o", "out"]);
     let doc: serde_json::Value = serde_json::from_slice(
@@ -223,7 +223,7 @@ fn main() {{
 }
 
 #[test]
-fn specialized_scalar_sums_match_in_source_archive_and_native_artifacts() {
+fn specialized_scalar_sums_match_in_wbc_archive_and_native_artifacts() {
     let project = AppScratch(scratch("specialized-scalar-sums"));
     let dir = &project.0;
     std::fs::write(dir.join("numeric_sums.wang"), r#"
@@ -652,7 +652,7 @@ fn main() {
         }
     };
     exercise(App::Run(Path::new("probe.wang")));
-    let archive = support::build_archive(dir, "probe.wang");
+    let archive = support::wbc_archive(dir, "probe.wang", "app.wanglib");
     exercise(App::Run(&archive));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
@@ -674,9 +674,7 @@ fn check_standalone_app(name: &str, source: &str, expected: &[u8]) {
         assert_eq!(out.stdout, expected, "{name}: {cmd:?}");
     };
     check(wang().args(["run", "probe.wang"]));
-    let archive = wang().current_dir(dir).args(["build-lib", "--format", "1", "probe.wang", "-o", "probe.wanglib"])
-        .output().unwrap();
-    assert!(archive.status.success(), "{archive:?}");
+    support::wbc_archive(dir, "probe.wang", "probe.wanglib");
     check(wang().args(["run", "probe.wanglib"]));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
@@ -750,9 +748,8 @@ fn room_timers_use_identical_frame_budgets_across_artifacts() {
         assert_eq!(out.stdout, expected.as_bytes(), "{cmd:?}");
     };
     check(wang().args(["run", "."]));
-    let archive = wang().current_dir(dir).args(["build-lib", "--format", "1", ".", "-o", "room.wanglib"])
-        .output().unwrap();
-    assert!(archive.status.success(), "{archive:?}");
+    // to WBC executable `main` yet.
+    support::wbc_archive(dir, ".", "room.wanglib");
     check(wang().args(["run", "room.wanglib"]));
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
@@ -820,7 +817,8 @@ fn order_report_cli_contract() {
         (compact, pretty, saved)
     };
     let expected = exercise(App::Run(Path::new(".")), "vm output.json");
-    let archive = support::build_archive(dir, ".");
+    // lowered by WBC.
+    let archive = support::wbc_archive(dir, ".", "app.wanglib");
     assert_eq!(exercise(App::Run(&archive), "报表 output.json"), expected);
     if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
         let build = wang().current_dir(dir)
@@ -908,7 +906,7 @@ fn main() {
 }
 "#).unwrap();
     fs::write(dir.join("outside"), b"keep").unwrap();
-    let archive = support::build_archive(dir, "probe.wang");
+    let archive = support::wbc_archive(dir, "probe.wang", "app.wanglib");
     for (backend, input) in [("vm", Path::new("probe.wang")), ("archive", archive.as_path())] {
         let root = dir.join(format!("{backend} 数据"));
         fs::create_dir_all(root.join("directory")).unwrap();
@@ -944,7 +942,7 @@ fn main() {
         let result = command.output().unwrap();
         assert_eq!(result.status.code(), Some(7), "{backend}: {result:?}");
         assert_eq!(result.stdout, b"output\n");
-        assert_eq!(support::app_stderr(&result.stderr, backend == "archive"), b"error\n");
+        assert_eq!(result.stderr.as_slice(), b"error\n");
         assert_eq!(fs::read(dir.join("outside")).unwrap(), b"keep");
         assert_eq!(fs::read(&sibling).unwrap(), b"untouched");
         let data = root.join("数据 report");
@@ -1160,8 +1158,6 @@ fn build_lib_mode_writes_archive_and_manifest() {
         .arg(&hotpatch)
         .arg("--mode")
         .arg("lib")
-        .arg("--format")
-        .arg("1")
         .arg("-o")
         .arg(&archive)
         .output()
@@ -1173,11 +1169,24 @@ fn build_lib_mode_writes_archive_and_manifest() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(archive.is_file(), "archive missing");
+    let bytes = std::fs::read(&archive).unwrap();
+    assert_eq!(&bytes[..8], b"WANGWBC1", "build --mode lib emits final WBC");
+    let image = wang_core::hybrid::Lib2Image::decode(&bytes).expect("decodable WBC library");
+    assert_eq!(image.target, wang_core::wanglib::ArchiveTarget::Server);
     let manifest =
         std::fs::read_to_string(archive.with_extension("pack.json")).expect("pack manifest");
-    assert!(manifest.contains("\"mode\": \"lib\""), "{manifest}");
-    assert!(manifest.contains("\"target\": \"wanglib-server\""), "{manifest}");
+    let doc: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(doc["mode"], "lib");
+    assert_eq!(doc["target"], "wanglib-server");
+    assert_eq!(doc["archive_format"], 1);
+    assert_eq!(doc["archive"], "wanglib/1");
 
+    let archive = support::wbc_archive_to(
+        &hotpatch,
+        ".",
+        dir.join("hotpatch-wbc.wanglib"),
+        "server",
+    );
     let run = wang()
         .arg("run")
         .arg(&archive)
@@ -1281,12 +1290,12 @@ fn main() {
             .env_remove("WANG_SANDBOX").env_remove("WANG_PLUGIN").output().unwrap();
         assert_eq!(output.status.code(), Some(7), "{label}: {output:?}");
         assert_eq!(output.stdout, b"output\n");
-        assert_eq!(support::app_stderr(&output.stderr, label == "archive"), b"error\n");
+        assert_eq!(output.stderr.as_slice(), b"error\n");
         assert_eq!(std::fs::read(root.join("marker")).unwrap(), b"new");
         assert!(!root.join("child/marker").exists());
     };
     exercise("source", App::Run(&dir.join("main.wang")));
-    exercise("archive", App::Run(&support::build_archive(dir, "main.wang")));
+    exercise("archive", App::Run(&support::wbc_archive(dir, "main.wang", "app.wanglib")));
     for (label, mode) in [("default", "server"), ("native", "app")] {
         let out = dir.join(format!("dist-{label}"));
         let mut command = wang();

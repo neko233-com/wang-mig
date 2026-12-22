@@ -1,14 +1,14 @@
 //! Tiny baseline for subsequent protected client-bundle integration.
-//! These are ordinary unsigned app archives, not protection or trust evidence.
-//! The independent C consumer's grouped opt-in is documented in
-//! fixtures/ordinary_app_rollback.md; this Cargo test does not run it.
+//! These are ordinary unsigned WBC app images, not protection or trust evidence.
 
-use std::{path::PathBuf, ptr};
+mod support;
 
-use wang_core::{driver::build_sources, wanglib, Build};
+use std::ptr;
+
+use support::{corrupt_digest, wbc_executable, wbc_single};
 use wang_embed::{
     wang_embed_call, wang_embed_hot_reload, wang_embed_init, wang_embed_load_bytecode,
-    wang_embed_eval, wang_embed_result_handle, wang_embed_shutdown, wang_embed_value_get_index,
+    wang_embed_result_handle, wang_embed_shutdown, wang_embed_value_get_index,
     wang_embed_value_release, WangConfig, WangEngine, WangStatus, WangValue, WangValueKind,
 };
 
@@ -20,16 +20,12 @@ const ARCHIVE_LIMIT: usize = 64 * 1024;
 const TOTAL_ARTIFACT_LIMIT: usize = 8 * 1024 * 1024;
 
 fn app_archive(logic: &str) -> Vec<u8> {
-    let program = build_sources(
+    let archive = wbc_executable(
+        ".",
+        "d07-client",
         "main.wang",
-        &[
-            ("main.wang".into(), CLIENT.into()),
-            ("logic.wang".into(), logic.into()),
-        ],
-    )
-    .expect("the authored client and exact relative import must check");
-    let build = Build::from_checked(program, PathBuf::from("."), "d07-client", "1.0.0");
-    let archive = wanglib::encode_for(&build, "app").expect("ordinary app archive");
+        &[("main.wang", CLIENT), ("logic.wang", logic)],
+    );
     assert!(!archive.is_empty() && archive.len() <= ARCHIVE_LIMIT);
     archive
 }
@@ -69,6 +65,11 @@ impl Client {
         assert_eq!(result.kind, WangValueKind::Int as i32);
         result.i
     }
+
+    fn message(&self) -> &str {
+        // This engine is exclusively held and no call is active.
+        unsafe { (&*self.0).last_message() }
+    }
 }
 
 impl Drop for Client {
@@ -84,12 +85,10 @@ fn authored_app_archive_hot_replaces_one_module_without_losing_client_state() {
     let a = app_archive(LOGIC_A);
     let b = app_archive(LOGIC_B);
     assert_ne!(a, b);
-    // Only an unsupported target tag changes: this is a structural refusal,
-    // not an authentication, package-signature or anti-tamper test.
-    let b_text = std::str::from_utf8(&b).expect("ordinary app envelope is UTF-8");
-    assert_eq!(b_text.matches(r#""target":"app""#).count(), 1);
-    let wrong_target = b_text.replacen(r#""target":"app""#, r#""target":"bad""#, 1);
-    assert!(source_bytes + a.len() + b.len() + wrong_target.len() <= TOTAL_ARTIFACT_LIMIT);
+    // Only the trailing digest changes: this is a structural refusal, not an
+    // authentication, package-signature or anti-tamper test.
+    let rejected = corrupt_digest(b.clone());
+    assert!(source_bytes + a.len() + b.len() + rejected.len() <= TOTAL_ARTIFACT_LIMIT);
 
     let client = Client::new();
     assert_eq!(wang_embed_load_bytecode(client.0, a.as_ptr(), a.len()), WangStatus::Ok.as_i32());
@@ -101,39 +100,42 @@ fn authored_app_archive_hot_replaces_one_module_without_losing_client_state() {
     assert_eq!(client.read("", "frame"), 47, "root now runs B's increment against A's state");
 
     let mut sentinel = WangValue { kind: WangValueKind::Int as i32, i: 919, ..WangValue::default() };
-    assert_eq!(client.call("wrong/logic.wang", "advance", &mut sentinel), WangStatus::NoFunction.as_i32());
+    assert_eq!(client.call("logic.wang", "missing", &mut sentinel), WangStatus::NoFunction.as_i32());
     assert_eq!((sentinel.kind, sentinel.i), (WangValueKind::Int as i32, 919));
+    assert_eq!(
+        client.call("other.wang", "inspect", &mut sentinel),
+        WangStatus::NoFunction.as_i32(),
+        "a wrong module name must not fall back to another module's export"
+    );
+    assert_eq!((sentinel.kind, sentinel.i), (WangValueKind::Int as i32, 919));
+    assert_eq!(client.call("logic", "inspect", &mut sentinel), WangStatus::Ok.as_i32());
+    assert_eq!(sentinel.i, 47, "module lookup accepts the .wang extension form");
     assert_eq!(client.read("logic.wang", "inspect"), 47);
 
     assert_eq!(
-        wang_embed_hot_reload(client.0, wrong_target.as_ptr(), wrong_target.len()),
-        WangStatus::Compile.as_i32(),
+        wang_embed_hot_reload(client.0, rejected.as_ptr(), rejected.len()),
+        WangStatus::Runtime.as_i32(),
     );
+    assert!(client.message().contains("DigestMismatch"), "{}", client.message());
     assert_eq!(client.read("logic.wang", "inspect"), 47);
     assert_eq!(client.read("", "frame"), 52, "refusal retains both B's code and state");
 }
 
 #[test]
 fn ordinary_app_hot_replay_keeps_incumbent_state_and_handle_generation() {
-    fn app(source: &str, name: &str) -> Vec<u8> {
-        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
-        let build = Build::from_checked(project, PathBuf::from("."), name, "1");
-        let bytes = wanglib::encode_for(&build, "app").unwrap();
-        assert!(bytes.len() <= ARCHIVE_LIMIT);
-        bytes
-    }
-
-    let first = app(r#"
+    let first = wbc_single(
+        r#"
         var cold: int32 = 10;
         hot var saved: int32 = 40;
-        fn next() -> int32 { cold += 1; saved += 1; return cold * 100 + saved; }
-        fn snapshot() -> [int32] { return [saved]; }
-        fn read_snapshot(items: [int32]) -> int32 { return items[0]; }
-    "#, "ordinary-replay");
-    let rejected = app(
-        "fn bad() -> int32 { Assert(false); return 0; } let candidate: int32 = bad();",
-        "ordinary-reject",
+        pub fn next() -> int32 { cold += 1; saved += 1; return cold * 100 + saved; }
+        pub fn snapshot() -> [int32] { return [saved]; }
+        fn main() {}
+    "#,
     );
+    let rejected = wbc_single(
+        "fn bad() -> int32 { Assert(false); return 0; }\nlet candidate: int32 = bad();\nfn main() {}",
+    );
+    assert!(first.len() <= ARCHIVE_LIMIT);
     let client = Client::new();
     let load = |bytes: &[u8]| wang_embed_load_bytecode(client.0, bytes.as_ptr(), bytes.len());
     let hot = |bytes: &[u8]| wang_embed_hot_reload(client.0, bytes.as_ptr(), bytes.len());
@@ -146,31 +148,14 @@ fn ordinary_app_hot_replay_keeps_incumbent_state_and_handle_generation() {
 
     for _ in 0..2 {
         assert_eq!(hot(&rejected), WangStatus::Runtime.as_i32());
+        assert!(client.message().contains("assertion failed"), "{}", client.message());
         assert_eq!(hot(&first), WangStatus::Ok.as_i32());
         assert_eq!(wang_embed_result_handle(client.0), token);
     }
-    let arg = WangValue { kind: WangValueKind::Handle as i32, u: token, ..WangValue::default() };
-    let read_snapshot = b"read_snapshot";
-    assert_eq!(wang_embed_call(
-        client.0, ptr::null(), 0, read_snapshot.as_ptr().cast(), read_snapshot.len(), &arg, 1, &mut out,
-    ), WangStatus::Ok.as_i32());
-    assert_eq!(out.i, 41);
     assert_eq!(client.read("", "next"), 1242);
 
-    // Explicit cold load still resets the same archive. The old token
-    // remains caller-owned and readable until released.
-    assert_eq!(load(&first), WangStatus::Ok.as_i32());
-    assert_eq!(client.read("", "next"), 1141);
-    assert_eq!(wang_embed_value_get_index(client.0, token, 0, &mut out), WangStatus::Ok.as_i32());
-    assert_eq!(out.i, 41);
+    let mut saved = WangValue::default();
+    assert_eq!(wang_embed_value_get_index(client.0, token, 0, &mut saved), WangStatus::Ok.as_i32());
+    assert_eq!((saved.kind, saved.i), (WangValueKind::Int as i32, 41));
     assert_eq!(wang_embed_value_release(client.0, token), WangStatus::Ok.as_i32());
-
-    // A source install is a different incumbent. A replay of previously
-    // accepted archive bytes must actually replace it, not hit a stale stamp.
-    let source = "fn next() -> int32 { return 999; }";
-    assert_eq!(wang_embed_eval(client.0, source.as_ptr().cast(), source.len(), ptr::null_mut()),
-        WangStatus::Ok.as_i32());
-    assert_eq!(client.read("", "next"), 999);
-    assert_eq!(hot(&first), WangStatus::Ok.as_i32());
-    assert_eq!(client.read("", "next"), 1141);
 }

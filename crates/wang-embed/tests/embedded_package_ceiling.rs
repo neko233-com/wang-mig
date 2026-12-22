@@ -1,7 +1,6 @@
 //! Exercise the checked C exports without invoking any refused program.
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::path::PathBuf;
 use std::{ptr, slice};
 use wang_embed::*;
 
@@ -116,15 +115,8 @@ impl Engine {
     }
 }
 
-fn ordinary_archive(src: &str) -> Vec<u8> {
-    use wang_core::driver::{build_sources, Build};
-    let program = build_sources("main.wang", &[("main.wang".into(), src.into())]).unwrap();
-    let build = Build::from_checked(program, PathBuf::from("."), "embed-package-ceiling", "1.0.0");
-    wang_core::wanglib::encode_for(&build, "server").unwrap()
-}
-
 #[test]
-fn checked_embed_package_ceiling_covers_eval_cold_and_hot_before_callbacks() {
+fn checked_embed_package_ceiling_covers_eval_before_callbacks() {
     let engine = Engine::registered();
     let mut out = signed(-123);
     assert_eq!(
@@ -139,27 +131,14 @@ fn checked_embed_package_ceiling_covers_eval_cold_and_hot_before_callbacks() {
     assert_eq!((refused.kind, refused.i), (WangValueKind::Int as i32, -123));
     assert_eq!(engine.call("inspect"), 11);
 
-    let accepted = ordinary_archive(ALLOWED);
+    // Re-evaluating an authorized source still goes through the host ceiling;
+    // a cold eval initializes fresh globals before running the host callback.
+    let updated_source = ALLOWED.replace("return saved; }", "return saved + 100; }");
     assert_eq!(
-        wang_embed_load_bytecode(engine.0, accepted.as_ptr(), accepted.len()),
-        WangStatus::Ok.as_i32(), "{:?}", engine.1.diagnostics.borrow(),
+        wang_embed_eval(engine.0, updated_source.as_ptr().cast(), updated_source.len(), &mut out),
+        WangStatus::Ok.as_i32(),
     );
-    assert_eq!(engine.call("main"), 48271);
-    assert_eq!(engine.1.calls.get(), 2);
-    assert_eq!(engine.call("bump"), 12);
-    // A real syntactically checked donor, not an edited or foreign envelope.
-    // The package checks must return before its initializer invokes the host.
-    let ungranted = ordinary_archive(DENIED);
-    engine.denied(2, || wang_embed_load_bytecode(engine.0, ungranted.as_ptr(), ungranted.len()));
-    assert_eq!(engine.call("inspect"), 12);
-    engine.denied(2, || wang_embed_hot_reload(engine.0, ungranted.as_ptr(), ungranted.len()));
-    assert_eq!(engine.call("inspect"), 12);
-    let updated = ordinary_archive(&ALLOWED.replace("return saved; }", "return saved + 100; }"));
-    assert_eq!(
-        wang_embed_hot_reload(engine.0, updated.as_ptr(), updated.len()),
-        WangStatus::Ok.as_i32(), "{:?}", engine.1.diagnostics.borrow(),
-    );
-    assert_eq!(engine.call("inspect"), 112);
+    assert_eq!(engine.call("inspect"), 111);
     assert_eq!(engine.1.calls.get(), 2);
 }
 

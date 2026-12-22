@@ -3,7 +3,7 @@
 #
 # Produces a self-contained consumer bundle for BlackEngine / host packaging:
 #   bin/<Name>.exe + .obj + .whm + wang.pack.json   (in-tree Win64 PE)
-#   wanglib/<Name>.wanglib + <Name>.pack.json       (wanglib/2, target-neutral LE)
+#   wanglib/<Name>.wanglib + <Name>.pack.json       (wanglib/1 WBC, target-neutral LE)
 #   windows-cross.json                              (pinned target + SHA-256s)
 #   SHA256SUMS
 #
@@ -102,7 +102,7 @@ lib_sidecar_sha=""
     printf '  "package": "%s",\n' "$name"
     printf '  "host": "%s",\n' "$(uname -srm | sed 's/"/\\"/g')"
     printf '  "target": "%s",\n' "$canonical_triple"
-    printf '  "wanglib_layout": "wanglib/2-little-endian-target-neutral",\n'
+    printf '  "wanglib_layout": "wanglib/1-little-endian-target-neutral",\n'
     printf '  "binary": {\n'
     printf '    "file": "%s",\n' "$(rel "$exe")"
     printf '    "sha256": "%s",\n' "$exe_sha"

@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+mod support;
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::{
@@ -70,7 +73,6 @@ fn literal_required_fields_fail_check_and_packing_before_entry() {
     for args in [
         &["run", "main.wang"][..],
         &["build", "main.wang", "--no-plugins", "-o", "native"][..],
-        &["build-lib", "--format", "1", "main.wang", "-o", "bad.wanglib"][..],
     ] {
         let blocked = wang(&scratch.0, args);
         assert!(!blocked.status.success(), "{blocked:?}");
@@ -81,6 +83,12 @@ fn literal_required_fields_fail_check_and_packing_before_entry() {
             "{message}"
         );
     }
+    let archive_error = support::try_wbc_archive_to(&scratch.0, "main.wang", "bad.wanglib", "server")
+        .unwrap_err();
+    assert!(
+        archive_error.contains("E_REFLECT_INIT_REQUIRED") && archive_error.contains("Parent.child"),
+        "{archive_error}"
+    );
     assert!(!scratch.0.join("native/wang.pack.json").exists());
     assert!(!scratch.0.join("bad.wanglib").exists());
 }

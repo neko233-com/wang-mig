@@ -173,7 +173,7 @@ Durable identity consumers MUST require a matching application pin, if present, 
 
 #### Scenario: Application and declaring package select the same dependency
 
-- **WHEN** stable source symbols, a provenance writer or a source-backed archive query follows a transitive Git edge
+- **WHEN** stable source symbols or the provenance sidecar writer follows a transitive Git edge
 - **THEN** it MUST use the validated lock snapshots and require the declaring package's unique full commit and matching manifest reference
 - **AND** a selected application row with the same dependency key and exact declared Git origin MUST be unique, have a full lowercase commit and identify the same commit before access to that leaf checkout
 - **AND** disagreement or invalid selection MUST report a lock diagnostic without emitting identities, publishing a package or repairing the checkout

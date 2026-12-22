@@ -127,6 +127,7 @@ pub use crate::layout::ValueFieldKind;
 pub use matching::{MatchArmPlan, MatchPlan, PatternIndex, PatternLength, PatternPlan, SequencePlan};
 pub use numeric::{
     boolean_integer_bits, canonical_f32_bits, canonical_f64_bits, float_remainder, integer_literal_as_float,
+    signed_integer_to_f64, unsigned_integer_to_f64, f64_to_signed_integer_carrier, f64_to_unsigned_integer_carrier,
     F32_INFINITY_BITS, F32_MAGNITUDE_BITS, F32_QUIET_NAN_BITS,
     Division, DivisionResult, DivisorRepair, DyadicFloat64Pow, Float32Arithmetic, Float32Cast, FloatRelation,
     NumericTrap, F64_INFINITY_BITS, F64_MAGNITUDE_BITS, F64_QUIET_NAN_BITS,
@@ -146,6 +147,7 @@ pub use register::{
 };
 #[doc(hidden)]
 pub use statement::checked_scalar_register_graph;
+pub(crate) use statement::checked_scalar_register_graph_entry;
 pub use statement::{
     executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, ResultSuccess, Statement,
 };
@@ -204,6 +206,14 @@ pub struct SimdLanePermutation(u8);
 impl SimdLanePermutation {
     const IDENTITY: Self = Self(0xe4);
 
+    pub(crate) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    pub(crate) const fn bits(self) -> u8 {
+        self.0
+    }
+
     pub const fn lanes(self) -> [u8; 4] {
         [self.0 & 3, (self.0 >> 2) & 3, (self.0 >> 4) & 3, self.0 >> 6]
     }
@@ -241,6 +251,10 @@ pub struct SimdWordShift {
 impl SimdWordShift {
     const fn pending(kind: SimdWordShiftKind) -> Self {
         Self { kind, count: 0 }
+    }
+
+    pub(crate) const fn from_parts(kind: SimdWordShiftKind, count: u8) -> Self {
+        Self { kind, count }
     }
 
     pub const fn kind(self) -> SimdWordShiftKind {

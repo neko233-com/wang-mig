@@ -4,7 +4,7 @@
 
 > 范围：`--gc=off` / `#nogc` 模块开关、arena 分配、零隐式分配检查、与托管模式的边界与同语义保证。
 > 不含：托管模式的引用计数（见 [`../gc-memory/spec.md`](../gc-memory/spec.md)）、所有权/借用长期模型（见 [`../ownership-memory/spec.md`](../ownership-memory/spec.md)）。
-> 实现：规划层。当前仅托管模式（Rc 引用计数，无收集器），无 arena。
+> 实现：规划层，以下 `--gc=off` / `@gc` 为历史规划术语，当前未实现。当前仅有 Rc 引用计数（无收集器、无 tracing GC API、无 arena 静态模式）；不得据此宣称已提供收集器或自动回收。
 
 ## 总览
 

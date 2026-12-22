@@ -5,7 +5,7 @@ Advisory production compile scope and compact status; never executes anything.
 .EXAMPLE
 ./scripts/plan-windows-dev-compile.ps1 -Candidate $commit -Tree $tree -ChangedPath crates/wang-core/src/driver.rs
 .EXAMPLE
-./scripts/plan-windows-dev-compile.ps1 -Candidate $commit -Tree $tree -ChangedPath $paths -ProtectedEmbed -Json
+./scripts/plan-windows-dev-compile.ps1 -Candidate $commit -Tree $tree -ChangedPath $paths -Json
 .NOTES
 Paths and source identity are caller assertions. Optional ReceiptJson is the
 unaltered BOM-free UTF-8 metadata-bank summary text obtained by the caller;
@@ -19,7 +19,6 @@ param(
     [Parameter(Mandatory)][string]$Candidate,
     [Parameter(Mandatory)][string]$Tree,
     [Parameter(Mandatory)][AllowEmptyCollection()][string[]]$ChangedPath,
-    [switch]$ProtectedEmbed,
     [string]$ReceiptJson,
     [string]$ReceiptSha256,
     [string]$ReceiptCandidateRoot,
@@ -53,7 +52,6 @@ foreach ($path in $ChangedPath) {
     [void]$paths.Add($path)
 }
 $cli = [Collections.Generic.List[string]]::new()
-$embed = [Collections.Generic.List[string]]::new()
 $review = [Collections.Generic.List[object]]::new()
 
 function Review([string]$Path, [string]$Reason) {
@@ -66,12 +64,6 @@ foreach ($path in $paths) {
         Review $path 'workspace-config-other-targets-not-covered'
         continue
     }
-    if ($path -cmatch '\A(?:crates/wang-embed/src/protected_ffi\.rs|crates/wang-core/src/(?:interp/archive_policy|wanglib)/publisher(?:\.rs|/.+)|examples/embed/wang_protected_app\.h)\z') {
-        if ($ProtectedEmbed) { $embed.Add($path) }
-        else { Review $path 'protected-embed-explicit-opt-in-required' }
-        if ($path.EndsWith('.h', [StringComparison]::Ordinal)) { Review $path 'metadata-does-not-compile-c-header' }
-        continue
-    }
     if ($path -cmatch '\A(?:crates/(?:wang-cli|wang-core|wang-aot)/(?:src/.+|Cargo\.toml|build\.rs)|crates/wang-aot/(?:assets|build_support)/.+)\z') {
         $cli.Add($path)
         if ($path -cmatch '\Acrates/wang-core/') { Review $path 'core-consumers-outside-stock-cli-not-covered' }
@@ -82,10 +74,6 @@ foreach ($path in $paths) {
     }
     if ($path -cmatch '\Acrates/wang-embed/(?:src/.+|Cargo\.toml|build\.rs)\z') {
         Review $path 'ordinary-embed-not-covered'
-        if ($path -cmatch '\Acrates/wang-embed/(?:src/lib\.rs|Cargo\.toml|build\.rs)\z') {
-            if ($ProtectedEmbed) { $embed.Add($path) }
-            else { Review $path 'protected-embed-explicit-opt-in-required' }
-        }
         continue
     }
     if ($path -cmatch '\A(?:crates/[^/]+/(?:tests|benches|examples)/|(?:docs|openspec|tests)/|[^/]+\.md\z)') { continue }
@@ -100,21 +88,12 @@ $targets = [ordered]@{
         dependency_packages=@('wang-core','wang-aot')
         argv=@('check','-p','wang-cli','--bin','wang','--locked','--offline','-j1','--message-format=json')
     }
-    embed = [ordered]@{
-        package='wang-embed'; target='lib'; features=@('protected-app-v1'); paths=$embed.ToArray()
-        dependency_packages=@('wang-core')
-        argv=@('check','-p','wang-embed','--lib','--features','protected-app-v1','--locked','--offline','-j1','--message-format=json')
-    }
 }
 $units = @{
     cli = @(
         @('core','wang-core','src/lib.rs',''),
         @('aot','wang-aot','src/lib.rs',''),
         @('stock_cli','wang-cli','src/main.rs','')
-    )
-    embed = @(
-        @('core','wang-core','src/lib.rs','publisher-archives'),
-        @('opt_in_embed','wang-embed','src/lib.rs','protected-app-v1')
     )
 }
 
@@ -226,7 +205,7 @@ function Summarize([Text.Json.JsonElement]$Terminal, [string]$Role, [string]$Can
     return [ordered]@{status='reported-pass'; exit=0}
 }
 
-$reports = @{cli=[ordered]@{status='unrun'}; embed=[ordered]@{status='unrun'}}
+$reports = @{cli=[ordered]@{status='unrun'}}
 $receipt = 'not-supplied'
 $hasText = $PSBoundParameters.ContainsKey('ReceiptJson')
 $hasDigest = $PSBoundParameters.ContainsKey('ReceiptSha256')

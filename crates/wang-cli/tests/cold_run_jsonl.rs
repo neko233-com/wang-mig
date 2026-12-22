@@ -66,9 +66,10 @@ fn launch(dir: &Path, exe: &Path, args: &str, expected: i32) -> Capture {
 
 fn package(dir: &Path, cold: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    launch(dir, cli, "build-lib --format 1 . -o app.wanglib", 0);
+    support::wbc_archive(dir, ".", "app.wanglib");
     fs::copy(dir.join("app.wanglib"), cold.join("app.wanglib")).unwrap();
     let archive = fs::read(cold.join("app.wanglib")).unwrap();
+    assert_eq!(&archive[..8], b"WANGWBC1");
     assert_eq!(archive, fs::read(dir.join("app.wanglib")).unwrap());
     assert_eq!(fs::read_dir(cold).unwrap().count(), 1);
     launch(dir, cli, "build-bin . --no-plugins -o native", 0);
@@ -99,18 +100,14 @@ fn one(stderr: &[u8]) -> Value {
     row
 }
 
-fn check_panic(stderr: &[u8], message: &str, cold: bool) {
+fn check_panic(stderr: &[u8], message: &str) {
     let row = one(stderr);
     let call = format!("Panic(\"{message}\");");
     let (index, line) = SOURCE.lines().enumerate().find(|(_, s)| s.contains(&call)).unwrap();
     let column = line.split_once(&call).unwrap().0.chars().count() + 1;
     let path = row["file"].as_str().unwrap();
-    if cold {
-        assert_eq!(path, "src/main.wang");
-    } else {
-        assert!(Path::new(path).is_absolute());
-        assert!(Path::new(path).ends_with("src/main.wang"));
-    }
+    assert!(Path::new(path).is_absolute());
+    assert!(Path::new(path).ends_with("src/main.wang"));
     assert_eq!(row["line"], index + 1);
     assert_eq!(row["end_line"], index + 1);
     assert_eq!(row["column"], column);
@@ -125,6 +122,12 @@ fn check_panic(stderr: &[u8], message: &str, cold: bool) {
         let name = format!("in `{frame}` at ");
         assert!(notes.iter().any(|n| n.as_str().unwrap().starts_with(&name)), "{row}");
     }
+}
+
+fn check_wbc_panic(stderr: &[u8], message: &str) {
+    let row = one(stderr);
+    assert!(row["file"].is_null() && row["line"].is_null() && row["column"].is_null(), "{row}");
+    assert!(row["message"].as_str().unwrap().contains(message), "{row}");
 }
 
 #[test]
@@ -156,7 +159,11 @@ fn recoverable_values_and_fatal_diagnostics_are_distinct_after_packaging() {
             let run = launch(dir, cli, &format!("run {input} --error-format json{tail}"), code);
             assert_eq!(run.stdout, stdout);
             if let Some(message) = failure {
-                check_panic(&run.stderr, message, archived);
+                if archived {
+                    check_wbc_panic(&run.stderr, message);
+                } else {
+                    check_panic(&run.stderr, message);
+                }
             } else {
                 assert!(run.stderr.is_empty(), "{:?}", run.stderr);
             }
@@ -170,7 +177,7 @@ fn recoverable_values_and_fatal_diagnostics_are_distinct_after_packaging() {
     }
     let text = launch(&cold, cli, "run app.wanglib", 0);
     assert_eq!(text.stdout, PASSED);
-    assert!(support::app_stderr(&text.stderr, true).is_empty());
+    assert!(text.stderr.as_slice().is_empty());
     let missing = launch(&cold, cli, "run missing.wanglib --error-format json", 1);
     assert!(missing.stdout.is_empty());
     let row = one(&missing.stderr);

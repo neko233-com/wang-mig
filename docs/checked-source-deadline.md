@@ -6,8 +6,11 @@ The stock source route runs the checked worker through one owned scheduler. Whil
 
 The timer's valid input range remains 0–60,000 ms. A valid 60,000 ms timer in this particular stock root is cancelled by the earlier observation deadline; the stock failure path does not wait 60 seconds for ordinary timer completion. The bounded fixture checks timeout and no output before the 45-second test-process ceiling, without a forced timeout flag, clock modification, or injected test budget. This does not redefine general Task.AfterMs, synchronous Join, SleepMs, or configured waits in other executors. The existing no-plugin native private fixtures and measured alternate role objects do not establish stock native support.
 
-## Cold ABI2 deployment on Windows x64 MSVC
+## Removed cold archive format
 
-Run the stock build-lib command with the server target to pack this same exact checked worker and root. Its canonical typed WANGLIB/2 frame contains only one import-free, global-free Wang entry and metadata. The file carries no executor selection, checked-site identities, or worker grant. Stock one-shot run reopens the actual supplied virtual member, recomputes its capability requirements, and intersects the baked effective permission set with the stock Assert/Io/Task ceiling. Archives are unsigned and do not prove a publisher's identity. A changed source has to pass the entire recheck as a new program.
-
-The cold executor creates its own root and uses the same two-second observation plus separate bounded close. A missing capability, profile override, tampered framing or required list, unsupported root or worker, and watch/hosted/Embed/native/mobile routes do not become fallbacks. JSON mode has no installation banner: a completed print yields the application's stdout, and a failed or expired root emits structured stderr with no success value. Text mode retains the existing one-line archive installation banner; it is not an application result.
+The legacy `WANGLIB\x02` cold typed-archive deployment frame has been removed
+together with the old `WANGLIB\x01` source archive. The checked typed deadline
+source route above remains source-only on Windows x64 MSVC; `build-lib` now
+emits only `WANGWBC1` / `wanglib/1` WBC containers and does not carry the
+typed cold root grant. A source change must pass the full checked source
+preflight as a new program. There is no archive fallback for typed cold roots.

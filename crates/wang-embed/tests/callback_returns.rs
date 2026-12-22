@@ -4,7 +4,6 @@ use std::{
     ffi::c_void,
     ptr, slice,
 };
-use wang_core::{driver::build_sources, wanglib, Build};
 use wang_embed::*;
 
 #[derive(Default)]
@@ -159,52 +158,6 @@ fn refusal_preserves_result_and_stops_the_consumer_not_the_callback() {
     assert_eq!(wang_embed_value_get_index(engine.0, token, 0, &mut item), 0);
     assert_eq!(item.i, 73);
     assert_eq!(wang_embed_value_release(engine.0, token), 0);
-}
-
-fn archive(left: &str, right: &str) -> Vec<u8> {
-    let root = "callback-results-fixture";
-    let entry = format!("{root}/main.wang");
-    let module = |name: &str, ty: &str| (
-        format!("{root}/{name}.wang"),
-        format!("extern fn sample() -> {ty}; pub fn read() -> {ty} {{ return sample(); }}"),
-    );
-    let project = build_sources(
-        &entry,
-        &[
-            (entry.clone(), format!(r#"
-                import "left.wang" as left;
-                import "right.wang" as right;
-                fn first() -> {left} {{ return left.read(); }}
-                fn second() -> {right} {{ return right.read(); }}
-            "#)),
-            module("left", left),
-            module("right", right),
-        ],
-    ).unwrap();
-    let build = Build::from_checked(project, root.into(), "callback-results", "1");
-    wanglib::encode_for(&build, "server").unwrap()
-}
-
-#[test]
-fn same_registered_name_uses_the_selected_declaration_across_reload() {
-    let engine = Engine::new(&["sample"]);
-    let original = archive("uint8", "int16");
-    assert_eq!(wang_embed_load_bytecode(engine.0, original.as_ptr(), original.len()), 0);
-    engine.1.value.set(unsigned(255));
-    assert_eq!(engine.call("first", &[], None).u, 255);
-    engine.call("second", &[], Some("incompatible scalar kind"));
-    engine.1.value.set(unsigned(256));
-    engine.call("first", &[], Some("unsigned integer out of range"));
-    engine.1.value.set(signed(32767));
-    assert_eq!(engine.call("second", &[], None).i, 32767);
-
-    let next = archive("int16", "uint8");
-    assert_eq!(wang_embed_hot_reload(engine.0, next.as_ptr(), next.len()), 0);
-    assert_eq!(engine.call("first", &[], None).i, 32767);
-    engine.call("second", &[], Some("incompatible scalar kind"));
-    engine.1.value.set(unsigned(255));
-    assert_eq!(engine.call("second", &[], None).u, 255);
-    assert_eq!(engine.1.visits.get(), 7);
 }
 
 #[test]

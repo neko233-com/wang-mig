@@ -7,7 +7,7 @@
 ## 1. 复现命令
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\non_gc_gate.ps1
+pwsh -NoProfile -File .\scripts\non_gc_gate.ps1
 ```
 
 - 退出码：`0` = 无 FAIL（`[planned]` / `[blocked]` 不算 FAIL）；`1` = 至少一条 FAIL；`2` = 缺少 rg。
@@ -115,4 +115,4 @@ gap probes:
 - `openspec/specs/ownership-memory/spec.md`（S1 显式句柄 implemented；其余 planned）
 - `docs/ownership.md`、`docs/ownership-model.md`、`docs/analysis.md`
 - `crates/wang-core/src/value.rs`、`crates/wang-cli/tests/cli_tools.rs::ownership_check_flags_use_after_move`
-- `examples/Gc.wang`、`examples/OwnershipArena.wang`
+- `examples/MemoryModel.wang`、`examples/OwnershipArena.wang`

@@ -244,6 +244,12 @@ fn channel_send_value<H: Host>(
     if !blocking && (state.closed || state.queue.len() >= capacity) {
         return Ok(false);
     }
+    if blocking && state.queue.len() >= capacity && !state.closed {
+        // A worker blocked on a full channel must not starve the producer
+        // queued behind it on the same fixed scheduler pool.
+        #[cfg(not(target_arch = "wasm32"))]
+        vm.grow_scheduler();
+    }
     while state.queue.len() >= capacity && !state.closed {
         if vm.is_cancelled() {
             return Err(err(module, span, "coroutine cancelled"));
@@ -378,6 +384,8 @@ fn channel_recv_value<H: Host>(
 ) -> R<Value> {
     let slot = channel_slot(id)
         .ok_or_else(|| err(module, span, format!("unknown channel id {id}")))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut grew = false;
     #[cfg(all(test, target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     let mut waited = false;
     loop {
@@ -436,6 +444,11 @@ fn channel_recv_value<H: Host>(
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if !grew {
+                // Grow before blocking so a queued producer can run.
+                vm.grow_scheduler();
+                grew = true;
+            }
             let state = slot.state.lock().expect("channel poisoned");
             let _ = slot
                 .ready
@@ -2115,13 +2128,13 @@ fn as_i64(value: &Value, module: usize, span: Span) -> R<i64> {
     })
 }
 
-fn hmac_sha256_bytes(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn hmac_sha256_bytes(key: &[u8], message: &[u8]) -> Result<Vec<u8>, String> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).map_err(|e| e.to_string())?;
     mac.update(message);
     Ok(mac.finalize().into_bytes().to_vec())
 }
 
-fn pbkdf2_sha256_hex(password: &[u8], salt: &[u8], iterations: u32) -> Result<String, String> {
+pub(crate) fn pbkdf2_sha256_hex(password: &[u8], salt: &[u8], iterations: u32) -> Result<String, String> {
     if iterations == 0 {
         return Err("iterations must be greater than zero".to_string());
     }
@@ -4870,7 +4883,7 @@ fn json_order_key_eq(key: &Value, expected: &str) -> bool {
     matches!(key, Value::Str(s) if s.as_ref() == expected)
 }
 
-fn wj_to_value(w: crate::json_order::WangJson) -> Value {
+pub(crate) fn wj_to_value(w: crate::json_order::WangJson) -> Value {
     match w {
         crate::json_order::WangJson::Null => Value::Void,
         crate::json_order::WangJson::Bool(b) => Value::Bool(b),
@@ -4888,7 +4901,7 @@ fn wj_to_value(w: crate::json_order::WangJson) -> Value {
     }
 }
 
-fn value_json_write(v: &Value, out: &mut String, module: usize, span: Span) -> R<()> {
+pub(crate) fn value_json_write(v: &Value, out: &mut String, module: usize, span: Span) -> R<()> {
     match v {
         Value::Void => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
@@ -5114,7 +5127,7 @@ fn call_json_method<H: Host>(
     }
 }
 
-fn parse_json_path(path: &str) -> Vec<JsonPath> {
+pub(crate) fn parse_json_path(path: &str) -> Vec<JsonPath> {
     let mut result = Vec::new();
     let mut current = String::new();
     let chars: Vec<char> = path.chars().collect();
@@ -5160,12 +5173,12 @@ fn parse_json_path(path: &str) -> Vec<JsonPath> {
     result
 }
 
-enum JsonPath {
+pub(crate) enum JsonPath {
     Key(String),
     Index(usize),
 }
 
-fn json_get<'a>(value: &'a JsonValue, path: &[JsonPath]) -> Option<&'a JsonValue> {
+pub(crate) fn json_get<'a>(value: &'a JsonValue, path: &[JsonPath]) -> Option<&'a JsonValue> {
     let mut current = value;
     for segment in path {
         current = match segment {
@@ -5176,7 +5189,7 @@ fn json_get<'a>(value: &'a JsonValue, path: &[JsonPath]) -> Option<&'a JsonValue
     Some(current)
 }
 
-fn json_set(value: &mut JsonValue, path: &[JsonPath], new_value: JsonValue) -> Result<(), String> {
+pub(crate) fn json_set(value: &mut JsonValue, path: &[JsonPath], new_value: JsonValue) -> Result<(), String> {
     // Preflight the entire path before replacing even the first mismatched
     // parent. Count only new slots; compare before adding one to an index.
     if path.len() > 128 {
@@ -5250,7 +5263,7 @@ mod json_write_tests {
     }
 }
 
-fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
+pub(crate) fn json_remove(value: &mut JsonValue, path: &[JsonPath]) -> Result<(), String> {
     if path.is_empty() {
         return Err("cannot remove the root json value".to_string());
     }
@@ -6085,12 +6098,39 @@ fn ordered_atomic_value(op: OrderedAtomicOp, args: &[Value], module: usize, span
 
 #[cfg(not(target_arch = "wasm32"))]
 fn sys_call_sync<H: Host>(
-    _vm: &mut Vm<H>,
+    vm: &mut Vm<H>,
     op: &str,
     args: &[Value],
     module: usize,
     span: Span,
 ) -> R<Value> {
+    if matches!(
+        op,
+        "Sys.SyncMutexLock"
+            | "Sys.SyncRlock"
+            | "Sys.SyncWlock"
+            | "Sys.SyncSemAcquire"
+            | "Sys.SyncCondWait"
+            | "Sys.SyncWgWait"
+            | "Sys.SyncBarrierWait"
+    ) {
+        // A worker blocking on a sync primitive must not starve the party
+        // queued behind it on the same fixed scheduler pool.
+        vm.grow_scheduler();
+    }
+    sys_call_sync_values(op, args, module, span)
+}
+
+/// Host-free entry for the WBC runtime to reuse the canonical `Sys.Sync*`
+/// primitive table (mutex/rwlock/semaphore/condvar/once/waitgroup/barrier and
+/// ordered atomics).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sys_sync_call_values(op: &str, args: &[Value]) -> R<Value> {
+    sys_call_sync_values(op, args, 0, Span::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> R<Value> {
     // NOTE: this dispatch must NOT take `sys_state().lock()`; blocking sync arms
     // spin/await while holding it would serialize every other worker's sys call.
     if let Some(atomic) = OrderedAtomicOp::from_builtin(op) {
@@ -6408,6 +6448,173 @@ fn commit_atomic_file(state: &mut SysState, input: &str, path: &Path, data: &[u8
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+trait SysOsSource {
+    fn now_ms(&mut self) -> i64;
+    fn monotonic_elapsed(&mut self) -> Duration;
+    fn env(&mut self, key: &str) -> Option<String>;
+    fn args(&mut self) -> Vec<String>;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: Host> SysOsSource for Vm<H> {
+    fn now_ms(&mut self) -> i64 {
+        self.host().now_ms()
+    }
+
+    fn monotonic_elapsed(&mut self) -> Duration {
+        self.host().monotonic_elapsed()
+    }
+
+    fn env(&mut self, key: &str) -> Option<String> {
+        self.host().env(key)
+    }
+
+    fn args(&mut self) -> Vec<String> {
+        self.host().args()
+    }
+}
+
+/// Host-free defaults for the OS builtins used by the WBC runtime.
+#[cfg(not(target_arch = "wasm32"))]
+struct DefaultSysOs {
+    args: Option<Vec<String>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SysOsSource for DefaultSysOs {
+    fn now_ms(&mut self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
+    fn monotonic_elapsed(&mut self) -> Duration {
+        static BASE: OnceLock<Instant> = OnceLock::new();
+        BASE.get_or_init(Instant::now).elapsed()
+    }
+
+    fn env(&mut self, key: &str) -> Option<String> {
+        std::env::var(key).ok()
+    }
+
+    fn args(&mut self) -> Vec<String> {
+        self.args
+            .clone()
+            .unwrap_or_else(|| std::env::args().skip(1).collect())
+    }
+}
+
+/// Shared, non-generic implementation of the host-free `Sys.Os*` subset.
+/// Returns `None` when `op` is not part of this subset so native dispatch can
+/// continue to its filesystem/server arms.
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_os_call_dispatch<O: SysOsSource + ?Sized>(
+    os: &mut O,
+    op: &str,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> Option<Result<Value, SysErr>> {
+    if !matches!(
+        op,
+        "Sys.OsNowMs"
+            | "Sys.OsMonotonicMs"
+            | "Sys.OsEnv"
+            | "Sys.OsEnvAll"
+            | "Sys.OsArgs"
+            | "Sys.OsCwd"
+            | "Sys.OsLocale"
+            | "Sys.OsPlatform"
+    ) {
+        return None;
+    }
+    let arg_str = |i: usize| -> R<String> {
+        as_str(&arg(args, i, module, span)?, module, span)
+    };
+    let result: Result<Value, SysErr> = (|| -> Result<Value, SysErr> {
+        match op {
+            "Sys.OsNowMs" => Ok(sys_ok(JsonValue::from(os.now_ms()))),
+            "Sys.OsMonotonicMs" => Ok(sys_ok(JsonValue::from(
+                os.monotonic_elapsed().as_millis() as i64,
+            ))),
+            "Sys.OsEnv" => {
+                let name = arg_str(0)?;
+                Ok(sys_ok(JsonValue::String(os.env(&name).unwrap_or_default())))
+            }
+            "Sys.OsEnvAll" => {
+                let mut pairs = Vec::new();
+                for (k, v) in std::env::vars() {
+                    // Windows command processors pass drive directories as
+                    // =C:=... pseudo-variables. These are not user env keys.
+                    if k.is_empty() || k.contains('=') {
+                        continue;
+                    }
+                    pairs.push(JsonValue::Array(vec![
+                        JsonValue::String(k),
+                        JsonValue::String(v),
+                    ]));
+                }
+                Ok(sys_ok(JsonValue::Array(pairs)))
+            }
+            "Sys.OsArgs" => {
+                let args: Vec<JsonValue> = os
+                    .args()
+                    .into_iter()
+                    .map(JsonValue::String)
+                    .collect();
+                Ok(sys_ok(JsonValue::Array(args)))
+            }
+            "Sys.OsCwd" => {
+                let cwd = std::env::current_dir()
+                    .map(|p| canonical_root(&p).to_string_lossy().to_string())
+                    .unwrap_or_default();
+                Ok(sys_ok(JsonValue::String(cwd)))
+            }
+            "Sys.OsLocale" => {
+                let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
+                    .iter()
+                    .find_map(|k| std::env::var(k).ok())
+                    .unwrap_or_else(|| "C".to_string());
+                Ok(sys_ok(JsonValue::String(locale)))
+            }
+            "Sys.OsPlatform" => Ok(sys_ok(JsonValue::String(
+                std::env::consts::OS.to_string(),
+            ))),
+            _ => unreachable!("checked OS op subset"),
+        }
+    })();
+    Some(result)
+}
+
+/// Host-free entry for the WBC runtime to reuse the canonical `Sys.Os*`
+/// subset (wall/monotonic clocks, cwd, platform, args, env, locale).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sys_os_call_values(op: &str, args: &[Value]) -> R<Value> {
+    sys_os_call_values_with_args(op, args, None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sys_os_call_values_with_args(
+    op: &str,
+    args: &[Value],
+    host_args: Option<&[String]>,
+) -> R<Value> {
+    let mut os = DefaultSysOs {
+        args: host_args.map(|values| values.to_vec()),
+    };
+    match sys_os_call_dispatch(&mut os, op, args, 0, Span::default()) {
+        Some(Ok(value)) => Ok(value),
+        Some(Err(e)) => Ok(sys_err_value(e.kind, e.message, e.path)),
+        None => Ok(sys_err_value(
+            "IoError",
+            format!("unknown sys primitive `{op}`"),
+            String::new(),
+        )),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn sys_call_native<H: Host>(
     vm: &mut Vm<H>,
     op: &str,
@@ -6415,15 +6622,69 @@ fn sys_call_native<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
-    let mut state = sys_state().lock().unwrap();
-    if op == "Sys.OsMonotonicMs" {
-        // Keep the ordinary Sys entry and result envelope, but do not run
-        // a host clock callback while holding the process-wide Sys lock.
-        drop(state);
-        let elapsed = vm.host().monotonic_elapsed();
-        return Ok(sys_ok(JsonValue::from(elapsed.as_millis() as i64)));
+    // OS queries may invoke host callbacks (clocks, args, env); dispatch them
+    // before taking the process-wide Sys lock, through the same shared table
+    // used by the host-free WBC entry.
+    if let Some(result) = sys_os_call_dispatch(vm, op, args, module, span) {
+        return Ok(match result {
+            Ok(value) => value,
+            Err(e) => sys_err_value(e.kind, e.message, e.path),
+        });
     }
-    let grants = vm.fs_grants.0.load(Ordering::Relaxed);
+    let grants = vm.fs_grants.clone();
+    let mut stdio = |err: bool, text: &str| {
+        if err {
+            vm.host().eprint(text);
+        } else {
+            vm.host().print(text);
+        }
+    };
+    sys_call_native_values(op, args, &grants.0, &mut stdio, module, span)
+}
+
+/// Host-free entry for the WBC runtime to reuse the canonical native `Sys.*`
+/// table (filesystem, capabilities, server, cluster, cwd/exit/stdio). The
+/// caller owns the capability mask; OS clock/args/env queries remain on the
+/// separate `sys_os_call_values` entry.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sys_native_call_values(
+    op: &str,
+    args: &[Value],
+    grants: &std::sync::atomic::AtomicU8,
+) -> R<Value> {
+    if op == "Sys.Exec" {
+        return sys_exec(args, 0, Span::default());
+    }
+    if let Some(result) = sys_os_call_dispatch(&mut DefaultSysOs { args: None }, op, args, 0, Span::default()) {
+        return Ok(match result {
+            Ok(value) => value,
+            Err(e) => sys_err_value(e.kind, e.message, e.path),
+        });
+    }
+    let mut stdio = |err: bool, text: &str| {
+        use std::io::Write as _;
+        if err {
+            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = std::io::stderr().flush();
+        } else {
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            let _ = std::io::stdout().flush();
+        }
+    };
+    sys_call_native_values(op, args, grants, &mut stdio, 0, Span::default())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sys_call_native_values(
+    op: &str,
+    args: &[Value],
+    grants_atomic: &std::sync::atomic::AtomicU8,
+    stdio: &mut dyn FnMut(bool, &str),
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    let mut state = sys_state().lock().unwrap();
+    let grants = grants_atomic.load(Ordering::Relaxed);
     let arg_str = |i: usize| -> R<String> {
         as_str(&arg(args, i, module, span)?, module, span)
     };
@@ -6841,6 +7102,10 @@ fn sys_call_native<H: Host>(
                     }
                     .map_err(|e| map_io_err(&e, &link))?;
                 }
+                // Some Windows compatibility layers report success from
+                // CreateSymbolicLink without creating the reparse point; never
+                // claim success unless the link is observable via lstat.
+                fs::symlink_metadata(&link_path).map_err(|e| map_io_err(&e, &link))?;
                 Ok(sys_ok(JsonValue::Null))
             }
 
@@ -6898,9 +7163,9 @@ fn sys_call_native<H: Host>(
                     }
                 };
                 if op == "Sys.FsGrant" {
-                    vm.fs_grants.0.fetch_or(mask, Ordering::Relaxed);
+                    grants_atomic.fetch_or(mask, Ordering::Relaxed);
                 } else {
-                    vm.fs_grants.0.fetch_and(!mask, Ordering::Relaxed);
+                    grants_atomic.fetch_and(!mask, Ordering::Relaxed);
                 }
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -6922,40 +7187,6 @@ fn sys_call_native<H: Host>(
             }
 
             // ---- os -----------------------------------------------------------
-            "Sys.OsEnv" => {
-                let name = arg_str(0)?;
-                Ok(sys_ok(JsonValue::String(vm.host().env(&name).unwrap_or_default())))
-            }
-            "Sys.OsEnvAll" => {
-                let mut pairs = Vec::new();
-                for (k, v) in std::env::vars() {
-                    // Windows command processors pass drive directories as
-                    // =C:=... pseudo-variables. These are not user env keys.
-                    if k.is_empty() || k.contains('=') {
-                        continue;
-                    }
-                    pairs.push(JsonValue::Array(vec![
-                        JsonValue::String(k),
-                        JsonValue::String(v),
-                    ]));
-                }
-                Ok(sys_ok(JsonValue::Array(pairs)))
-            }
-            "Sys.OsArgs" => {
-                let args: Vec<JsonValue> = vm
-                    .host()
-                    .args()
-                    .into_iter()
-                    .map(JsonValue::String)
-                    .collect();
-                Ok(sys_ok(JsonValue::Array(args)))
-            }
-            "Sys.OsCwd" => {
-                let cwd = std::env::current_dir()
-                    .map(|p| canonical_root(&p).to_string_lossy().to_string())
-                    .unwrap_or_default();
-                Ok(sys_ok(JsonValue::String(cwd)))
-            }
             "Sys.OsSetCwd" => {
                 let input = arg_str(0)?;
                 let path = resolve(&state, &input, true)?;
@@ -6966,25 +7197,12 @@ fn sys_call_native<H: Host>(
                 let code = as_i64(&arg(args, 0, module, span)?, module, span)?;
                 std::process::exit(code as i32);
             }
-            "Sys.OsNowMs" => Ok(sys_ok(JsonValue::from(vm.host().now_ms()))),
-            "Sys.OsLocale" => {
-                let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
-                    .iter()
-                    .find_map(|k| std::env::var(k).ok())
-                    .unwrap_or_else(|| "C".to_string());
-                Ok(sys_ok(JsonValue::String(locale)))
-            }
             "Sys.OsStdioWrite" => {
                 let stream = arg_str(0)?;
                 let text = arg_str(1)?;
-                if stream == "stderr" {
-                    vm.host().eprint(&text);
-                } else {
-                    vm.host().print(&text);
-                }
+                stdio(stream == "stderr", &text);
                 Ok(sys_ok(JsonValue::Null))
             }
-            "Sys.OsPlatform" => Ok(sys_ok(JsonValue::String(std::env::consts::OS.to_string()))),
 
             // ---- threaded server (server domain) ---------------------------
             "Sys.ServerBind" => {
@@ -7210,6 +7428,16 @@ fn io_read_bytes<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    io_read_bytes_values(args, module, span)
+}
+
+/// Host-free core for `Io.ReadBytes`: used by both the interpreter builtin and
+/// the WBC runtime.
+pub(crate) fn io_read_bytes_values(
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let handle = io_handle_id(&arg(args, 0, module, span)?, module, span)?;
@@ -7242,6 +7470,16 @@ fn io_write_bytes<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    io_write_bytes_values(args, module, span)
+}
+
+/// Host-free core for `Io.WriteBytes`: used by both the interpreter builtin
+/// and the WBC runtime.
+pub(crate) fn io_write_bytes_values(
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let handle = io_handle_id(&arg(args, 0, module, span)?, module, span)?;
@@ -7265,6 +7503,23 @@ fn io_write_bytes<H: Host>(
         let _ = (args, module, span);
         Err(err(module, span, "`io.write_bytes` is not available in the WebAssembly runtime"))
     }
+}
+
+/// Default stdin line reader for the WBC runtime. Strips trailing `\r`/`\n`
+/// and returns an empty string at EOF or on an I/O error, matching the default
+/// `Host::read_line` behavior.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn io_read_line_default() -> String {
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => String::new(),
+        Ok(_) => line.trim_end_matches(['\r', '\n']).to_string(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn io_read_line_default() -> String {
+    String::new()
 }
 
 #[cfg(not(target_arch = "wasm32"))]

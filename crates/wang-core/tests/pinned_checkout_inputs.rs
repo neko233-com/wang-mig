@@ -9,8 +9,10 @@ use std::{
 };
 use wang_core::{
     driver::{build, SourceWatchSession},
+    hybrid::{build_lib2, Lib2Image},
     manifest::package_cache_dir,
-    wanglib, BufferHost, CheckedProject, Diagnostic, Vm,
+    wanglib::ArchiveTarget,
+    BufferHost, CheckedProject, Diagnostic, Vm,
 };
 
 const ORIGIN: &str = "local-w135-disconnected-origin";
@@ -136,14 +138,16 @@ fn run(program: std::sync::Arc<CheckedProject>) {
 
 fn publish(entry: &Path, archive: &Path) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let build = build(entry)?;
-    wanglib::pack(&build, Some(archive)).unwrap();
-    Ok(fs::read(archive).unwrap())
+    let (_image, bytes, _report) = build_lib2(&build, ArchiveTarget::Server)
+        .map_err(|message| vec![Diagnostic::error_plain(message)])?;
+    fs::write(archive, &bytes).unwrap();
+    Ok(bytes)
 }
 
 fn verified_publish(entry: &Path, archive: &Path) -> Vec<u8> {
     let bytes = publish(entry, archive).unwrap();
     run(build(entry).unwrap().program);
-    run(wanglib::open_bytes(&bytes).unwrap().program);
+    Lib2Image::decode(&bytes).expect("published WBC image must decode");
     bytes
 }
 
@@ -325,10 +329,10 @@ fn sibling_batch_witness(cache: &Path, app: &Path, entry: &Path, archive: &Path)
     // the manifest, lock, entry and one identical leaf blob get four reads.
     // The same graph previously required 19 queries and 19 blob reads.
     assert_eq!(commands, (3, 4));
-    wanglib::pack(&checked, Some(archive)).unwrap();
+    let (_image, previous, _report) = build_lib2(&checked, ArchiveTarget::Server).unwrap();
+    fs::write(archive, &previous).unwrap();
     run(checked.program);
-    let previous = fs::read(archive).unwrap();
-    run(wanglib::open_bytes(&previous).unwrap().program);
+    Lib2Image::decode(&previous).expect("published WBC image must decode");
 
     // A later identical-OID sibling still uses its own working bytes, and
     // a later load cannot reuse an earlier accepted disk observation.

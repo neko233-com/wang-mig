@@ -55,7 +55,7 @@ fn named_payload_enum_matches_source_rechecked_archive_and_win64_pe() {
     let scratch = Scratch(support::exclusive_temp_dir("named-payload-enum"));
     let root = &scratch.0;
     fs::write(root.join("main.wang"), FIXTURE).unwrap();
-    let archive = support::build_archive(root, "main.wang");
+    let archive = support::wbc_archive(root, "main.wang", "app.wanglib");
     let pe = native(root, "main.wang", "native");
     for (output, archived) in [
         (run_wang(root, &["run", "main.wang"]), false),
@@ -65,7 +65,7 @@ fn named_payload_enum_matches_source_rechecked_archive_and_win64_pe() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, EXPECTED);
         assert!(
-            support::app_stderr(&output.stderr, archived).is_empty(),
+            output.stderr.as_slice().is_empty(),
             "{output:?}"
         );
     }

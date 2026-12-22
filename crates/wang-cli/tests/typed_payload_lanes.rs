@@ -37,7 +37,7 @@ fn wang(root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
-fn bool_and_uint32_named_lanes_match_source_archive_and_actual_default_pe() {
+fn bool_and_uint32_named_lanes_match_wbc_archive_and_actual_default_pe() {
     let scratch = Scratch(support::exclusive_temp_dir("typed-payload-lanes"));
     let root = &scratch.0;
     let files = root.join("fixtures/b05-typed-payload-lanes");
@@ -45,7 +45,7 @@ fn bool_and_uint32_named_lanes_match_source_archive_and_actual_default_pe() {
     fs::write(root.join("main.wang"), MAIN).unwrap();
     fs::write(files.join("sensor.wang"), SENSOR).unwrap();
     fs::write(files.join("physics.wang"), PHYSICS).unwrap();
-    let archive = support::build_archive(root, "main.wang");
+    let archive = support::wbc_archive(root, "main.wang", "app.wanglib");
     let build = wang(root, &["build", "main.wang", "--no-plugins", "-o", "native"]);
     assert!(build.status.success(), "{build:?}");
     let native = root.join("native");
@@ -62,6 +62,6 @@ fn bool_and_uint32_named_lanes_match_source_archive_and_actual_default_pe() {
     ] {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, EXPECTED);
-        assert!(support::app_stderr(&output.stderr, archived).is_empty(), "{output:?}");
+        assert!(output.stderr.as_slice().is_empty(), "{output:?}");
     }
 }

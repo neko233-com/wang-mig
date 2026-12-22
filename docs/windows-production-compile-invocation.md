@@ -8,7 +8,7 @@ scripts/lib/windows-production-compile-invocation.psm1:
 
 - Candidate, Tree, Base, BaseTree: exact lowercase Git IDs for the new source
   and its approved clean physical baseline.
-- Scope: CLI or CLI_THEN_PROTECTED_EMBED. No inference from changed paths.
+- Scope: CLI. No inference from changed paths.
 - RawDeltaSha256: exact reviewed raw delta record for that source and baseline.
 - OwnerBindingSha256: the independently approved owner manifest, with explicit
   machine, clean physical checkout and tracking, held detached source, target
@@ -27,19 +27,16 @@ request as data. REVIEWED_OWNER_REQUIRED expressly remains a non-admission.
 
 ## Fixed owner mapping
 
-The only permitted ordinal role sequence is CLI or CLI then Embed:
+The only permitted ordinal role sequence is CLI:
 
 - cli: cargo check -p wang-cli --bin wang --locked --offline -j1 --message-format=json
-- embed: cargo check -p wang-embed --lib --features protected-app-v1 --locked --offline -j1 --message-format=json
 
 The later owner must re-prove the held machine, source, warm target, exclusive
-producer lease, original startup and per-role guards, exact tool role and
-bounded suspended-before-execution enrollment before resuming. Start Embed
-only after an admitted successful CLI exit, both EOFs and exact Job retirement.
-Any unknown, blocked or failed condition stops that request. Exact retirement
-of evidence-owned scratch remains a separate owner operation; no cache sweep,
-tests, product execution, link, tool install, network, or ref changes belong
-to this request.
+producer lease, original startup and role guards, exact tool role and bounded
+suspended-before-execution enrollment before resuming. Any unknown, blocked or
+failed condition stops that request. Exact retirement of evidence-owned scratch
+remains a separate owner operation; no cache sweep, tests, product execution,
+link, tool install, network, or ref changes belong to this request.
 
 The earlier successful production bank has pinned native inputs and observed
 role receipts, but no separately authenticated complete standalone owner

@@ -104,6 +104,15 @@ impl EmbedHost {
         }
     }
 
+    /// Pre-install check for the WBC static path list. Dynamic paths remain
+    /// checked per call by `resolve_fs_path`.
+    pub(crate) fn admit_static_paths(&self, paths: &[String]) -> Result<(), String> {
+        for path in paths {
+            self.resolve_fs_path(path)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn unbind(&mut self, name: &str) {
         self.registry.remove(name);
     }

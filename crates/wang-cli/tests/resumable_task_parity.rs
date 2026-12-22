@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+mod support;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -352,19 +354,18 @@ fn windows_checked_scoped_leaf_preserves_unproved_launch_and_target_guards() {
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 #[test]
-fn local_deadline_prologue_and_ready_result_agree_on_source_archive_and_pe() {
+fn local_deadline_prologue_and_ready_result_agree_on_wbc_archive_and_pe() {
     let source = include_str!("support/ResumableLocalDeadline.wang");
     let out = b"wave prologue\nframe activated\nwave prologue\ncooldown expired\nwave prologue\ninvalid cooldown stayed failed\n";
     verify_case(source, out, b"");
 
     let dir = Scratch::new();
     fs::write(dir.0.join("entry.wang"), source).unwrap();
-    let pack = wang(&dir.0, &["build-lib", "--format", "1", "entry.wang", "-o", "wave.wanglib"]);
-    assert!(pack.status.success(), "{pack:?}");
+    support::wbc_archive(&dir.0, "entry.wang", "wave.wanglib");
     let archive = wang(&dir.0, &["run", "wave.wanglib"]);
     assert_eq!(archive.status.code(), Some(0), "{archive:?}");
     assert_eq!(archive.stdout, out, "{archive:?}");
-    assert_eq!(archive.stderr, b"[wanglib] installed entry v0.1.0 (1 module(s), entry entry.wang)\n", "{archive:?}");
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]

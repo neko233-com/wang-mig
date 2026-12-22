@@ -17,7 +17,7 @@ wang build-lib .              -o build/app.wanglib
 |---|---|---|---|
 | `server` | native executable (`build`) | Cranelift, default mode | Headless workers and services |
 | `app` | native executable (`build`) | Cranelift; GUI subsystem for Windows x64 MSVC/GNU (native or cross host) | Applications |
-| `lib` | `.wanglib` (default format 2 = wanglib/2 hybrid AOT container; format 1 legacy source archive is deprecated) | Cranelift lowering + archive target `server` / `android` / `ios` | Business-code hot update |
+| `lib` | `.wanglib` (`wanglib/1` WBC container, `WANGWBC1`, runtime `wbc/1`) | Checked WBC lowering (`hybrid::build_lib2`) + archive target `server` / `android` / `ios`; `android`/`ios` require complete WBC lowering | Business-code hot update |
 
 `wang build-bin` accepts `--mode server|app` and records it in
 `wang.pack.json`. It has two backends, selected by `--backend native|vm`
@@ -28,8 +28,9 @@ wang build-lib .              -o build/app.wanglib
   in-tree PE linker from any host (macOS/Linux/Windows), with embedded
   freestanding Win64 COFF runtime objects. Other targets need a suitable toolchain.
   Cross builds require `--no-plugins`.
-- **vm** — legacy runtime + embedded `.wanglib` payload bundle (`target: "bin"`).
-  Zero toolchain; the program still runs on the interpreter.
+- **vm** — current `wang` runtime + embedded complete `WANGWBC1` executable image
+  bundle (`target: "bin"`). Zero native toolchain; the program runs on the WBC
+  runtime, and builds with unresolved WBC lowering fail (`E_WBC_INCOMPLETE`).
 
 `wang build` and `wang build --target native` force Cranelift for applications.
 Use `--no-plugins` to omit the plugin bootstrap. A bundled host alone is not
@@ -69,7 +70,7 @@ measure of how many modules remain in the linked executable.
 A `.wanglib` build writes `<name>.pack.json` with `"mode": "lib"` and a
 `"target"` such as `"wanglib-server"`. When `--target` names a native target,
 the sidecar also records `native_target` (canonical triple) and
-`target_layout: "wanglib/2-little-endian-target-neutral"`. The manifest is
+`target_layout: "wanglib/1-little-endian-target-neutral"`. The manifest is
 metadata only; it does not change runtime behavior.
 
 Cross-host Windows packaging (macOS or Linux host, no Windows SDK):
@@ -85,8 +86,8 @@ scripts/package-windows-cross.sh examples/Hello.wang build/windows-cross [window
 `scripts/package-windows-cross.sh` emits a BlackEngine consumer bundle:
 `bin/*.exe|obj|whm|wang.pack.json`, `wanglib/*.wanglib` + sidecar,
 `windows-cross.json`, and sorted `SHA256SUMS`. `build-bin`/`build --target`
-accept `windows` / `windows-gnu` or the full triples; `--format 1` is rejected
-for cross targets. Structural verification lives in
+accept `windows` / `windows-gnu` or the full triples; the removed `--format`
+selection is rejected. Structural verification lives in
 `crates/wang-cli/tests/cross_windows.rs` (both macOS and Linux hosts).
 
 ## Current boundaries
@@ -97,8 +98,12 @@ VM bundles use an exclusively created staging file in the destination directory.
 
 - `server` and `app` produce the same executable shape with different mode
   metadata. Selecting `app` does not link a native window or GPU host.
-- `lib` is source-interpreted. It is not a native static library and cannot hide
-  source from the archive.
+- `lib` is a `WANGWBC1` WBC container (bytecode, metadata, stackmaps, optional
+  program section, optional section 9 required capabilities, optional section 10
+  build-profile policy snapshot) executed by the WBC runtime. It is not a native static
+  library and not a source archive; `build-lib` does not emit the optional
+  diagnostic source section. Legacy `WANGLIB\x01/\x02` and `--format` are
+  rejected.
 - The vm bundle embeds the whole `wang` runtime beside the `.wanglib` payload,
   so its size tracks the runtime binary; it needs no compiler, linker or
   sibling runtime file at build or run time.
@@ -108,9 +113,9 @@ VM bundles use an exclusively created staging file in the destination directory.
   from macOS/Linux hosts without a target toolchain: structural checks pass on
   both hosts, and the cross PEs, Windows junction test, Windows-only hosted
   tests and `install.ps1` install/rollback were executed on real Windows
-  machines. `wanglib/2` source paths are root-relative `/` logical paths, so
-  the same source produces byte-identical `Hello.wanglib` on macOS and Linux
-  (golden SHA256 `712c7595...3236d`). Wine/Kiri were not run. Other
+  machines. `wanglib/1` module/export paths are root-relative `/` logical
+  paths, so the same source produces byte-identical `Hello.wanglib` on macOS and Linux
+  (golden SHA256 `2fbb6fe697a18f8c9d151df06f24af2f81194b202f7c984c6f58ddf6b89b1b91`). Wine/Kiri were not run. Other
   native targets still need the target toolchain. Packaging is self-contained;
   Linux release binaries must not depend on the target machine glibc or other
   system libraries. Static linking (for example through musl) is a packaging

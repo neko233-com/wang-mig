@@ -85,7 +85,7 @@ wang script scripts/WangSourceReport.script.wang -- crates/wang-core/stdlib
 | 原生 AOT 二进制 | `wang build app.wang --target native` 或 `wang build-bin app.wang --backend native` | Cranelift 机器码 + 小型 C 运行时 | 服务端、工具、原生应用 | `[implemented: 核心子集]` |
 | VM 自包含包 | `wang build-bin app.wang --backend vm` | Wang VM + 内嵌 `.wanglib` 负载 | 需要解释器的程序 | `[implemented]` |
 | Wasm bundle | `wang build app.wang --target wasm` | 内嵌 Wasm 运行时 | 浏览器 playground、Web 实验 | `[experimental: 可选，本轮不维护]` |
-| 热更模块 | `wang build-lib app.wang` | 默认 wanglib/2 混合 AOT 容器（`WANGLIB\x02`）；旧 `--format 1` 源码归档已废弃 | 业务热替换 | `[implemented]` |
+| 热更模块 | `wang build-lib app.wang` | WBC `wanglib/1` 容器（`WANGWBC1`，运行时 `wbc/1`）；已移除 `--format` 选择 | 业务热替换 | `[implemented]` |
 | AOT 宿主 + 热更插件 | `WANG_PLUGIN=room.wanglib app.exe` | 内嵌 `wang_host` 的 AOT 二进制 | 单文件发布 AOT、热更业务模块 | `[partial: 仅整模块替换]` |
 
 **Cranelift 是唯一的原生代码生成后端。** `wang build --target native` 直接生成目标文件并链接运行时。`wang build-bin` 还能选择打包策略：
@@ -381,7 +381,7 @@ tag、commit 或本地 `path`；验证未发布改动应使用本地路径。
 两套机制：
 
 1. **整工程 watch 热重载**：`wang run app.wang --watch` 文件变化后重建，在语句边界换入新 program；`hot var` 全局跨重载保留。
-2. **`.wanglib` 模块替换**：`wang build-lib` 默认写 wanglib/2 混合 AOT 容器（`WANGLIB\x02`）；旧源码归档仅保留为显式 `--format 1`（已废弃，带警告）。以替换语义装载时，卸载旧模块函数/类型，安装新模块，新代码完全接管；`hot var` 值保留。
+2. **`.wanglib` 模块替换**：`wang build-lib` 写 WBC `wanglib/1` 容器（`WANGWBC1`，运行时 `wbc/1`）。以替换语义装载时安装新的 WBC 代际，`hot var` 值保留。
 
 ```powershell
 wang run app.wang --watch
@@ -401,7 +401,7 @@ wang build app.wang --mode lib    -o build/app.wanglib
 
 - `server`：默认原生构建；Windows 使用控制台子系统。
 - `app`：Windows x64 MSVC 本机原生构建使用 GUI 子系统，不打开控制台。仍执行 Wang 的 `main`，不附加窗口或 GPU 宿主。
-- `lib`：输出 `.wanglib` 热更归档（默认 format 2 = wanglib/2 混合 AOT；format 1 源码归档已废弃）。
+- `lib`：输出 `.wanglib` 热更归档（默认 format 2 = wanglib/1 混合 AOT；format 1 源码归档已废弃）。
 
 每次 native/Wasm 构建写 `wang.pack.json`；`.wanglib` 写 `<stem>.pack.json`，包含 package、mode、target、source_files、entry_module。
 

@@ -154,6 +154,27 @@ pub(crate) fn register_program<'a>(
     }).as_ref()
 }
 
+fn register_entry_program<'a>(
+    project: &CheckedProject, function: &'a FnDef,
+) -> Option<&'a super::register::Program> {
+    function.statements.0.registers.get_or_init(|| {
+        let body = executable_body(project, function).ok().flatten()?;
+        super::register::compile_entry(project, function, body)
+    }).as_ref()
+}
+
+/// Entry variant used only by executable WBC bundles; ordinary builds keep main AOT-only.
+pub(crate) fn checked_scalar_register_graph_entry<'a>(
+    project: &'a CheckedProject,
+    function: &FnDef,
+) -> Option<super::register::ScalarRegisterGraph<'a>> {
+    let current = project.functions.get(&function.key)?;
+    if !function.statements.same_cache(&current.statements) {
+        return None;
+    }
+    register_entry_program(project, current).map(super::register::ScalarRegisterGraph::new)
+}
+
 /// Internal backend view: do not attach a graph from another checked body.
 #[doc(hidden)]
 pub fn checked_scalar_register_graph<'a>(

@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use wang_core::{driver::build_sources, wanglib, BufferHost, CheckedProject, Diagnostic, Vm};
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Diagnostic, Vm};
 
 const CODE: &str = "E_CHANNEL_PAYLOAD_TYPE";
 const DIRECT: &str = r#"
@@ -18,17 +18,6 @@ fn checked(source: &str) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_sources("main.wang", &[("main.wang".into(), source.into())])
 }
 
-fn archive(source: &str) -> Vec<u8> {
-    let header = serde_json::json!({
-        "format": "wanglib/1", "abi": wanglib::ABI_VERSION,
-        "name": "channel-proof", "version": "1", "entry": "main.wang",
-        "files": [{"name": "main.wang", "source": source}],
-    });
-    let mut bytes = b"WANGLIB\x01".to_vec();
-    bytes.extend(serde_json::to_vec(&header).unwrap());
-    bytes
-}
-
 fn rejects_at(source: &str, operand: &str) {
     let issues = checked(source).expect_err(source);
     let issue = issues
@@ -42,13 +31,14 @@ fn rejects_at(source: &str, operand: &str) {
 
 #[test]
 fn concrete_channel_cannot_receive_an_unresolved_generic_write() {
-    rejects_at(DIRECT, "value");
-    let archive_error = wanglib::open_bytes(&archive(DIRECT)).err().unwrap();
+    let issues = checked(DIRECT).unwrap_err();
+    let rendered = wang_core::render_diagnostics(&issues);
     assert!(
-        archive_error.contains("cannot prove channel send payload is `bool`")
-            && archive_error.contains("main.wang"),
-        "{archive_error}",
+        rendered.contains("cannot prove channel send payload is `bool`")
+            && rendered.contains("main.wang"),
+        "{rendered}",
     );
+    rejects_at(DIRECT, "value");
     for method in ["Send", "SendBlocking", "TrySend"] {
         let source =
             format!("fn inject<T>(ch: Channel<bool>, payload: T) {{ ch.{method}(payload); }}");
@@ -80,7 +70,7 @@ fn match_helper_and_containers_cannot_hide_the_unresolved_payload() {
 #[test]
 fn proven_payloads_and_intentional_vm_erasure_remain_available() {
     let source = include_str!("../../../tests/ChannelCheckedIngress.test.wang");
-    let project = wanglib::open_bytes(&archive(source)).ok().unwrap().program;
+    let project = checked(source).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     vm.run().unwrap();

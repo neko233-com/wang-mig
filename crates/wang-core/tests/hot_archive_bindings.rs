@@ -1,16 +1,8 @@
-//! Source projects and cold images, no watcher or child processes.
-use std::{
-    fs,
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
-    },
-};
+//! Virtual project sources and checked package bindings, no watcher or child processes.
+use std::{collections::HashMap, sync::Arc};
 
 use wang_core::{
-    driver::{build, build_sources_with_links},
-    wanglib::{encode_for, open_bytes},
+    driver::build_sources_with_links,
     BufferHost, CheckedProject, Vm,
 };
 
@@ -22,79 +14,96 @@ fn initialize() -> int { Io.Println("candidate"); return 0; }
 var marker: int = initialize();
 "#;
 
-struct Sources(PathBuf);
-
-impl Drop for Sources {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn archive(main: &str, marked: bool, extra: &str) -> Arc<CheckedProject> {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "wang-hot-bindings-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).unwrap();
-    let src = Sources(dir);
-    let write = |file: &str, contents: &str| {
-        let path = src.0.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, contents).unwrap();
-    };
-    write(
-        "app/wang.toml",
-        r#"[package]
-name = "binding-app"
-entry = "main.wang"
-[dependencies]
-red = { path = "../red" }
-blue = { path = "../blue" }
-second_red = { path = "../red" }
-"#,
-    );
-    write("app/main.wang", main);
-    write(
-        "app/deps/pkg0/main.wang",
-        "hot var n: int = 400; pub fn tick() { n += 1; Io.Println(n); }",
-    );
-    for (name, n, phase) in [("red", 10, 7), ("blue", 80, 9)] {
-        write(
-            &format!("{name}/wang.toml"),
-            &format!("[package]\nname = \"{name}\"\nentry = \"main.wang\"\n"),
-        );
-        write(
-            &format!("{name}/main.wang"),
-            &format!(
-                r#"import "state.wang" as data;
+fn package_sources(root: &str, n: i32, phase: i32, marked: bool, extra: &str) -> (String, String) {
+    let main = format!(
+        r#"import "state.wang" as data;
 hot var n: int = {n};
 pub fn tick() {{ n += 1; Io.Println(n); data.show(); }}"#
-            ),
-        );
-        let mut state = if marked {
-            format!(
-                r#"@WangSchema(id = "count.{name}", version = 1)
+    );
+    let mut state = if marked {
+        format!(
+            r#"@WangSchema(id = "count.{root}", version = 1)
 class Score {{ @WangField(id = 1) points: int; }}
 enum Phase {{ Ready = {phase} }}
 hot var score: Score = new Score {{ points: {n} }};
 hot var step: Phase = Phase.Ready;
 pub fn show() {{ score.points += 2; Io.Println(score.points); Io.Println(step); }}"#
-            )
-        } else {
-            "pub fn show() {}".to_owned()
-        };
-        if name == "red" {
-            state.push_str(extra);
-        }
-        write(&format!("{name}/state.wang"), &state);
+        )
+    } else {
+        "pub fn show() {}".to_owned()
+    };
+    if root == "red" {
+        state.push_str(extra);
     }
-    let bytes = encode_for(&build(&src.0.join("app")).unwrap(), "server").unwrap();
-    let removed = src.0.clone();
-    drop(src);
-    assert!(!removed.try_exists().unwrap());
-    open_bytes(&bytes).unwrap().program
+    (main, state)
+}
+
+fn package_order(main: &str) -> Vec<&str> {
+    let bytes = main.as_bytes();
+    let mut names = Vec::new();
+    let mut cursor = 0usize;
+    while let Some(offset) = main[cursor..].find("import ") {
+        let mut p = cursor + offset + "import ".len();
+        while p < bytes.len() && bytes[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p < bytes.len() && bytes[p] == b'"' {
+            cursor = p + 1;
+            continue;
+        }
+        let start = p;
+        while p < bytes.len() && (bytes[p].is_ascii_alphanumeric() || bytes[p] == b'_') {
+            p += 1;
+        }
+        let name = &main[start..p];
+        if !name.is_empty() {
+            names.push(name);
+        }
+        cursor = p.max(cursor + offset + "import ".len());
+    }
+    names
+}
+
+fn archive(main: &str, marked: bool, extra: &str) -> Arc<CheckedProject> {
+    let mut files: Vec<(String, String)> = vec![("main.wang".into(), main.into())];
+    let mut links: HashMap<(String, String), String> = HashMap::new();
+    let mut reserved = std::collections::BTreeSet::new();
+    if main.contains("\"deps/pkg0/main.wang\"") {
+        reserved.insert("pkg0".to_string());
+        files.push((
+            "deps/pkg0/main.wang".into(),
+            "hot var n: int = 400; pub fn tick() { n += 1; Io.Println(n); }".into(),
+        ));
+    }
+    let mut next = 0usize;
+    let mut root_slots: HashMap<&str, String> = HashMap::new();
+    for name in package_order(main) {
+        let root = match name {
+            "red" | "second_red" => "red",
+            "blue" => "blue",
+            _ => continue,
+        };
+        if !root_slots.contains_key(root) {
+            let slot = loop {
+                let folder = format!("pkg{next}");
+                next += 1;
+                if !reserved.contains(&folder) {
+                    break format!("deps/{folder}");
+                }
+            };
+            let (n, phase) = if root == "red" { (10, 7) } else { (80, 9) };
+            let (module_main, state) = package_sources(root, n, phase, marked, extra);
+            files.push((format!("{slot}/main.wang"), module_main));
+            files.push((format!("{slot}/state.wang"), state));
+            root_slots.insert(root, slot);
+        }
+        let slot = root_slots[root].clone();
+        links.insert(
+            ("main.wang".to_string(), name.to_string()),
+            format!("{slot}/main.wang"),
+        );
+    }
+    build_sources_with_links("main.wang", &files, &links).unwrap()
 }
 
 fn output(vm: &mut Vm<BufferHost>, expected: &str) {

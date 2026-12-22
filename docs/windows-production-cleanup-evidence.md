@@ -23,10 +23,10 @@ role must match its independently approved path inside the known wang-cli build
 subtree and embed that same stock path. Distinct directory and executable
 fingerprints are allowed. Unknown layouts HOLD instead of guessing.
 
-The fixed v1 scope is a detached Windows production metadata bank: successful
-stock CLI and protected-app-v1 Embed cargo check, in that order, exact retired
-Jobs (including only an independently qualified CLI VCTIP tail, if present),
-and all three previous linked images held unchanged. A failed or partial bank
+The fixed v1 scope is a detached Windows production metadata bank: a successful
+stock CLI cargo check, exact retired Jobs (including only an independently
+qualified CLI VCTIP tail, if present), and all three previous linked images held
+unchanged. A failed or partial bank
 falls outside this comparator; use the original owner procedure. The aggregate does not prove argv or chronology; the module does not load child
 receipts. These remain the owner's responsibility.
 
@@ -45,13 +45,13 @@ It is not a user-input format. Supply these exact fields:
   canonical ordinary DOS paths. The first two parents and warm target must be
   disjoint; worktree and bank are exact direct children of their respective
   parents. ntfs_volume: the fixed drive's uppercase eight-hex volume serial.
-- directory_ids: worktree, bank, tmp, empty_hooks, cli_receipts, embed_receipts:
+- directory_ids: worktree, bank, tmp, empty_hooks, cli_receipts:
   original full uppercase 32-hex NTFS IDs, re-read under the owner. Directory
   and protected-file IDs use the respective existing owner formats; do not
   truncate or translate the directory IDs.
 - absent_pids: the exact retired Cargo roots plus the qualified auxiliary, if
-  present. terminal_roles: cli and embed each have job_sha, receipt_sha and
-  terminal_class (natural, or qualified_owned_vctip_only for CLI only).
+  present. terminal_roles: cli has job_sha, receipt_sha and terminal_class
+  (natural, or qualified_owned_vctip_only for CLI).
   protected_images: stock, refactor_rename and internal_package_workspace
   each have the independently re-held sha, id and bytes from the previous
   linked images.

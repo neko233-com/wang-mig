@@ -96,7 +96,7 @@ pwsh -NoProfile -File ".\selfhost\gates\collector_logging.ps1"
 golden case, `stage1 (Rust-hosted) == stage2 (native AOT) == host == expected`,
 then re-runs the meta case for stage-3 identity. `collector_logging.ps1` runs a
 real pinned-clock logging fixture in both backends and byte-compares SHA256,
-plus repeated `gc.wang` runs.
+plus repeated `MemoryModel.wang` runs.
 
 ## Golden corpus
 

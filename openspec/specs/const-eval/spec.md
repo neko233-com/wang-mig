@@ -20,7 +20,7 @@ The checker MUST enforce a bare `@ConstEval` on an ordinary named, synchronous, 
 
 ### Requirement: CE2-shared-required-result — One checked result at both return paths
 
-Successful evaluation MUST yield the checked scalar consumed by both the VM and Cranelift during the existing return instruction. Original source and dependencies remain available; ordinary control boundaries keep their meaning. A source archive MUST recheck the declaration instead of loading a trusted cached result.
+Successful evaluation MUST yield the checked scalar consumed by both the VM and Cranelift during the existing return instruction. Original source and dependencies remain available; ordinary control boundaries keep their meaning. Checks and WBC/lowering builds MUST recompute the declaration from checked source instead of loading a trusted cached result; the WBC container carries only the checked/lowered result, and legacy source archives are removed.
 
 #### Scenario: The required call body needs no runtime helper
 - **WHEN** a valid marked return calls an ordinary supported arithmetic helper with known arguments

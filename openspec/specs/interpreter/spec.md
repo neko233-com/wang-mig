@@ -138,7 +138,7 @@ VM MUST 只经 `Host` trait 接触外部世界：`print`、`eprint`、`now_ms`�
 The repository MUST supply an opt-in Windows x64 probe that reads the requested BlackEngine checkout and uses only the published Embed ABI to run the archive's real base-player entries. It MUST not change the consumer checkout or rely on generated C++ or compiler-private layouts. This evidence does not cover actual BlackEngine packaging, project gameplay, graphics or successful state migration.
 
 #### Scenario: An independent host consumes the real Windows base-player entry
-- **WHEN** the current Wang CLI builds the real `src/windows_player.wang` into a source archive and an independently compiled Windows host loads it with the matching Embed DLL
+- **WHEN** the current Wang CLI builds the real `src/windows_player.wang` into a `WANGWBC1` WBC archive and an independently compiled Windows host loads it with the matching Embed DLL
 - **THEN** the host verifies opaque class calls and lifetime, integer transitions, float presentation time, and a bounded geometry sequence
 - **AND** rejection of a damaged archive does not stop the installed code from updating its existing class state
 
@@ -160,7 +160,7 @@ A Windows x64 opt-in consuming probe MUST compile the consumer's unmodified WGL 
 
 ### Requirement: R12-windows-consumer-cooked-player — Independent cooked-player executable evidence
 
-An opt-in Windows x64 consuming probe MUST package its own gameplay source archive and actual scene/texture resources into a standalone native host EXE built against the existing Wang Embed ABI. It MUST exercise the unmodified BlackEngine WGL and keyboard emitters on a hidden surface. Only the EXE and matching Wang DLL may be required in the execution directory; the proof does not cover the production installer, updater, visible interaction, save migration or other render backends.
+An opt-in Windows x64 consuming probe MUST package its own gameplay WBC archive (`WANGWBC1`) and actual scene/texture resources into a standalone native host EXE built against the existing Wang Embed ABI. It MUST exercise the unmodified BlackEngine WGL and keyboard emitters on a hidden surface. Only the EXE and matching Wang DLL may be required in the execution directory; the proof does not cover the production installer, updater, visible interaction, save migration or other render backends.
 
 #### Scenario: A hidden cooked player runs on its own embedded resources
 

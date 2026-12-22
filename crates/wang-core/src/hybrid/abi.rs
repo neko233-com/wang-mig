@@ -15,6 +15,9 @@ use sha2::{Digest, Sha256};
 
 /// WyABI 版本。任何布局 / 调用约定变化都必须递增，并与 `wanglib/2` 头里的值比对。
 pub const WY_ABI_VERSION: u32 = 1;
+
+/// 内建 `string` 引用类型的 WangMeta 句柄（保留高地址，避免与模块/类句柄冲突）。
+pub const STRING_TYPE_HANDLE: TypeHandle = TypeHandle(u32::MAX - 1);
 /// 通用寄存器实参槽数量（公共下限）。
 pub const GPR_ARG_SLOTS: usize = 4;
 /// 浮点寄存器实参槽数量（公共下限）。
@@ -111,7 +114,7 @@ impl AbiScalar {
 }
 
 /// WyABI 视角的参数 / 返回类型。`Ref` 是 AOT 侧原生引用或 VM 侧对象引用，
-/// 两者都是 8 字节，但跨 GC 边界存放时必须进 [`HandleTable`]。
+/// 两者都是 8 字节，但跨 AOT/VM 边界存放时必须进 [`HandleTable`]。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AbiType {
     Void,
@@ -469,8 +472,8 @@ impl MethodTable {
     }
 }
 
-/// 代际句柄：低 32 位槽下标，高 32 位代际。VM 帧与跨 AOT/VM 存活的引用一律以它表示，
-/// GC 根扫描只需遍历句柄表，不依赖机器栈上的精确引用图。
+/// 代际句柄：低 32 位槽下标，高 32 位代际。VM 帧与跨 AOT/VM 存活的引用一律以它表示；
+/// 引用生命周期由所有权/引用计数与显式释放管理，不依赖收集器扫描机器栈。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Handle(u64);
 
@@ -493,11 +496,10 @@ struct HandleSlot {
     value: usize,
     ty: TypeHandle,
     occupied: bool,
-    marked: bool,
 }
 
-/// 代际句柄表：GC 的根集合 + 跨边界引用存放处。
-/// 槽位复用时代际递增，旧句柄自动失效（ABA 防护）。
+/// 代际句柄表：跨 AOT/VM 边界引用存放处。
+/// 槽位复用时代际递增，旧句柄自动失效（ABA 防护）；没有收集器扫描或自动回收。
 #[derive(Default)]
 pub struct HandleTable {
     slots: Vec<HandleSlot>,
@@ -518,7 +520,6 @@ impl HandleTable {
             slot.value = value;
             slot.ty = ty;
             slot.occupied = true;
-            slot.marked = false;
             return Handle::pack(index, slot.generation);
         }
         let index = self.slots.len() as u32;
@@ -527,7 +528,6 @@ impl HandleTable {
             value,
             ty,
             occupied: true,
-            marked: false,
         });
         Handle::pack(index, 1)
     }
@@ -556,7 +556,6 @@ impl HandleTable {
             return false;
         }
         slot.occupied = false;
-        slot.marked = false;
         slot.value = 0;
         let index = handle.index();
         self.free.push(index);
@@ -568,50 +567,6 @@ impl HandleTable {
         self.live
     }
 
-    /// 开始一轮 GC：清空所有标记。
-    pub fn begin_gc(&mut self) {
-        for slot in &mut self.slots {
-            slot.marked = false;
-        }
-    }
-
-    /// 标记一个根。句柄失效时返回 false。
-    pub fn mark(&mut self, handle: Handle) -> bool {
-        let Some(slot) = self.slots.get_mut(handle.index() as usize) else {
-            return false;
-        };
-        if !slot.occupied || slot.generation != handle.generation() {
-            return false;
-        }
-        slot.marked = true;
-        true
-    }
-
-    /// 回收未标记槽位，返回回收数量。
-    pub fn sweep(&mut self) -> usize {
-        let mut removed = 0;
-        for index in 0..self.slots.len() {
-            let slot = &mut self.slots[index];
-            if slot.occupied && !slot.marked {
-                slot.occupied = false;
-                slot.value = 0;
-                self.free.push(index as u32);
-                self.live -= 1;
-                removed += 1;
-            }
-        }
-        removed
-    }
-
-    /// 当前全部存活句柄（供 GC 遍历根）。
-    pub fn live_handles(&self) -> Vec<Handle> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.occupied)
-            .map(|(i, s)| Handle::pack(i as u32, s.generation))
-            .collect()
-    }
 }
 
 fn next_generation(current: u32) -> u32 {
@@ -722,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn handle_table_generation_prevents_aba_and_sweeps_unmarked() {
+    fn handle_table_generation_prevents_aba_and_reuses_slots() {
         let mut t = HandleTable::new();
         let a = t.insert(0x100, TypeHandle(7));
         let b = t.insert(0x200, TypeHandle(8));
@@ -741,11 +696,10 @@ mod tests {
         assert_eq!(t.get(c), Some(0x300));
         assert_eq!(t.type_of(c), Some(TypeHandle(9)));
 
-        t.begin_gc();
-        assert!(t.mark(c));
-        assert!(!t.mark(a));
-        assert_eq!(t.sweep(), 1); // b 未标记被回收
-        assert_eq!(t.live(), 1);
-        assert_eq!(t.live_handles(), vec![c]);
+        assert!(t.remove(b));
+        assert!(t.remove(c));
+        assert_eq!(t.live(), 0);
+        assert_eq!(t.get(b), None);
+        assert_eq!(t.get(c), None);
     }
 }

@@ -12,7 +12,7 @@
 
 2026-12-13，Windows x64 原生测试：`fs.normalize` 使用沙箱路径解析；`fs.join` 从根拼接相对路径并消解点段，末尾的 `..` 不留下多余分隔符；`io.read` 与 `Reader.read_chunk` 的请求上限均截到 1–1,048,576 字节。修改 `runtime_types.c` 后，先用 `pwsh -NoProfile -File scripts/build-aot-runtime.ps1 -Force` 重建对象，再重新编译 CLI 后验证。
 
-> 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（运行时 + 内嵌 `.wanglib` 载荷，解释执行）。后端由 `--backend native|vm` 选择，默认 `native`。
+> 状态：**[implemented: core subset]**。`wang build-bin` 有两条互斥后端：**native**（Cranelift 发射目标文件 + 链接原生可执行文件）与 **vm**（当前运行时 + 内嵌 `WANGWBC1` 载荷，WBC 解释执行；要求完整 WBC lowering）。后端由 `--backend native|vm` 选择，默认 `native`。
 >
 > `wang build` 与 `wang build --target native` 的 server/app 模式只走 Cranelift，不走 `auto` 降级。旧源码导出已删除，见[迁移说明及 BlackEngine 风险](aot.md#consumers)。
 
@@ -20,7 +20,7 @@
 
 | 维度 | native 后端（Cranelift AOT） | vm 后端（自包含 bundle） |
 |---|---|---|
-| 产物 | 单文件原生可执行文件 | 当前 `wang` 运行时副本 + 尾部 `.wanglib` 载荷 + 固定 trailer |
+| 产物 | 单文件原生可执行文件 | 当前 `wang` 运行时副本 + 尾部 `WANGWBC1` 载荷 + `WANGBIN\x01` 固定 trailer |
 | 执行方式 | 机器码直跑，无解释器 | 启动时读 trailer，负载交给内置 VM 解释执行 |
 | 工具链依赖 | Windows x64（MSVC/GNU）本机与跨宿主自链接 PE 均用内置目标文件与 in-tree 链接器；其余平台依赖目标工具链（MSVC、`cc` / `$CC` 或 `TARGET_CC`） | **零工具链**：不调用编译器、链接器，不依赖同目录运行时文件；读取 `current_exe()` |
 | 语言覆盖 | 本文 3.1 子集；3.2 特性构建期报错 | 完整语言面（与解释器一致） |
@@ -40,7 +40,7 @@ Go 式 AOT 的核心不是“把源码塞进可执行文件”，而是：
 - 可以用目标三元组交叉编译；
 - 构建缓存只保留可复用的目标文件，不反复编译运行时。
 
-旧的 `build-bin` 是 “wang 运行时 + 尾部 `.wanglib`”：启动时读 trailer，把负载交给 VM。它打包快、语言覆盖完整，但不是 AOT，内存和启动成本都是解释器成本。
+显式 `build-bin --backend vm` 是 “wang 运行时 + 尾部 `WANGWBC1` WBC 镜像”：启动时读 trailer，把负载交给 WBC/VM。它打包快，但要求完整 WBC lowering（存在未降低/跳过函数时以 `E_WBC_INCOMPLETE` 失败）；不是 AOT，内存和启动成本都是解释器成本。
 
 Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / ELF / Mach-O 目标文件，再链接一个小型 C 运行时。不经过 C++ 代码生成。
 
@@ -358,7 +358,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 5. 调 `wang_host_run_watch`（默认）或 `wang_host_run`（`WANG_PLUGIN_ONCE`）。
 6. 宿主返回值 `>= 0` 时作为进程退出码，不再执行 AOT `main`。
 
-The native C host installs the checked ABI2 archive and its baked module policy together. In watch mode, a replacement can retain or narrow the live policy; adding an unused permission or dropping a live ceiling is rejected before initialization. If a candidate fails, the current program, hot state, and policy stay in service. This is separate from the Rust owner API and does not confer worker shutdown or DLL unload authority.
+`wang_host_run[_watch]` accepts only `WANGWBC1` containers and rejects legacy `WANGLIB\x01/\x02` before install. In watch mode `WbcArchiveWatch` validates changed bytes and the VM binds/rebinds method slots in the same process, preserving compatible `hot var` values by module/name/type; a rejected candidate leaves the installed generation and hot state serving. `WANGWBC1` containers carry required capability metadata (section 9 `required_capabilities`) and an optional build-profile policy snapshot (section 10 `SECTION_POLICY`, `Lib2Image.policy`), enforced by the VM when `allowed_modules` is set or the archive carries a non-default policy and by Embed before install; `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` and the C session ABI `wang_host_session_create_with_modules` (default `wang_host_session_create` stays unrestricted) enforce a module allow-list against `required_capabilities` before install (denied returns 3, invalid list returns 1; `wang_host_run[_watch]` without a list stays unrestricted). The archive records the selected profile name in section 11 and reports it in `module <X> not allowed by profile <Y>` archive-policy denials, but it does not carry a static path list, and the generic host/Embed WBC path does not yet enforce host-role target admission (signed `hybrid::update` does enforce exact target/ABI/rollback). This is separate from the Rust owner API and does not confer worker shutdown or DLL unload authority.
 
 `--no-plugins` 会：
 
@@ -371,7 +371,7 @@ The native C host installs the checked ABI2 archive and its baked module policy 
 
 ### 5.1 插件边界
 
-`.wanglib` 的默认 format 2（`wanglib/2`）是混合 AOT 容器（`WANGLIB\x02`，含 Cranelift 镜像与 WyABI 入口），由支持 wanglib/2 的宿主装载并热替换；旧 `--format 1` 源码归档仅用于兼容解释执行宿主，已废弃。无论哪种归档都不能替换已经编译进宿主的 AOT 函数体。当前插件机制是“AOT 宿主 + 可热更的业务模块”，不是宿主函数级原生热补丁；模块级跨代热替换由 wanglib/2 宿主侧代际分派与 GC 生命周期 API 承载。
+`.wanglib` 是 WBC `wanglib/1` 容器（`WANGWBC1`，运行时 `wbc/1`），由 WBC 宿主装载并整代替换；旧 `WANGLIB\x01/\x02` 与 `--format` 选择已移除。当前插件机制是“AOT 宿主 + 可热更的 WBC 业务模块”，不是宿主函数级原生热补丁；模块级跨代热替换由 `HybridRegistry` 方法表代际改绑与宿主生命周期 API 承载。
 
 iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；桌面/服务端可以在此之上再加 DLL/SO。
 
@@ -448,7 +448,7 @@ Windows x64 MSVC/GNU 目标（本机或 macOS/Linux 交叉宿主）默认用内�
 
 | 目标 | Cranelift 目标文件 | 正式链接路径与验收边界 |
 |---|---|---|
-| Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证并在 Windows 真机实跑（Hello/GUI/SIMD/Net 等 7 例 EXIT=0）；Wine/Kiri 未实跑。 |
+| Windows x64 | COFF | 本机与 macOS/Linux 宿主均默认内置 PE32+ 链接器（MSVC/GNU），显式 `WANG_AOT_CC=1` 使用托管工具链；跨宿主产物已结构验证并在 Windows 真机实跑（Hello/GUI/SIMD/Net 等 7 例 EXIT=0）；Kiri Windows（Wine）已实跑全量 Wang 测试与 symlink 越界拒绝探针。 |
 | Windows ARM64 | COFF | 不使用内置链接器；所需 ARM64 工具链和实机验证另计。 |
 | Linux x86_64 gnu / musl | ELF64 | 托管 C 工具链链接；`cross_posix` 集成测试在 Linux 宿主构建并执行 gnu/musl 产物，Kiri 本地 CI 另查静态属性与真实执行。 |
 | Linux aarch64-musl | ELF64 | 托管 C 工具链静态链接；需要 aarch64 交叉工具链和独立运行证据，当前宿主未配置。 |

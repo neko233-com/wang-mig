@@ -1,5 +1,8 @@
 #![cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
 
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -64,7 +67,7 @@ fn default_pe(dir: &Path, file: &str, output: &str) -> PathBuf {
 }
 
 #[test]
-fn physical_source_archive_and_win64_pe_match_for_packed_rows() {
+fn physical_wbc_archive_and_win64_pe_match_for_packed_rows() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(dir.join("main.wang"), FIXTURE).unwrap();
@@ -83,8 +86,7 @@ fn physical_source_archive_and_win64_pe_match_for_packed_rows() {
     assert_eq!(vm.stdout, b"129\n");
     assert!(vm.stderr.is_empty(), "{vm:?}");
 
-    let pack = wang(dir, &["build-lib", "--format", "1", "main.wang", "-o", "packed.wanglib"]);
-    assert!(pack.status.success(), "{pack:?}");
+    support::wbc_archive(dir, "main.wang", "packed.wanglib");
     let archive = wang(dir, &["run", "packed.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, vm.stdout);
@@ -164,11 +166,7 @@ fn checked_row_replacement_physical_vm_archive_and_pe_match() {
     assert_eq!(point["align"], 4);
     assert_eq!(point["fields"][0]["offset"], 0);
     assert_eq!(point["fields"][1]["offset"], 8);
-    let build = wang(
-        dir,
-        &["build-lib", "--format", "1", "main.wang", "-o", "replacement.wanglib"],
-    );
-    assert!(build.status.success(), "{build:?}");
+    support::wbc_archive(dir, "main.wang", "replacement.wanglib");
     let native = default_pe(dir, "main.wang", "native");
     for output in [
         wang(dir, &["run", "main.wang"]),
@@ -181,10 +179,7 @@ fn checked_row_replacement_physical_vm_archive_and_pe_match() {
     let archive = wang(dir, &["run", "replacement.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, b"1212\n");
-    assert!(
-        String::from_utf8_lossy(&archive.stderr).starts_with("[wanglib] installed "),
-        "{archive:?}"
-    );
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 
     // The exact same replacement and assertions run; only stdout formatting is removed.
     let cost = MUTABLE.replace("    Io.Println(trace);\n", "");

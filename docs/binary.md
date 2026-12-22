@@ -125,6 +125,6 @@ fn main() {
 
 窗口参数为 `int32`，按字节使用半开区间 `[offset, offset + count)`。先验证整个窗口再读；不切片、不复制载荷、不修改缓冲。第十字节的溢出规则只在该字节属于窗口时生效。返回的 `size` 仍相对当前偏移；旧入口仍读取到缓冲末尾。
 
-实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/StockDelta.wang)。窗口入口的解释器、冷包和 Win64 证据待单次定向验收。
+实现只用 Wang 和 Bytes、Panic 等原语，不依赖套接字或 framing。分块与限额策略见 [framing](framing.md)，实用示例见[库存变动](../examples/StockDelta.wang)。窗口入口的解释器、WBC 归档与 Win64 证据待单次定向验收。
 
 测试入口：`crates/wang-core/stdlib/tests/Binary.test.wang`，负例见 `crates/wang-core/tests/language.rs`。

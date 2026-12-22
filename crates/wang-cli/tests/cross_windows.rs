@@ -2,7 +2,7 @@
 //!
 //! Runs the real `wang` binary on macOS/Linux (and Windows) to produce a
 //! Windows x86-64 PE, a relocatable COFF object, hybrid metadata and a
-//! wanglib/2 archive without any Windows host SDK. The assertions inspect
+//! wanglib/1 WBC archive without any Windows host SDK. The assertions inspect
 //! PE/COFF structure, symbols, relocations, imports, NOBITS-style `.data`
 //! tails, SHA-256 reproducibility and the two Windows-only code paths that
 //! used to be gated to a Windows test host (CreateSymbolicLinkA and Win64
@@ -267,7 +267,7 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     assert_pe_sections_valid(&app_bytes, &app_pe, IMAGE_SUBSYSTEM_WINDOWS_GUI);
     assert_pe_imports_only_kernel32_and(&app_pe, &[b"ExitProcess"]);
 
-    // 5. wanglib/2 is target-neutral little-endian and records the requested
+    // 5. wanglib/1 WBC is target-neutral little-endian and records the requested
     //    native target in the sidecar without changing archive bytes.
     wang(
         &root,
@@ -283,8 +283,8 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
         ],
     );
     let (lib_bytes, _) = read_sha(&out_lib, "Hello.wanglib");
-    assert_eq!(&lib_bytes[..8], b"WANGLIB\x02");
-    let image = wang_core::hybrid::Lib2Image::decode(&lib_bytes).expect("wanglib/2 decodes");
+    assert_eq!(&lib_bytes[..8], b"WANGWBC1");
+    let image = wang_core::hybrid::Lib2Image::decode(&lib_bytes).expect("wanglib/1 WBC decodes");
     assert_eq!(image.target.tag(), "server");
     assert!(
         image.image.types.iter().any(|ty| ty.name == "Hello.wang"),
@@ -300,23 +300,24 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     // Golden byte-level hash shared by macOS and Linux hosts. Any leaked host
     // checkout root or accidental timestamp/path ordering change breaks it.
     assert_eq!(
-        lib_sha, "712c75950ff37d7808b7c21963f9cba9f0dcf551a38c13f6f38b69fdc6e3236d",
-        "wanglib/2 must be byte-identical across host platforms"
+        lib_sha, "2fbb6fe697a18f8c9d151df06f24af2f81194b202f7c984c6f58ddf6b89b1b91",
+        "wanglib/1 WBC must be byte-identical across host platforms"
     );
     for forbidden in [b"/Users/".as_slice(), b"/home/".as_slice(), b"C:\\\\".as_slice()] {
         assert!(
             !lib_bytes.windows(forbidden.len()).any(|window| window == forbidden),
-            "wanglib/2 leaked a host absolute path"
+            "wanglib/1 WBC leaked a host absolute path"
         );
     }
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(out_lib.join("Hello.pack.json")).unwrap()).unwrap();
-    assert_eq!(manifest["archive"], "wanglib/2");
+    assert_eq!(manifest["archive"], "wanglib/1");
+    assert_eq!(manifest["runtime"], "wbc/1");
     assert_eq!(manifest["target"], "wanglib-server");
     assert_eq!(manifest["native_target"], "x86_64-pc-windows-msvc");
     assert_eq!(
         manifest["target_layout"],
-        "wanglib/2-little-endian-target-neutral"
+        "wanglib/1-little-endian-target-neutral"
     );
     assert_eq!(
         manifest["image"]["sha256"].as_str().unwrap(),
@@ -423,7 +424,7 @@ fn windows_cross_bundle_script_emits_verified_blackengine_consumer_bundle() {
     assert_eq!(manifest["target"], "x86_64-pc-windows-gnu");
     assert_eq!(
         manifest["wanglib_layout"],
-        "wanglib/2-little-endian-target-neutral"
+        "wanglib/1-little-endian-target-neutral"
     );
     for (pointer, file) in [
         (&manifest["binary"]["file"], "bin/Hello.exe"),
@@ -441,7 +442,7 @@ fn windows_cross_bundle_script_emits_verified_blackengine_consumer_bundle() {
     assert_pe_sections_valid(&exe, &pe, IMAGE_SUBSYSTEM_WINDOWS_CUI);
     assert_pe_imports_only_kernel32_and(&pe, &[b"ExitProcess", b"WriteFile"]);
     let lib = fs::read(bundle.join("wanglib/Hello.wanglib")).unwrap();
-    assert_eq!(&lib[..8], b"WANGLIB\x02");
+    assert_eq!(&lib[..8], b"WANGWBC1");
     assert_eq!(
         wang_core::hybrid::Lib2Image::decode(&lib).unwrap().target.tag(),
         "server"

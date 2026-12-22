@@ -58,11 +58,11 @@ fn default_pe(dir: &Path, input: &str, name: &str) -> PathBuf {
 }
 
 #[test]
-fn scoped_window_match_matches_real_source_archive_and_default_pe() {
+fn scoped_window_match_matches_real_wbc_archive_and_default_pe() {
     let scratch = Scratch::new();
     let dir = &scratch.0;
     fs::write(dir.join("main.wang"), SOURCE).unwrap();
-    let archive = support::build_archive(dir, "main.wang");
+    let archive = support::wbc_archive(dir, "main.wang", "app.wanglib");
     let native = default_pe(dir, "main.wang", "native");
     for (output, archived) in [
         (wang(dir, &["run", "main.wang"]), false),
@@ -72,7 +72,7 @@ fn scoped_window_match_matches_real_source_archive_and_default_pe() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(output.stdout, EXPECTED);
         assert!(
-            support::app_stderr(&output.stderr, archived).is_empty(),
+            output.stderr.as_slice().is_empty(),
             "{output:?}"
         );
     }

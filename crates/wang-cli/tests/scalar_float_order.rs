@@ -138,7 +138,7 @@ fn check_rejections(dir: &Path) {
 
 fn build(dir: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    output(dir, cli, "build-lib --format 1 main.wang -o scalar_order.wanglib", 0);
+    support::wbc_archive(dir, "main.wang", "scalar_order.wanglib");
     output(dir, cli, "build main.wang --no-plugins -o native", 0);
     let native = dir.join("native");
     let pack: serde_json::Value =
@@ -166,7 +166,7 @@ fn check_route(dir: &Path, exe: &Path, run: &str, archive: bool) {
     let good = output(dir, exe, run, 0);
     assert_eq!(good.stdout, expected().as_bytes(), "{run}");
     assert!(
-        support::app_stderr(&good.stderr, archive).is_empty(),
+        good.stderr.as_slice().is_empty(),
         "{:?}",
         good.stderr
     );
@@ -197,13 +197,8 @@ fn inferred_float_signs_and_scalar_order_in_vm_cold_and_win64_pe() {
     assert!(!source.try_exists().unwrap());
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     let bytes = fs::read(&archive).unwrap();
-    let header: wang_core::wanglib::LibHeader =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!(header.abi, 2);
-    assert_eq!(header.files.len(), 1);
-    assert_eq!(header.files[0].name, header.entry);
-    assert_eq!(header.files[0].source, PROGRAM);
-    eprintln!("scalar_order archive ABI 2 SHA-256 {:X}", Sha256::digest(&bytes));
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("scalar_order archive WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
     check_route(&cold, cli, "run scalar_order.wanglib", true);
     check_route(dir, &exe, "", false);
 }

@@ -1,9 +1,0 @@
-hot var points: int64 = 12;
-
-fn main() -> int64 {
-    let until = Time.NowMs() + 2500;
-    while (Time.NowMs() < until) {
-        Time.SleepMs(5);
-    }
-    return 91;
-}

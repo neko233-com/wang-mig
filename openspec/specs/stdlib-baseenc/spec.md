@@ -32,4 +32,4 @@ The package MUST validate each (offset, length) byte window without wrapping, me
 #### Scenario: Distribution and policy
 
 - **WHEN** an app imports only `baseenc` through an alias
-- **THEN** package authorization uses its original name, the archive requires only that package, and the VM and Cranelift consume the same Wang source
+- **THEN** package authorization uses its original name during check/lowering, and the source VM, WBC archive runtime and Cranelift consume the same checked Wang source. The WBC container records required capabilities in section 9 (including the package root) and an optional build profile policy snapshot in section 10 (`Lib2Image.policy`), enforced by VM/Embed before install; `wang-host` path C ABI `with_modules` entries and the C session ABI `wang_host_session_create_with_modules` enforce a module allow-list before install; profile-name diagnostics are recorded in section 11 and used for `module <X> not allowed by profile <Y>`; the static path list is recorded in section 12 and prechecked by host/embed policies.

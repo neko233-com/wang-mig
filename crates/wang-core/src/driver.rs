@@ -70,6 +70,8 @@ pub struct Build {
     pub name: String,
     pub package_version: String,
     pub single_file: bool,
+    /// Explicitly selected module profile name, when one was requested.
+    pub profile: Option<String>,
 }
 
 impl Build {
@@ -92,6 +94,7 @@ impl Build {
             name: name.into(),
             package_version: package_version.into(),
             single_file: true,
+            profile: None,
         }
     }
     /// Record additional modules to prune from the AOT product. Unioned
@@ -462,7 +465,7 @@ fn check_loaded_with_stock_branch(
     } else {
         checker::check_with_executor_profile(modules, loaded.entry, allowed, None, executor)?
     };
-    Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
+    Ok(build_from_loaded(project, loaded, Arc::new(program), policy, profile))
 }
 
 /// Explicit local source analysis. Does not issue a native or VM token.
@@ -492,7 +495,7 @@ fn check_loaded_with_derives(
         )?,
         None => checker::check_ordinary_with_derives(modules, loaded.entry, policy.allowed.as_ref())?,
     };
-    Ok(build_from_loaded(project, loaded, Arc::new(program), policy))
+    Ok(build_from_loaded(project, loaded, Arc::new(program), policy, profile))
 }
 
 #[derive(PartialEq, Eq)]
@@ -516,6 +519,7 @@ fn build_from_loaded(
     loaded: loader::LoadedProject,
     program: Arc<CheckedProject>,
     policy: BuildPolicy,
+    profile: Option<&str>,
 ) -> Build {
     Build {
         program,
@@ -528,6 +532,7 @@ fn build_from_loaded(
         name: loaded.manifest.package.name,
         package_version: loaded.manifest.package.version,
         single_file: project.single_file,
+        profile: profile.map(str::to_owned),
     }
 }
 
@@ -580,8 +585,7 @@ pub fn build_hosted_sources(
 }
 
 /// Like [`build_sources`], but package imports are resolved through an explicit
-/// link table. `.wanglib` archives use this to stay self-contained even when the
-/// original project used git/path package dependencies.
+/// link table so already collected virtual maps stay self-contained.
 pub fn build_sources_with_links(
     entry_name: &str,
     sources: &[(String, String)],
@@ -589,18 +593,6 @@ pub fn build_sources_with_links(
 ) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
     build_memory(entry_name, sources, Memory::Linked {
         links, embed_packages: None, require_supplied_entry: false,
-    })
-}
-
-/// Reopen ordinary ABI2 source identities: the entry and explicit import
-/// targets are supplied members rather than implicit stock package loads.
-pub(crate) fn build_archive_sources_with_links(
-    entry_name: &str,
-    sources: &[(String, String)],
-    links: &HashMap<(String, String), String>,
-) -> Result<Arc<CheckedProject>, Vec<Diagnostic>> {
-    build_memory(entry_name, sources, Memory::Linked {
-        links, embed_packages: None, require_supplied_entry: true,
     })
 }
 

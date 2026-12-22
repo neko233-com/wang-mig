@@ -890,6 +890,15 @@ fn equal_depth(a: &Value, b: &Value, depth: usize) -> bool {
         (Value::Void, Value::Void) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
         (Value::InlineSum(a), Value::InlineSum(b)) => a.value_eq(*b),
+        (Value::OwnedResult(a), Value::OwnedResult(b)) => {
+            a.layout == b.layout
+                && a.variant == b.variant
+                && match (&a.payload, &b.payload) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => equal_depth(a, b, depth + 1),
+                    _ => false,
+                }
+        }
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Int32x4(a), Value::Int32x4(b)) => a == b,
         (Value::UInt(a), Value::UInt(b)) => a == b,

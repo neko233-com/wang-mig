@@ -18,7 +18,7 @@ use wang_core::hybrid::stackmap::{Safepoint, SlotKind, ANY_TYPE};
 
 use super::*;
 
-/// 嵌入目标文件的混合元数据数据符号名；wanglib/2 装载时按名定位 WHM1 段。
+/// 嵌入目标文件的混合元数据数据符号名；wanglib/1 装载时按名定位 WHM1 段。
 pub const HYBRID_META_SYMBOL: &str = "wang_hybrid_meta";
 
 impl AotCompiler<'_> {
@@ -104,7 +104,7 @@ impl AotCompiler<'_> {
         }
         let sig = self.hybrid_signature(f);
         // 单编译器镜像内：镜像序号固定 0，owner 暂取模块下标；真实类型表绑定由
-        // wanglib/2 镜像装载器完成（见缺口说明）。
+        // wanglib/1 镜像装载器完成（见缺口说明）。
         let key = MethodKey::new(ImageId(0), TypeHandle(f.module as u32), &f.name, &sig);
         let handle = self.hybrid.entries.declare(key, sig);
 

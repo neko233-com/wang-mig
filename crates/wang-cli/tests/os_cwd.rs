@@ -96,7 +96,7 @@ fn main() {
 }
 "#).unwrap();
     let wang = env!("CARGO_BIN_EXE_wang");
-    let archive = support::build_archive(dir, "cwd_probe.wang");
+    let archive = support::wbc_archive(dir, "cwd_probe.wang", "app.wanglib");
     for explicit in [true, false] {
         for input in [&source, &archive] {
             let mut command = Command::new(wang);
@@ -111,7 +111,7 @@ fn main() {
             let run = command.output().unwrap();
             assert!(run.status.success(), "input={input:?} explicit={explicit}: {run:?}");
             assert_eq!(run.stdout, b"cwd ok\n");
-            assert!(support::app_stderr(&run.stderr, input == &archive).is_empty(), "{run:?}");
+            assert!(run.stderr.is_empty(), "{run:?}");
             assert!(!root.join("absent").exists());
         }
     }

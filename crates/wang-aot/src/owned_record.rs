@@ -4,6 +4,12 @@
 use super::*;
 use wang_core::ir::{OwnedInput, OwnedProjection, OwnedTransfer, PackedPlace};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ContainerKind {
+    List,
+    Map,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Cleanup {
     Fixed(Value, i64),
@@ -11,6 +17,10 @@ pub(super) enum Cleanup {
     TemporaryText(Value),
     PackedList { owner: PackedPlace, handle: Value },
     DenseList { declaration: wang_core::ast::ExprId, handle: Value },
+    /// Fresh local List/Map that never escaped its lexical scope.
+    OwnedContainer { variable: Variable, kind: ContainerKind },
+    /// Fresh local string that never escaped its lexical scope.
+    OwnedString { variable: Variable },
     LocalStrong { declaration: u32, variable: Variable },
     // An immutable Begin or alias contributes exactly one frame owner.
     LocalArena { variable: Variable, handle: Value, alias: bool },
@@ -76,6 +86,22 @@ impl AotCompiler<'_> {
                 Cleanup::TemporaryText(value) => self.free_rt(builder, value),
                 Cleanup::PackedList { handle, .. } => self.free_rt(builder, handle),
                 Cleanup::DenseList { handle, .. } => self.drop_dense_list(builder, handle),
+                Cleanup::OwnedContainer { variable, kind } => {
+                    if !state.escaped_containers.contains(&variable.as_u32()) {
+                        let current = builder.use_var(variable);
+                        let runtime = match kind {
+                            ContainerKind::List => self.runtime.list_free,
+                            ContainerKind::Map => self.runtime.map_free,
+                        };
+                        self.call_runtime(builder, runtime, &[current]);
+                    }
+                }
+                Cleanup::OwnedString { variable } => {
+                    if !state.escaped_containers.contains(&variable.as_u32()) {
+                        let current = builder.use_var(variable);
+                        self.free_rt(builder, current);
+                    }
+                }
                 Cleanup::LocalStrong { variable, .. } => {
                     let current = builder.use_var(variable);
                     self.own(builder, 222, current, None);

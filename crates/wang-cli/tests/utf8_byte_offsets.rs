@@ -105,7 +105,7 @@ fn check_string_indices(dir: &Path) {
 
 fn build(dir: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    output(dir, cli, "build-lib --format 1 main.wang -o text.wanglib", 0);
+    support::wbc_archive(dir, "main.wang", "text.wanglib");
     output(dir, cli, "build main.wang --no-plugins -o native", 0);
     let native = dir.join("native");
     let pack: serde_json::Value =
@@ -141,7 +141,7 @@ fn check_route(dir: &Path, exe: &Path, run: &str, archive: bool) {
     let good = app("", 0);
     assert_eq!(good.stdout, GOOD.as_bytes(), "{run}");
     assert!(
-        support::app_stderr(&good.stderr, archive).is_empty(),
+        good.stderr.as_slice().is_empty(),
         "{:?}",
         good.stderr
     );
@@ -149,7 +149,7 @@ fn check_route(dir: &Path, exe: &Path, run: &str, archive: bool) {
     let reject = |args: &str, message: &str| {
         let bad = app(args, 1);
         assert!(bad.stdout.is_empty(), "{run} {args}: {:?}", bad.stdout);
-        let err = std::str::from_utf8(support::app_stderr(&bad.stderr, archive)).unwrap();
+        let err = std::str::from_utf8(bad.stderr.as_slice()).unwrap();
         assert!(
             err.lines().any(|line| line.ends_with(message)),
             "{run} {args}: {err}"
@@ -210,13 +210,8 @@ fn byte_and_view_decoding_report_the_same_utf8_sequence_start_in_vm_and_default_
     assert!(!source.try_exists().unwrap());
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     let bytes = fs::read(&archive).unwrap();
-    let header: wang_core::wanglib::LibHeader =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!(header.abi, 2);
-    assert_eq!(header.files.len(), 1);
-    assert_eq!(header.files[0].name, header.entry);
-    assert_eq!(header.files[0].source, PROGRAM);
-    eprintln!("text archive ABI 2 SHA-256 {:X}", Sha256::digest(&bytes));
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("text archive WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
     check_route(&cold, cli, "run text.wanglib", true);
     check_route(dir, &exe, "", false);
 }

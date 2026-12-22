@@ -183,7 +183,7 @@ fn project_args(program: &CheckedProject, builtin: &str, args: Option<&[Expr]>) 
     let with_key = matches!(op, "Get" | "FieldGet");
     if with_key {
         if let Some(key) = &mut fixed[arity - 1] {
-            if let Ok(index) = key.parse::<usize>() { *key = index.to_string(); }
+            if let Some(index) = crate::ast::parse_reflect_index(key) { *key = index.to_string(); }
         }
     }
     let mut plan = Projection {

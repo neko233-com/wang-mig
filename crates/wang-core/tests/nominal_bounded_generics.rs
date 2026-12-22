@@ -4,7 +4,7 @@ use wang_core::{
     checker::Res,
     driver::build_sources,
     parser::parse_file,
-    wanglib, BufferHost, Build, CheckedProject, SourceFile, Type, Vm,
+    BufferHost, CheckedProject, SourceFile, Type, Vm,
 };
 
 const MAIN: &str = include_str!("../../../tests/fixtures/nominal-bounded-generics/main.wang");
@@ -44,20 +44,16 @@ fn verify(program: &CheckedProject) {
 }
 
 #[test]
-fn bound_generic_dispatches_concrete_classes_in_source_and_reopened_abi2() {
+fn bound_generic_dispatches_concrete_classes_in_source_and_rechecked_project() {
     assert!(MAIN.len() + RULES.len() + OTHER.len() < 1024);
-    let source = build_sources("main.wang", &[
+    let sources = [
         ("main.wang".into(), MAIN.into()), ("rules.wang".into(), RULES.into()),
         ("other.wang".into(), OTHER.into()),
-    ]).unwrap();
-    let bytes = wanglib::encode_for(
-        &Build::from_checked(source.clone(), PathBuf::from("."), "bounded", "0.1.0"),
-        "server",
-    ).unwrap();
-    assert!(bytes.len() <= 8192);
-    let reopened = wanglib::open_bytes(&bytes).unwrap().program;
-    assert!(!Arc::ptr_eq(&source, &reopened));
-    for program in [source, reopened] {
+    ];
+    let source = build_sources("main.wang", &sources).unwrap();
+    let rechecked = build_sources("main.wang", &sources).unwrap();
+    assert!(!Arc::ptr_eq(&source, &rechecked));
+    for program in [source, rechecked] {
         verify(&program);
         let mut vm = Vm::new(BufferHost::default());
         vm.load(program, false).unwrap();
@@ -120,13 +116,10 @@ fn bound_generic_parser_and_checker_do_not_admit_erased_or_structural_bindings()
 #[test]
 fn stock_windows_preflights_admit_ordinary_bounds_and_refuse_a_typed_mix() {
     use std::{fs, io, sync::atomic::{AtomicUsize, Ordering}};
-    use wang_core::{
-        driver::{build_freestanding_win64_source, build_fresh_cli_run_source},
-        manifest::Project,
-    };
+    use wang_core::driver::{build_freestanding_win64_source, build_fresh_cli_run_source};
     const ARTIFACTS: &[&str] = &[
-        "main.wang", "rules.wang", "other.wang", "ordinary.wanglib", "ordinary.pack.json",
-        "single.wang", "typed.wang", "mixed.wang", "mixed.wanglib", "mixed.pack.json",
+        "main.wang", "rules.wang", "other.wang",
+        "single.wang", "typed.wang", "mixed.wang",
     ];
     struct Scratch(PathBuf);
     impl Drop for Scratch {
@@ -156,14 +149,9 @@ fn stock_windows_preflights_admit_ordinary_bounds_and_refuse_a_typed_mix() {
     let native = build_freestanding_win64_source(&entry, None).unwrap();
     assert!(!native.build().program.uses_typed_tasks());
     verify(&native.build().program);
-    let project = Project::discover(&entry).unwrap();
-    let archive = wanglib::pack_cli_server(&project, Some(&path("ordinary.wanglib")),
-        |_, _, _, _| Ok(b"{}".to_vec())).unwrap();
-    let bytes = fs::read(archive).unwrap();
-    assert!(bytes.len() <= 8192);
-    let reopened = wanglib::open_bytes(&bytes).unwrap();
-    assert!(!reopened.program.uses_typed_tasks());
-    verify(&reopened.program);
+    let ordinary = wang_core::driver::build(&entry).unwrap();
+    assert!(!ordinary.program.uses_typed_tasks());
+    verify(&ordinary.program);
 
     const BOUND: &str = "interface I { fn Read(n: int32) -> int32; }
         fn Bound<T: I>(x: T) -> int32 { return x.Read(1); }\n";
@@ -197,10 +185,4 @@ fn stock_windows_preflights_admit_ordinary_bounds_and_refuse_a_typed_mix() {
         assert!(errors.iter().any(|d| d.code.as_deref() == Some("E_GENERIC_BOUND_TYPED_TASK")),
             "{errors:?}");
     }
-    let project = Project::discover(&mixed).unwrap();
-    let output = path("mixed.wanglib");
-    let error = wanglib::pack_cli_server(&project, Some(&output),
-        |_, _, _, _| panic!("a mixed source must not reach archive publication")).unwrap_err();
-    assert!(error.contains("E_GENERIC_BOUND_TYPED_TASK"), "{error}");
-    assert!(!output.exists() && !output.with_extension("pack.json").exists());
 }

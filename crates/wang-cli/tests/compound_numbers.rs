@@ -133,7 +133,7 @@ fn check_rejections(dir: &Path) {
 
 fn build(dir: &Path) -> PathBuf {
     let cli = Path::new(CLI);
-    output(dir, cli, "build-lib --format 1 main.wang -o updates.wanglib", 0);
+    support::wbc_archive(dir, "main.wang", "updates.wanglib");
     output(dir, cli, "build main.wang --no-plugins -o native", 0);
     let native = dir.join("native");
     let pack: serde_json::Value =
@@ -161,7 +161,7 @@ fn check_route(dir: &Path, exe: &Path, run: &str, archive: bool) {
     let good = output(dir, exe, run, 0);
     assert_eq!(good.stdout, GOLD, "{run}");
     assert!(
-        support::app_stderr(&good.stderr, archive).is_empty(),
+        good.stderr.as_slice().is_empty(),
         "{:?}",
         good.stderr
     );
@@ -192,13 +192,8 @@ fn compound_operands_checked_before_lowering_and_wrapped_only_on_store() {
     assert!(!source.try_exists().unwrap());
     assert_eq!(fs::read_dir(&cold).unwrap().count(), 1);
     let bytes = fs::read(&archive).unwrap();
-    let header: wang_core::wanglib::LibHeader =
-        serde_json::from_slice(bytes.strip_prefix(b"WANGLIB\x01").unwrap()).unwrap();
-    assert_eq!(header.abi, 2);
-    assert_eq!(header.files.len(), 1);
-    assert_eq!(header.files[0].name, header.entry);
-    assert_eq!(header.files[0].source, PROGRAM);
-    eprintln!("updates archive ABI 2 SHA-256 {:X}", Sha256::digest(&bytes));
+    assert_eq!(&bytes[..8], b"WANGWBC1");
+    eprintln!("updates archive WANGWBC1 SHA-256 {:X}", Sha256::digest(&bytes));
     check_route(&cold, cli, "run updates.wanglib", true);
     check_route(dir, &exe, "", false);
 }

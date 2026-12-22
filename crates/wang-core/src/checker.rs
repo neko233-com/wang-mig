@@ -513,6 +513,8 @@ pub struct CheckedProject {
     const_eval_returns: HashMap<ExprId, crate::ir::ConstantScalar>,
     pub modules: Vec<CheckedModule>,
     pub entry: usize,
+    /// 构建期可静态判定的 `Fs` 路径清单（排序去重，来自已检查源码）。
+    pub static_paths: Vec<String>,
     pub types: Vec<Type>,
     pub resolutions: Vec<Res>,
     pub functions: HashMap<String, FnDef>,
@@ -2368,6 +2370,7 @@ impl Checker {
                 annotations: g.annotations.clone(),
             });
         }
+        let static_paths = crate::hybrid::collect_static_paths(&self.modules);
         let modules = self
             .modules
             .iter()
@@ -2416,6 +2419,7 @@ impl Checker {
             const_eval_returns: HashMap::new(),
             modules,
             entry: self.entry,
+            static_paths,
             types: self.types.clone(),
             resolutions: self.resolutions.clone(),
             functions: self.functions.clone(),

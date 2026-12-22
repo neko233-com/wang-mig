@@ -43,7 +43,7 @@
 | B01 P0 W2 | [parity](../openspec/specs/parity/spec.md) | 同输入对照解释器与严格 Cranelift 的状态、字节、退出码和诊断；实际消费 `.wanglib` 和显式 VM 包另计，Wasm 单列为实验结果 |
 | B02 P0 W2 | [原生构建迁移](aot.md#consumers) | 复测 Cranelift 标准库、参数借用与逃逸、数组、日志、反射和扩展。BlackEngine 正式旧玩家尚不兼容；迁至受支持的宿主接口后验真实打包、快照和重载，不以旧工具维持并行链路 |
 | B03 P0 W4 | [hot-reload-modules](../openspec/specs/hot-reload-modules/spec.md) | 整包替换已有基础；验证嵌套新增字段零值、默认值、删除告警、类型冲突、旧函数消失、并发活跃帧和切换失败保留旧状态。单模块增量及迁移钩子为 P2 |
-| B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | 固定归档头、大小上限、目标、ABI、依赖闭包和能力策略；损坏、截断、错误目标、签名或完整性失败不得安装。合法归档与源码结果一致 |
+| B04 P0 W4 | [wanglib-packaging](../openspec/specs/wanglib-packaging/spec.md) | WBC 容器（`WANGWBC1`/`wanglib/1`/`wbc/1`）校验魔数、ABI、target、section/整体摘要、镜像/程序/栈图/slab；旧 `WANGLIB\x01/\x02` 与 `--format` 已移除。签名 WBC 更新（`hybrid::update`，feature `publisher-archives`）校验受众/epoch/目标/ABI/严格 WBC/防回滚，生产信任提供者与受保护会话已落地，本机/模拟器/Kiri 验收即可；WBC capability 元数据（section 9）与 section 10 构建 profile 策略快照及 VM/Embed 安装前准入已落地；WBC extern 宿主回调绑定与 `wang-host` 路径式 C ABI `with_modules` / C 会话 ABI `wang_host_session_create_with_modules` 模块 allow-list 准入已落地；静态路径清单（section 12）与宿主 `host_policy` 预安装检查已落地；依赖闭包、跨版本布局校验与全语言 lowering 缺口仍待补齐 |
 | B05 P0 W4 | [aot-plugin-host](../openspec/specs/aot-plugin-host/spec.md) | 分别验证 Cranelift 插件宿主及 `--no-plugins`；核验宿主负载来源、签名、ABI、在途请求和卸载时序。拒载时旧实例可继续服务，不能把内嵌 VM 称作原生插件执行 |
 | B06 P0 W5 | [module-gating](../openspec/specs/module-gating/spec.md) | 配置继承、deny 优先、profile 透传、反射/动态入口与装载二次检查；负例触发 `E_MODULE_DENIED` 或明确装载拒绝，跨实例授权不互串 |
 | B07 P1 W3 | [module-trimming](../openspec/specs/module-trimming/spec.md) | 分开证明不可调用和产物中不存在；比较模块清单、初始化器、数据、能力域依赖及体积，可达引用被裁项必须构建失败 |

@@ -203,7 +203,8 @@ fn main() {
 }
 "#).unwrap();
     let compiler = env!("CARGO_BIN_EXE_wang");
-    let archive = support::build_archive(dir, "files.wang");
+    // The archive parity route uses the final WBC executable fixture.
+    let archive = support::wbc_archive(dir, "files.wang", "app.wanglib");
     for (backend, input) in [("vm", dir.join("files.wang")), ("archive", archive)] {
         let root = dir.join(format!("{backend} 数据"));
         fs::create_dir(&root).unwrap();
@@ -215,7 +216,7 @@ fn main() {
         let output = command.current_dir(dir).env("WANG_SANDBOX", &root).output().unwrap();
         assert!(output.status.success(), "{backend}: {output:?}");
         assert_eq!(output.stdout, b"files ok\n");
-        assert!(support::app_stderr(&output.stderr, backend == "archive").is_empty(), "{backend}: {output:?}");
+        assert!(output.stderr.as_slice().is_empty(), "{backend}: {output:?}");
         assert_eq!(fs::read(dir.join("outside/keep")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(dir.join("outside")).unwrap().count(), 1);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);

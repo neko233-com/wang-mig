@@ -15,7 +15,7 @@
 # no interpreter number is substituted into an AOT cell. wasm is excluded.
 
 param(
-    [string]$Wang = ".\target\release\wang.exe",
+    [string]$Wang = "",
     [string]$Go = "go",
     [int]$Runs = 5,
     [int]$BuildRuns = 3,
@@ -26,6 +26,10 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+if (-not $Wang) {
+    $Wang = if ($IsWindows) { ".\target\release\wang.exe" } else { "./target/release/wang" }
+}
+$exeSuffix = if ($IsWindows) { ".exe" } else { "" }
 
 if (-not (Test-Path -LiteralPath $Wang)) {
     throw "Wang CLI not found: $Wang (build first: cargo build --release)"
@@ -40,7 +44,7 @@ function Get-Stats([double[]]$Values) {
     return [pscustomobject]@{ Min = $sorted[0]; Median = $sorted[$mid]; Max = $sorted[-1] }
 }
 
-$runDir = Join-Path $root "build\bench-run"
+$runDir = Join-Path $root "build/bench-run"
 New-Item -ItemType Directory -Force $runDir | Out-Null
 $script:runSeq = 0
 
@@ -87,10 +91,38 @@ function MB([int64]$Bytes) { [math]::Round($Bytes / 1MB, 2) }
 
 # ---- machine info ------------------------------------------------------------
 
-$os = (Get-CimInstance Win32_OperatingSystem).Caption
-$cpu = Get-CimInstance Win32_Processor
-$mem = Get-CimInstance Win32_PhysicalMemory
-$memGB = [math]::Round(($mem | Measure-Object Capacity -Sum).Sum / 1GB, 2)
+if ($IsWindows) {
+    $os = (Get-CimInstance Win32_OperatingSystem).Caption
+    $cpu = Get-CimInstance Win32_Processor
+    $mem = Get-CimInstance Win32_PhysicalMemory
+    $memGB = [math]::Round(($mem | Measure-Object Capacity -Sum).Sum / 1GB, 2)
+    $cpuLabel = "$($cpu.Name.Trim()) ($($cpu.NumberOfCores)C / $($cpu.NumberOfLogicalProcessors)T)"
+    $ramLabel = "$($mem.Count) sticks, $memGB GB"
+} elseif ($IsMacOS) {
+    $os = (sw_vers -productName) + " " + (sw_vers -productVersion) + " (" + (uname -m) + ")"
+    $cpuLabel = (sysctl -n machdep.cpu.brand_string 2>$null)
+    if (-not $cpuLabel) { $cpuLabel = uname -m }
+    $cores = (sysctl -n hw.ncpu 2>$null)
+    $cpuLabel = "$cpuLabel ($cores logical)"
+    $bytes = [int64](sysctl -n hw.memsize 2>$null)
+    $ramLabel = "{0:N2} GB" -f ($bytes / 1GB)
+} else {
+    $os = (uname -sr)
+    $model = ""
+    if (Test-Path /proc/cpuinfo) {
+        $model = (Select-String -Path /proc/cpuinfo -Pattern '^model name\s*:\s*(.+)$' | Select-Object -First 1).Matches.Groups[1].Value
+    }
+    if (-not $model) { $model = uname -m }
+    $cores = (nproc 2>$null)
+    if (-not $cores) { $cores = (nproc) }
+    $cpuLabel = "$model ($cores logical)"
+    $kb = 0
+    if (Test-Path /proc/meminfo) {
+        $line = Select-String -Path /proc/meminfo -Pattern '^MemTotal:\s*(\d+)' | Select-Object -First 1
+        if ($line) { $kb = [int64]$line.Matches.Groups[1].Value }
+    }
+    $ramLabel = "{0:N2} GB" -f (($kb * 1024) / 1GB)
+}
 $wangVersion = (& $Wang version 2>&1 | Out-String).Trim()
 $goVersion = (& $Go version 2>&1 | Out-String).Trim()
 $cargoVersion = (cargo --version 2>&1 | Out-String).Trim()
@@ -98,8 +130,8 @@ $rustcVersion = (rustc --version 2>&1 | Out-String).Trim()
 
 Write-Host "## Machine"
 Write-Host "- OS: $os"
-Write-Host "- CPU: $($cpu.Name.Trim()) ($($cpu.NumberOfCores)C / $($cpu.NumberOfLogicalProcessors)T)"
-Write-Host "- RAM: $($mem.Count) sticks, $memGB GB"
+Write-Host "- CPU: $cpuLabel"
+Write-Host "- RAM: $ramLabel"
 Write-Host "- Wang: $wangVersion"
 Write-Host "- toolchain: $cargoVersion; $rustcVersion"
 Write-Host "- Go: $goVersion"
@@ -107,9 +139,9 @@ Write-Host '- Build mode: Wang CLI release; AOT `build-bin --backend native --no
 Write-Host "- Runs per workload: $Runs (one in-process warm-up before the timed round)"
 Write-Host ""
 
-$goBinDir = Join-Path $root "benchmarks\go\bin"
-$aotRoot = Join-Path $root "build\bench-aot"
-$scaleDir = Join-Path $root "build\bench-scale"
+$goBinDir = Join-Path $root "benchmarks/go/bin"
+$aotRoot = Join-Path $root "build/bench-aot"
+$scaleDir = Join-Path $root "build/bench-scale"
 New-Item -ItemType Directory -Force $goBinDir, $aotRoot, $scaleDir | Out-Null
 
 # Key, Wang source, Go source, default n, interpreter-scaled n, label.
@@ -127,9 +159,9 @@ $results = @()
 
 foreach ($w in $workloads) {
     $key = $w.Key
-    $wangSrc = Join-Path $root "benchmarks\wang\$($w.Wang)"
-    $goSrc = Join-Path $root "benchmarks\go\$($w.Go)"
-    $goExe = Join-Path $goBinDir "$key.exe"
+    $wangSrc = Join-Path $root "benchmarks/wang/$($w.Wang)"
+    $goSrc = Join-Path $root "benchmarks/go/$($w.Go)"
+    $goExe = Join-Path $goBinDir "$key$exeSuffix"
     $aotExe = ""
 
     $goMs = @(); $goRss = @()
@@ -145,7 +177,7 @@ foreach ($w in $workloads) {
         }
 
         $aotDir = Join-Path $aotRoot $key
-        $aotExe = Join-Path $aotDir "$([IO.Path]::GetFileNameWithoutExtension($wangSrc)).exe"
+        $aotExe = Join-Path $aotDir "$([IO.Path]::GetFileNameWithoutExtension($wangSrc))$exeSuffix"
         $buildOut = (& $Wang build-bin $wangSrc -o $aotDir --backend native --no-plugins 2>&1 | Out-String)
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $aotExe)) {
             $aotStatus = "ok"
@@ -225,9 +257,9 @@ Write-Host ""
 if (-not $InterpreterOnly) {
 $levels = @(2, 4, 8, 16)
 $M = 5000
-$concGoSrc = Join-Path $root "benchmarks\go\concurrency_p.go"
-$concWangSrc = Join-Path $root "benchmarks\wang\ConcurrencyP.wang"
-$concGoExe = Join-Path $goBinDir "concurrency_p.exe"
+$concGoSrc = Join-Path $root "benchmarks/go/concurrency_p.go"
+$concWangSrc = Join-Path $root "benchmarks/wang/ConcurrencyP.wang"
+$concGoExe = Join-Path $goBinDir "concurrency_p$exeSuffix"
 & $Go build -trimpath -ldflags "-s -w" -o $concGoExe $concGoSrc
 if ($LASTEXITCODE -ne 0) { throw "go build failed: concurrency_p" }
 
@@ -248,7 +280,7 @@ foreach ($p in $levels) {
     $aotDir = Join-Path $aotRoot "conc_p_$p"
     $srcCopy = Join-Path $scaleDir "conc_p_$p.wang"
     $stem = [IO.Path]::GetFileNameWithoutExtension($srcCopy)
-    $aotExe = Join-Path $aotDir "$stem.exe"
+    $aotExe = Join-Path $aotDir "$stem$exeSuffix"
     $aotMsVals = @(); $aotNote = ""
     New-ScaledCopy $concWangSrc $srcCopy "P" $p
     $buildOut = (& $Wang build-bin $srcCopy -o $aotDir --backend native --no-plugins 2>&1 | Out-String)
@@ -292,10 +324,10 @@ Write-Host ""
 Write-Host "| Modules | CLI wall ms (median) | min–max ms |"
 Write-Host "|---:|---:|---:|"
 foreach ($count in 1, 10, 50) {
-    $proj = Join-Path $root "benchmarks\projects\m$count\Main.wang"
+    $proj = Join-Path $root "benchmarks/projects/m$count/Main.wang"
     $vals = @()
     for ($i = 0; $i -lt $BuildRuns; $i++) {
-        $dir = Join-Path $root "build\bench-proj\m$count"
+        $dir = Join-Path $root "build/bench-proj/m$count"
         $t = Measure-Command { & $Wang build-bin $proj -o $dir --backend native --no-plugins 2>&1 | Out-Null }
         $vals += $t.TotalMilliseconds
     }
@@ -307,9 +339,9 @@ Write-Host ""
 # D2: check cold / warm / touched (m10 copy)
 Write-Host '### D2. `wang check` cold vs warm vs touched (10-module project)'
 Write-Host ""
-$checkSrc = Join-Path $root "benchmarks\projects\m10\Main.wang"
-$checkCopyDir = Join-Path $root "build\bench-check\m10"
-Copy-Item -Recurse -Force (Join-Path $root "benchmarks\projects\m10") $checkCopyDir
+$checkSrc = Join-Path $root "benchmarks/projects/m10/Main.wang"
+$checkCopyDir = Join-Path $root "build/bench-check/m10"
+Copy-Item -Recurse -Force (Join-Path $root "benchmarks/projects/m10") $checkCopyDir
 $checkCopy = Join-Path $checkCopyDir "Main.wang"
 $cold = (Measure-Command { & $Wang check $checkCopy 2>&1 | Out-Null }).TotalMilliseconds
 $warm = (Measure-Command { & $Wang check $checkCopy 2>&1 | Out-Null }).TotalMilliseconds
@@ -331,7 +363,7 @@ Write-Host ""
 Write-Host "| -j | wall ms |"
 Write-Host "|---:|---:|"
 foreach ($j in 1, 4, 8) {
-    $t = Measure-Command { & $Wang test (Join-Path $root "examples\Tests.test.wang") -j $j 2>&1 | Out-Null }
+    $t = Measure-Command { & $Wang test (Join-Path $root "examples/Tests.test.wang") -j $j 2>&1 | Out-Null }
     Write-Host ("| {0} | {1:N1} |" -f $j, $t.TotalMilliseconds)
 }
 Write-Host "- Note: 14 tests is too small for worker pooling to show; wall time is dominated by process startup and module load. Parallel scaling needs a larger suite to measure fairly."

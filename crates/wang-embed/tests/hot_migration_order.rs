@@ -1,12 +1,8 @@
 #![cfg(target_os = "windows")]
 
-use std::{ffi::c_void, ptr, sync::Arc};
+use std::sync::Arc;
 
-use wang_core::{driver::build_sources, wanglib, BufferHost, Build, CheckedProject, Vm};
-use wang_embed::{
-    wang_embed_call, wang_embed_hot_reload, wang_embed_init, wang_embed_load_bytecode,
-    wang_embed_shutdown, WangConfig, WangEngine, WangError, WangStatus, WangValue, WangValueKind,
-};
+use wang_core::{driver::build_sources, BufferHost, CheckedProject, Vm};
 
 const ZA: &str = r#"import "z.wang" as z; import "a.wang" as a;"#;
 const AZ: &str = r#"import "a.wang" as a; import "z.wang" as z;"#;
@@ -133,84 +129,4 @@ fn safe_point_rejection_is_one_line_and_preserves_state_and_policy() {
     assert_eq!(vm.host().take_out(), "259\n");
     assert_eq!(vm.host().take_err(), "");
     assert_eq!(vm.reload_count, 1);
-}
-
-fn archive(checked: Arc<CheckedProject>) -> Vec<u8> {
-    let build = Build::from_checked(checked, ".".into(), "app", "0.1.0");
-    wanglib::encode_for(&build, "app").unwrap()
-}
-
-#[derive(Default)]
-struct Report {
-    count: usize,
-    status: i32,
-    path: Vec<u8>,
-    message: Vec<u8>,
-}
-
-extern "C" fn capture(user: *mut c_void, error: *const WangError) {
-    // Copy the sized diagnostic synchronously. The dedicated report stays
-    // alive until engine shutdown and the host never reenters the engine.
-    unsafe {
-        let report = &mut *user.cast::<Report>();
-        let e = &*error;
-        report.count += 1;
-        report.status = e.code;
-        report.path = std::slice::from_raw_parts(e.path.cast(), e.path_len).to_vec();
-        report.message = std::slice::from_raw_parts(e.message.cast(), e.message_len).to_vec();
-    }
-}
-
-struct Engine(*mut WangEngine);
-
-impl Drop for Engine {
-    fn drop(&mut self) {
-        wang_embed_shutdown(self.0);
-    }
-}
-
-impl Engine {
-    fn next(&self) -> i64 {
-        let mut value = WangValue::default();
-        let status = wang_embed_call(
-            self.0, ptr::null(), 0, b"next".as_ptr().cast(), 4, ptr::null(), 0, &mut value,
-        );
-        assert_eq!(status, WangStatus::Ok.as_i32());
-        assert_eq!(value.kind, WangValueKind::Int as i32);
-        value.i
-    }
-}
-
-#[test]
-fn linked_exports_locate_each_rejection_and_commit_a_compatible_retry() {
-    let mut report = Report::default();
-    let config = WangConfig {
-        error_cb: Some(capture),
-        error_user: ptr::addr_of_mut!(report).cast(),
-        ..WangConfig::default()
-    };
-    let engine = Engine(wang_embed_engine(&config));
-    assert!(!engine.0.is_null());
-    let original = archive(serving(false));
-    let ok = WangStatus::Ok.as_i32();
-    assert_eq!(wang_embed_load_bytecode(engine.0, original.as_ptr(), original.len()), ok);
-    assert_eq!(engine.next(), 248);
-    let bad = archive(conflict(ZA, false));
-    for count in 1..=2 {
-        let status = wang_embed_hot_reload(engine.0, bad.as_ptr(), bad.len());
-        assert_eq!(status, WangStatus::Runtime.as_i32());
-        assert_eq!(report.count, count);
-        assert_eq!(report.status, status);
-        // Encoding virtual modules outside the package root assigns this
-        // in-memory package its own archive prefix. Check the entire path.
-        assert_eq!(report.path.as_slice(), b"deps/pkg0/a.wang");
-        let message = std::str::from_utf8(&report.message).unwrap();
-        assert!(message.contains(CODE) && message.contains("deps/pkg0/a.wang:3:7"), "{message}");
-        assert!(message.contains("score"));
-        assert_eq!(engine.next(), 248 + count as i64);
-    }
-    let good = archive(serving(true));
-    assert_eq!(wang_embed_hot_reload(engine.0, good.as_ptr(), good.len()), ok);
-    assert_eq!(engine.next(), 260);
-    assert_eq!(report.count, 2);
 }

@@ -207,7 +207,7 @@ impl Annotation {
                 AnnoArg::Named(_, _) => None,
             });
         }
-        if let Ok(index) = key.parse::<usize>() {
+        if let Some(index) = parse_reflect_index(key) {
             let positional: Vec<&AnnoValue> = self
                 .args
                 .iter()
@@ -317,6 +317,14 @@ impl TypeRef {
 pub struct Block {
     pub stmts: Vec<Stmt>,
     pub span: Span,
+}
+
+pub(crate) fn parse_reflect_index(text: &str) -> Option<usize> {
+    let digits = text.strip_prefix('+').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<usize>().ok()
 }
 
 #[derive(Debug, Clone)]

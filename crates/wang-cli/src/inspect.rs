@@ -49,7 +49,7 @@ pub enum View {
     Check(OwnershipMode),
     Layout(Option<String>),
     Symbols,
-    StableSymbols(Option<PathBuf>),
+    StableSymbols,
     Ir,
 }
 
@@ -204,28 +204,18 @@ fn check_result(p: &CheckedProject, ownership: OwnershipMode) -> Result<Value, V
 
 fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     let plain = |e: String| vec![Diagnostic::error_plain(e)];
-    if let View::StableSymbols(reference) = &view {
+    if matches!(&view, View::StableSymbols) {
         let archive = input.path.extension().and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("wanglib"));
-        let error = |message| vec![Diagnostic::error_code(None, wang_core::Span::default(),
-            "E_STABLE_SYMBOL_ARCHIVE", message)];
-        if let Some(reference) = reference {
-            if !archive || input.profile.is_some() {
-                return Err(error("--verify-source requires a .wanglib and the default source profile".to_string()));
-            }
-            let source = Project::discover(reference).map_err(error)?;
-            let verified = wang_core::wanglib::provenance::verify(&input.path, &source)?;
-            let mut data = json!(verified);
-            data["scope"] = json!("archive-matched-to-checked-local-source");
-            return Ok(data);
-        }
         if archive {
-            return Err(error("archive identity needs checked package lock provenance; pass --verify-source with its local source project".to_string()));
+            return Err(vec![Diagnostic::error_code(None, wang_core::Span::default(),
+                "E_STABLE_SYMBOL_ARCHIVE",
+                "stable-symbols checks source projects; .wanglib archives are not supported".to_string())]);
         }
     }
     let project = Project::discover(&input.path).map_err(plain)?;
     validate_profile(&project, input.profile.as_deref()).map_err(plain)?;
-    if matches!(&view, View::StableSymbols(_)) {
+    if matches!(&view, View::StableSymbols) {
         let rows = wang_core::stable_symbols::query(&project, input.profile.as_deref())?;
         return Ok(json!({"scope":"checked-source-with-provenance","symbols":rows}));
     }
@@ -235,7 +225,7 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
         View::Check(ownership) => check_result(p, ownership)?,
         View::Layout(selector) => layouts(p, selector.as_deref()).map_err(plain)?,
         View::Symbols => symbols(p),
-        View::StableSymbols(_) => unreachable!("stable queries use strict source resolution"),
+        View::StableSymbols => unreachable!("stable queries use strict source resolution"),
         View::Ir => {
             let graphs: std::collections::BTreeMap<_, _> = p
                 .functions
@@ -272,7 +262,7 @@ pub fn query(input: Input, view: View) {
         View::Check(_) => CHECK_FORMAT,
         View::Layout(_) => "wang-layout/1",
         View::Symbols => "wang-symbols/1",
-        View::StableSymbols(_) => "wang-stable-symbols/1",
+        View::StableSymbols => "wang-stable-symbols/1",
         View::Ir => "wang-ir/1",
     };
     let result = inspect(&input, view);

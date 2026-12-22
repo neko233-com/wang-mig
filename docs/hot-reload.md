@@ -5,7 +5,7 @@
 
 **开发热重载（`wang run -w`）。** 只在支持的安全点接收通过检查且兼容的编辑，保留受支持的 `hot var`。编译失败、不兼容或无法证明安全时，报告原因，最后一次可用的代码和状态继续运行。遇到未支持的布局或依赖拓扑变化，修正后重试或显式重启；不会静默冷启。不承诺任意状态或初始化器都能热换。
 
-**发布热更新。** 不把开发监听作为发布机制。受支持的 App／ABI／VM 路径须验证受信发布者签名和递增发布序号，再有界装载、兼容检查后提交；拒绝时旧代继续服务，不接受重放或降级。目前的证据仅为 Win64/MSVC 上显式启用 `publisher-archives` 的有限 SDK 夹具，签名方和已登记的激活提供者由调用方供给；不是普通 CLI 的发布入口，生产信任提供者、持久防降级、完整游戏流程和平台验收仍待。不承诺任意原生模块可热更。
+**发布热更新。** 不把开发监听作为发布机制。受支持的 App／ABI／VM 路径须验证受信发布者签名和递增发布序号，再有界装载、兼容检查后提交；拒绝时旧代继续服务，不接受重放或降级。目前的证据仅为 Win64/MSVC 上显式启用 `publisher-archives` 的有限 SDK 夹具，签名方和已登记的激活提供者由调用方供给；不是普通 CLI 的发布入口，生产信任提供者（`TrustProvider`）、持久防降级（`FileRollbackStore` fsync）与受保护会话（`ProtectedUpdateSession`）已落地；完整游戏流程和平台验收仍待。不承诺任意原生模块可热更。
 
 ## 1. 已实现机制 [implemented]
 
@@ -30,7 +30,7 @@ let MAX_LEVEL = 60;         // 不可变全局，重载后按初始化表达式�
 `Vm::load(project, preserve_hot)` 在 `preserve_hot = true` 时（`interp.rs`）：
 
 1. 在旧工程仍完整可用时准备候选；仅迁移新旧双方都标记为 `hot` 的全局。按入口角色或依赖模块的源码路径配合声明名匹配，调整 import 顺序不应让两个同名计数器交换；移动依赖文件则不再视为同一模块。这不是跨包持久化 ID。
-   - `.wanglib` 的 `deps/pkgN/` 可能只是写包时分配的位置，也可能是真正的本地路径。若外部包因入口导入重排或本地占位而换槽，只有两代都由入口以同一包导入键唯一直接指向、包内相对入口和全部已检查文件路径、文件导入边及源码字节完全一致时，才按该键和包内相对路径保留热状态。`as` 别名可以改变；序号、别名和可选来源说明都不是身份凭据。
+   - 外部包在检查图中的 `deps/pkgN/` 或缓存相对路径可能只是分配位置，也可能是真正的本地路径。若外部包因入口导入重排或本地占位而换槽，只有两代都由入口以同一包导入键唯一直接指向、包内相对入口和全部已检查文件路径、文件导入边及源码字节完全一致时，才按该键和包内相对路径保留热状态。`as` 别名可以改变；序号、别名和可选来源说明都不是身份凭据。
    - 换槽时同时修改依赖内容（包括注释）、重复绑定、别名遮蔽或间接包身份不明，若影响原热状态则在初始化前拒绝。可先保持包内容不变完成重排，再单独提交兼容修改；无法证明归属时需冷装载。此规则不验证 Git 来源，也不提供跨版本持久化 ID。
 2. 遍历新工程全局，逐个经 `migrate_hot_value` 迁移：
    - 仅 Rust 宿主显式用 `driver::build_hosted_sources` 检查内存源码、并通过 `Vm::load_hosted_sources` 装入时，入口模块中私有、显式定型且初始化的本地非泛型平面 POD `struct` 的 `hot var` 可按位保留。两代必须是同一受检本地类型，字段名、顺序、类型和布局都不变，且原始载体未使用的字必须为零。修改布局（即使总大小相同）、嵌套结构、数组字段或拥有引用的结构不走此路径；不兼容在候选初始化前拒绝。该宿主模式只支持同步脚本：拒绝 `Task.*`、Task 句柄方法、分离 worker 和 async 声明。这不是字段迁移、归档格式或原生 ABI 保证。
@@ -124,31 +124,26 @@ Set-WangWatchBatch commit 1
 
 `Vm.reload_count: u64`（pub 字段）记录成功换入次数。嵌入方可读取它判断脚本是否发生过热更，或在日志中关联第几次热修。
 
-### 1.5 `.wanglib` 整模块热替换 [implemented]
+### 1.5 `.wanglib` WBC 整代替换 [implemented]
 
-`wang run app.wanglib --watch` 是本地归档监听，不验证发布者签名或递增发布序号。它使用同一套安全点机制，区别只在加载源：
+`wang run app.wanglib --watch` 是本地 WBC 归档监听，不验证发布者签名或递增发布序号；签名下载更新见 `wang_core::hybrid::update`（feature `publisher-archives` 下的 SDK API；生产信任提供者与受保护会话已落地（`TrustProvider` / `ProtectedUpdateSession`）；本机/模拟器/Kiri 验收即可，物理设备另计）。它和源码 watch 使用同一“校验后入槽、VM 安全点提交”原则，但装载路径是 WBC `HybridRegistry`：
 
-1. 启动读取归档、校验 ABI 并重建 `CheckedProject`；首次安装成功后，VM 才记下本次解码的确切内容摘要。
-2. CLI watcher 每 200ms 检查归档内容。仅修改时间或暂时缺失，不会把最后观测到的相同字节再次入槽；内容真的变更时，把实际校验的工程和该次解码字节的摘要一起入槽。即使复制保留了长度与时间戳，合法新版也可生效。推荐用同目录临时归档原子替换；不保证观察到两次轮询之间的中间版本。
-3. watcher 入槽不算换装成功。只有 VM 在安全点初始化并提交该候选后，才会打印以下日志并重启 `main`；检查时间不包含候选在槽内等待的时间：
+1. 启动读取 `WANGWBC1` 归档；非 `WANGWBC1`（含旧 `WANGLIB\x01/\x02`）直接报错 `... is not a WBC wanglib/1 archive (expected WANGWBC1); legacy WANGLIB source archives are not executable`。`Lib2Image::decode` 校验魔数、WyABI、target、section 哈希、整体摘要、镜像/栈图/程序段/slab 与 section 9 capabilities / section 10 策略快照；`Vm::load_hybrid_module` 先按宿主 `allowed_modules` 与归档内 profile 策略校验 `required_capabilities`（拒绝 `E_MODULE_DENIED` 且不装载），然后首次绑定方法槽；`WbcArchiveWatch::open` 记下通过校验的完整字节 SHA-256。
+2. CLI watcher 每 200ms 轮询归档内容（`WbcArchiveWatch::poll`）。仅修改时间、暂时缺失或恢复为仍被观测的相同字节，不会重复入槽；内容不同则先 `Lib2Image::decode` 校验，只有通过校验才更新观测指纹并把字节写入 `hybrid_reload_slot`。即使复制保留了长度与时间戳，合法新版也可生效。推荐同目录临时归档原子替换；不保证观察到两次轮询之间的中间版本。
+3. watcher 入槽不算换装成功。VM 在 WBC 安全点（语句边界 `Op::Nop` 的 `poll_reload`）取候选并调用 `HybridRegistry::load`：先解析导入/执行候选全局初始化，再以严格递增 generation `bind`/`rebind` 方法槽；成功后 `run_hybrid_main_watch` 重新进入入口导出，原 `main` 循环被新代接管。当前 CLI 成功换装不打印旧的 `unload old + install new` 安装行。
+4. 无法读取归档、损坏/截断、旧 `WANGLIB` 魔数、ABI/target/摘要不符时，CLI watcher 打印 `[wanglib] WBC reload rejected: ...`（原生宿主打印 `[wang-host] WBC reload rejected: ...`），旧模块继续运行；失败字节不更新观测指纹，修复后仍可触发重试。
+5. 候选解码通过但装载/全局初始化/方法表提交失败时，`prepare_load`/`install_prepared` 保持当前方法表、全局存储和观测状态；VM 打印 `[wang] WBC hot-swap rejected: ...`，旧代在原循环继续服务，进程不重启。
+6. 把文件恢复成仍被观测的已安装归档时，字节指纹未变化，watcher 不入槽、不重启；若另一代已经成功安装，同一份旧归档会按新内容重新校验并提交。原生插件监听同样以内容指纹去重，半写或缺失不撤回候选。
+7. `hybrid_reload_slot` 只保存通过 `Lib2Image::decode` 的完整候选；与源码 watch 的撤回/统计逻辑不同，WBC watcher 不解析源码或旧源码归档封套，也不执行 `WANG_WATCH_STATS` 统计。
 
-```text
-[wanglib] unload old + install new: <name> v<version> (N module(s), checked in MS ms)
-```
+WBC 装载语义（`Vm::reload_hybrid_module` / `HybridRegistry::load`）：
 
-4. 无法读取归档、归档损坏、ABI 不匹配或 capability 被拒时，CLI watcher 打印 `[wanglib] reload rejected: ...`（原生插件宿主为 `[wang-host] hot-swap rejected: ...`），旧模块继续运行。
-5. 可读归档若状态迁移不兼容或新全局初始化失败，VM 在装载阶段回滚，只打印 `[wang] hot-swap rejected: ...; old module kept serving`，不会报已换装。旧模块在原循环里继续跑，进程不重启。
-6. 把文件恢复成仍在运行的已安装归档时，CLI 会在安全点消费该次观察，但不重新初始化、重启或重置普通全局，也不报安装成功。若另一代已经成功安装，同一份旧归档则仍按正常兼容性要求换入。默认 C 原生插件监听也用已安装镜像的精确指纹去重：更晚的完整拒绝镜像只撤回尚未消费的不同插件候选，不影响已安装代和已被 VM 取走的候选；半写或缺失不撤回。
-7. CLI 若已完整解析较新的归档封套、但 ABI、目标、链接、源码或权限校验拒绝，会在报告拒绝前撤回槽中不同的归档候选。只影响尚未被 VM 取走的候选，不打断正在安装的版本或替换仍在运行的版本。缺失、读取异常、相同字节或无法解析的封套不会撤回候选。可用 `WANG_WATCH_STATS=1` 查看入槽次数，入槽不等于换装。
+- 新代方法表绑定新 WBC 实现，导出名映射重建到当前代；旧代库归档至在途 WBC 帧退出后由 `drain_archived` 回收，旧代导出不再作为新调用目标。
+- 候选全局按新代入口/初始化表达式建立；旧代 `hot var` 按 `(module, name)` 与精确 `RegType` 从旧 `GlobalStorage` 复制（`copy_hot_from`），同 `image_id` 才复制；非 hot 全局不保留。
+- WBC 路径不执行源码 VM 的 class/字段级 schema 迁移，也不在热全局类型不匹配时拒绝整代（不匹配时采用新代初始化值）；需要字段迁移或严格 schema 规则时使用源码热更路径或冷启动。
+- 方法表提交失败恢复已改绑槽位快照；句柄表跨 reload 不清空，旧句柄/旧代载荷按代际规则拒绝。不做 C# `partial` 式新旧同名类型共存。
 
-`vm.load(new_program, true)` 的实际装载语义：
-
-- 旧工程的函数表、类型表、非 hot 全局全部丢弃；旧模块独有的函数在新工程中不可见。
-- 新工程的函数、类型、全局全部装入；新代码完全接管；方法改实现/新增/删除随整包 AST 替换生效。
-- `hot var` 按 §1.2 / §1.6 迁移；不兼容时整体拒绝回滚，不留半更新 VM。
-- 不做 C# `partial` 式新旧同名类型共存，也不保留旧模块函数供旧调用链继续执行。
-
-回归测试 `crates/wang-core/tests/language.rs::wanglib_reload_unloads_old_module_code` 验证：第一个 `.wanglib` 定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二个 `.wanglib` 定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2），并断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
+回归测试 `crates/wang-core/tests/language.rs::reload_unloads_old_module_code` 验证：第一版源码定义 `old_only` 与 `hot var generation = 1`，运行输出 `a:1:1`；第二版源码定义 `new_only` 与 `generation = 2`，替换后输出 `b:1:2`（hot 值保留 1、新代码执行 2），并断言 `old_only` 已从 `project.functions` 消失、`new_only` 存在。
 
 ### 1.6 字段级 schema 迁移 [implemented]（2026-12-07 实测）
 
@@ -228,15 +223,15 @@ class Room {
 - 字段换名、增删、新增保留 ID 需要提高版本；只重排不需要。已保留的 ID 不得再用或移除。相同 ID 的字段类型必须保持一致，不支持自动类型转换。已安装的类不能在热更中删除、整类改名、更改依赖路径、换 schema ID，或由有标记切换为无标记（反之亦然）。
 - 即使当前没有这个类的实例，也会在运行候选初始化器之前拒绝不兼容换装（`E_HOT_SCHEMA_INCOMPATIBLE`）。无标记的类继续按旧规则迁移。冷加载开启新一段历史；不能保证跨进程持久化，也不生成持久化格式或原生 ABI，不支持用户迁移钩子。
 
-同一 VM 的源码归档进程内验证：`cargo test -p wang-core --test f4_stable_field_ids`。这不替代真实 BlackEngine、APK、iOS 或 Web 宿主验收。
+同一 VM 的源码热重载进程内验证：`cargo test -p wang-core --test f4_stable_field_ids`。WBC `.wanglib` 热更只复制同名同类型 `hot var`，不执行本节的 class/字段级 schema 迁移。这些测试不替代真实 BlackEngine、APK、iOS 或 Web 宿主验收。
 
 ### 1.7 原生插件宿主的边界
 
-Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 用同一进程观察 v1、替换为 v2 后正常退出。这里替换的是 VM 插件，不会重写 AOT 机器码。默认监听模式与 CLI 共用归档内容观测，按实际解码的字节判断变化，保留原生宿主的部署目标校验。仅触碰时间戳不会重启；保留时间戳和长度的真实替换仍可生效。轮询读取整份归档，但未变化时不装入整份字节、不重做类型检查。Windows 本机实测兼容替换、不兼容回滚、后续恢复、退出与一次性装载；未测其它平台。
+Cranelift hosted runtime 与 Windows x64 自链接 PE 可在设置 `WANG_PLUGIN` 时装载 `WANGWBC1` `.wanglib`；`WANG_PLUGIN_ONCE=1` 只装一次。`--no-plugins` 关闭原生插件引导。`wang_host_run` / `wang_host_run_watch`（及带模块 allow-list 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules`）只接受 `WANGWBC1`，旧 `WANGLIB\x01/\x02` 在安装前以退出码 2 拒绝。Windows 的 [专门验证](../scripts/verify-windows-player.ps1) 观察同一进程 v1→v2 正常退出；这里替换的是 WBC VM 插件，不会重写 AOT 机器码。默认监听模式与 CLI 共用 `WbcArchiveWatch` 内容观测，按实际解码的字节判断变化。仅触碰时间戳不会重启；保留时间戳和长度的真实替换仍可生效。轮询读取整份归档，但未变化时不装入整份字节。当前通用 host/Embed 路径对“合法但目标不匹配的已知 target”尚未做宿主角色拒绝（gap；签名更新 admission 会精确校验 target）；Windows 本机已有 WBC watch/legacy 拒绝证据，未测其它平台。
 
-验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。VM 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
+验收要观察**同一进程**执行 v1、接收更新、执行 v2，并检查退出码。WBC 直接重载与原生宿主引导是不同测试，不能互相代替。见 [Cranelift 插件说明](aot-cranelift.md)。
 
-`.wanglib` 默认 format 2（`wanglib/2`）是混合 AOT 热更容器：magic `WANGLIB\x02`，含 Cranelift 代码镜像、WyABI 入口与元数据（`WANGLIB\x02` 是 v2 容器格式，不是“第二代”方案）。旧 `--format 1` 源码归档（ABI 2，`WANGLIB\x01` 后接 JSON header）仍可显式构建，但已废弃并打印警告。
+`.wanglib` 是 WBC `wanglib/1` 容器：magic `WANGWBC1`，运行时 `wbc/1`。`--format` 选择与旧源码归档生产路径已移除。
 
 ### 1.8 并发换装安全 [implemented 于单解释线程模型]（2026-12-08 并发压测实测）
 
@@ -267,18 +262,17 @@ Windows 真 VM 门闩回归：`cargo test -p wang-core --test f4_hot_publication
 
 fixture：`examples/hotpatch/SrvV1.wang` / `SrvV2.wang` / `SrvBad.wang`。服务端为顺序 accept 循环；监听句柄用 `hot var listener: int` 保留，避免换装重启 `main` 后重绑同一端口；连接句柄本身不迁移。
 
-### 1.10 插件 capability gating [implemented 装载链路]（2026-12-08 实测）
+### 1.10 插件 capability gating [partial / 剩余缺口]
 
-`.wanglib` header 记录归档 `required`（打包时从包导入收集的所需模块集合）与构建工程的 `[modules]` 策略快照 `policy`。装载前校验 `required ⊆ policy`（`allow` 列表 + `deny` 优先，规则同 `[modules]` 清单模型）；任一所需模块不在生效 allow 集合即拒绝装载：
+旧源码归档 header 的 `required` / `policy` 字段与 `LibPackage::check_capabilities` 已随 `WANGLIB\x01` 格式物理删除。当前 `WANGWBC1` 容器以可选 section 9 `capabilities` 承载 `Lib2Image.required_capabilities`：`hybrid::build::build_lib2_inner` 从 `project.required_capabilities() ∪ referenced_capabilities()` 收集（含模块根与 `Ffi` / `NativePointer`），排序去重写出；`encode` / `decode` 校验名称非空、唯一且数量 ≤ 4096，非法载荷以 `Lib2Error::InvalidCapabilities` 拒绝。可选 section 10 `policy` 承载 `Lib2Image.policy: Option<ModulePolicy>` JSON 快照：`build_lib2_inner` 在 `build.allowed_modules` 为 `Some` 时写出排序 allow 与排序裁剪 deny（显式空 profile 通过 `profiles.default` 保留），非法 JSON 以 `Lib2Error::InvalidPolicy` 拒绝。
 
-```text
-[wang-host] hot-swap rejected: <plugin.wanglib>: module gpu not allowed by profile default
-```
+装载前校验：`Vm::load_hybrid_module` / `reload_hybrid_module` 与 watch 热更用 `check_wbc_capabilities` 同时校验宿主 `allowed_modules`（设置时）与归档内 profile 策略（非默认快照按 `effective_allow(None)`），越界以 `E_MODULE_DENIED`（无 profile 名时文案 `exceeds the archive profile policy`，有 section 11 所选 profile 名时文案 `module <X> not allowed by profile <Y>`）在装载前拒绝；`wang-embed::WangEngine::install_archive` 解码 `Lib2Image` 后以 `admit_wbc_capabilities` 按 `allow_ffi` / `allow_native_pointer`、非空 `host.allowed_modules` 与归档内 profile 策略校验，拒绝返回 `Compile` 3 且保留旧镜像。
 
-- 拒绝走既有回滚路径：坏工程不发布，旧模块继续服务，进程不重启。
-- 策略默认取归档内烘焙快照；`LibPackage::check_capabilities(host_policy, profile)` 可由宿主传入工程清单覆盖。宿主侧传入本工程 manifest 仍属 pending（当前 AOT/嵌入宿主未携带工程清单）。
-- header 加字段属破坏变更，`.wanglib` ABI 升至 2；旧 ABI 1 归档装载时显式拒绝。
-- 实测：`tests/hotswap-smoke.ps1` 第三档 gate 归档（`required=["gpu"]`、`allow=["core"]`）被拒绝，v2 继续服务；单测 `crates/wang-core/tests/wanglib_gate.rs` 覆盖默认策略放行、allow 外拒绝、宿主策略覆盖、`open_bytes` 拒绝四例。
+现状与剩余缺口：容器在 section 11 携带所选 profile 名（归档策略拒绝时给出 `module <X> not allowed by profile <Y>` 诊断），在 section 12 携带静态路径清单（宿主 `allowed_paths` 安装前预检）；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` / `wang_host_run_with_policy` 与 C 会话 ABI `wang_host_session_create_with_modules` / `wang_host_session_create_with_policy`（默认 `create` 保持不限制）已按 `required_capabilities` 与静态路径清单执行模块/路径预安装准入（拒绝 3，无效名单 1），未传名单的 `wang_host_run[_watch]` 保持不限制；`HostedArchiveSession::open_with_policy` 接受宿主 manifest `HostPolicy`（模块策略、profile 名与 `allowed_paths`）并在 open/apply 预检；WBC extern 宿主回调在安装时绑定 `EmbedHost` 回调并由 `register_host_fn` 刷新，未绑定调用返回运行时错误；物理设备与 Google Play 签名/政策不再作为 1.0.0 门禁；本机/Kiri/Simulator/Emulator 可复现证据为准。
+
+- 构建期保证：`wang build --mode lib --profile NAME` / `wang build --profile NAME` 用所选 profile 检查并降低，禁用模块会在检查/lowering 阶段拒绝（`module-gating` M3/M10）；归档记录所需 capability 集合与 section 10 profile 策略快照，并记录所选 profile 名（section 11）。
+- 后续目标：容器/sidecar 记录静态路径清单（按 profile 名诊断已通过 section 11 落地），宿主在安装/替换前继续复用失败保留旧代路径（`module-gating` M7、`hot-reload-modules` R14）。
+- 测试口径：`crates/wang-core/tests/wbc_memory_lifecycle.rs`（11 项，含 `vm_hybrid_load_enforces_wbc_capability_policy`、`wbc_extern_call_lowers_to_call_native_and_dispatches_registered_native` 与 `wbc_archive_profile_policy_snapshot_is_enforced_before_load`）、`crates/wang-embed/tests/embed_test.rs` 的 `wbc_capability_metadata_enforces_host_allow_list_before_install` / `wbc_extern_callback_binds_and_dispatches` / `wbc_archive_profile_policy_snapshot_is_enforced_by_embed`、`crates/wang-host/tests/wbc_modules.rs`（4 项）与 `hybrid/container.rs` capability 编解码拒绝用例覆盖 WBC 归档 gate；`crates/wang-core/tests/wanglib_gate.rs` 仍只测源码 VM 模块策略（`build_script` + `Vm::set_allowed_modules`），不能替代 WBC gate。
 
 ## 2. 语义边界：重载时各类状态的命运
 
@@ -312,11 +306,11 @@ fixture：`examples/hotpatch/SrvV1.wang` / `SrvV2.wang` / `SrvBad.wang`。服务
 
 ## 4. 模块装载/卸载设计 [基础实现 completed，按模块增量 planned]
 
-### 4.1 现状：整包模块替换已实现，CLI 监听为全量重建
+### 4.1 现状：整代替换已实现，CLI 监听为全量重建
 
-`.wanglib` 路径已实现“旧模块卸载 + 新模块安装”的整包替换（§1.5）：`vm.load(new_program, true)` 丢弃旧函数表/类型表/非 hot 全局，装入新工程，`hot var` 保留。回归测试断言旧模块独有函数消失、新模块函数可调用。
+WBC `.wanglib` 路径已实现整代方法表改绑（§1.5）：`HybridRegistry::load` 在执行候选初始化与预检后 `bind`/`rebind` 到新代，旧代库归档至在途帧退出后回收；兼容 `hot var` 按同名同类型复制。回归测试覆盖旧代导出消失、新代导出可调用、旧代拒绝与句柄表跨代有效。
 
-`wang run -w` 每次检测到变化仍调用 `build(path)`：`loader::load` 从入口文件开始**重新解析全部模块**，checker 重新检查整个工程，再由 VM 在语句安全点整体替换函数表、结构体表、全局表并重启 `main`。这条路径是整工程重建，不是按单 module 粒度的 AST 局部替换，也没有旧模块析构回调与跨模块引用失效检测。
+源码 `wang run -w` 每次检测到变化仍调用 `build(path)`：`loader::load` 从入口文件开始**重新解析全部模块**，checker 重新检查整个工程，再由 VM 在语句安全点通过 `Vm::load(new, true)` 整体替换函数表、结构体表、全局表并重启 `main`。两条路径都是整工程/整代重建，不是按单 module 粒度的 AST 局部替换，也没有旧模块析构回调与跨模块引用失效检测。
 
 ### 4.2 目标设计：按模块增量装卸（在整包替换之上）
 
@@ -411,7 +405,7 @@ fn main() {
 3. 第二个终端修改 `log` 的初始值（或函数体内输出文本），保存。观察第一个终端出现类似：
 
 ```text
-[wang] reloaded 1 module(s) in 3 ms (reload #1)
+[wang] published new program (1 module(s)) in 3 ms
 tick = 2, log = edited
 ```
 

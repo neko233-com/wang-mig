@@ -1,3 +1,6 @@
+#[allow(dead_code)]
+mod support;
+
 use std::{
     fs,
     io::ErrorKind,
@@ -77,10 +80,15 @@ fn source_and_packed_sources_reject_erased_channels_before_execution() {
         &["run", "main.wang"][..],
         &["build", "main.wang", "--no-plugins", "-o", "native"][..],
         &["build-bin", "main.wang", "--backend", "vm", "-o", "vm"][..],
-        &["build-lib", "--format", "1", "main.wang", "-o", "invalid.wanglib"][..],
     ] {
         assert_rejected(cli(dir, args));
     }
+    let archive_error = support::try_wbc_archive_to(dir, "main.wang", "invalid.wanglib", "server")
+        .unwrap_err();
+    assert!(
+        archive_error.contains("E_CHANNEL_ERASURE") && archive_error.contains("original typed handle"),
+        "{archive_error}"
+    );
     for artifact in [
         "native/wang.pack.json",
         "vm/wang.pack.json",
@@ -89,21 +97,26 @@ fn source_and_packed_sources_reject_erased_channels_before_execution() {
         assert!(!dir.join(artifact).exists(), "{artifact}");
     }
 
-    // An older producer could have packed an unused invalid declaration.
-    // Construct only that source fixture, with no channel allocation or I/O.
+    // A legacy source-archive envelope is not executable: reject it before
+    // any archive payload could run, in both text and JSON diagnostic modes.
     fs::write(&file, "fn main() {}").unwrap();
-    let build = cli(dir, &["build-lib", "--format", "1", "main.wang", "-o", "starter.wanglib"]);
-    assert!(build.status.success(), "{build:?}");
-    let valid = fs::read(dir.join("starter.wanglib")).unwrap();
-    const MAGIC: &[u8] = b"WANGLIB\x01";
-    let mut header: serde_json::Value =
-        serde_json::from_slice(valid.strip_prefix(MAGIC).unwrap()).unwrap();
-    assert_eq!(header["files"][0]["name"], "main.wang");
-    header["files"][0]["source"] = INVALID.into();
-    let mut prior = MAGIC.to_vec();
-    prior.extend(serde_json::to_vec(&header).unwrap());
-    fs::write(dir.join("prior.wanglib"), prior).unwrap();
-    assert_rejected(cli(dir, &["run", "prior.wanglib"]));
+    support::wbc_archive(dir, "main.wang", "valid.wanglib");
+    let legacy = dir.join("prior.wanglib");
+    fs::write(&legacy, b"WANGLIB\x01{\"format\":\"wanglib/1\"}").unwrap();
+    for args in [
+        &["run", "prior.wanglib"][..],
+        &["run", "prior.wanglib", "--error-format", "json"][..],
+    ] {
+        let rejected = cli(dir, args);
+        assert!(!rejected.status.success(), "{rejected:?}");
+        assert!(rejected.stdout.is_empty(), "{rejected:?}");
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(
+            stderr.contains("not a WBC wanglib/1 archive")
+                && stderr.contains("WANGWBC1"),
+            "{stderr}"
+        );
+    }
 }
 
 #[test]
@@ -121,13 +134,11 @@ fn valid_typed_aliases_and_one_way_erasure_work_in_vm_archive_and_native() {
     assert_eq!(vm.stdout, stdout);
     assert!(vm.stderr.is_empty(), "{vm:?}");
 
-    let packed = cli(dir, &["build-lib", "--format", "1", "main.wang", "-o", "good.wanglib"]);
-    assert!(packed.status.success(), "{packed:?}");
+    support::wbc_archive(dir, "main.wang", "good.wanglib");
     let archive = cli(dir, &["run", "good.wanglib"]);
     assert!(archive.status.success(), "{archive:?}");
     assert_eq!(archive.stdout, stdout);
-    let status = String::from_utf8_lossy(&archive.stderr);
-    assert!(status.starts_with("[wanglib] installed ") && status.lines().count() == 1, "{status}");
+    assert!(archive.stderr.is_empty(), "{archive:?}");
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))]
     {

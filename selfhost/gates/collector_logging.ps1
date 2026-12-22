@@ -23,9 +23,9 @@ Report ($hits.Count -eq 0) "legacy collector symbols absent from crates/ ($($hit
 $value = Get-Content crates\wang-core\src\value.rs -Raw
 Report ($value -match 'Rc<RefCell<Vec<Value>>>' -and $value -match 'Weak') "value.rs: Rc<RefCell<..>> containers + weak diagnostic registry"
 
-# Runnable behaviour evidence: Gc.wang interpreter parity smoke.
-$gc = & $WangBin run examples\Gc.wang 2>&1
-Report ($LASTEXITCODE -eq 0 -and ($gc -join " ") -match 'reachable children=1') "wang run examples/Gc.wang [$($gc -join ' | ')]"
+# Runnable behaviour evidence: MemoryModel.wang interpreter parity smoke.
+$gc = & $WangBin run examples/MemoryModel.wang 2>&1
+Report ($LASTEXITCODE -eq 0 -and ($gc -join " ") -match 'reachable children=1') "wang run examples/MemoryModel.wang [$($gc -join ' | ')]"
 
 # Logging: interpreter and native both run the stdlib suite.
 foreach ($mode in @(@(), @("--native"))) {
@@ -62,10 +62,10 @@ if ($exe.Count -eq 1) {
 $shaC = if (Test-Path $tmpC) { (Get-FileHash $tmpC -Algorithm SHA256).Hash } else { "MISSING" }
 Report ($nc -eq 0 -and $runC -eq 0 -and $shaC -eq $shaA -and $shaC -ne "MISSING") "logging native AOT == interpreter SHA256 [$shaC]"
 
-# Collector acceptance: repeated real runs of Gc.wang must print the same
+# Collector acceptance: repeated real runs of MemoryModel.wang must print the same
 # reachable-field count (no collection occurs; leak-by-design is documented).
-$g1 = & $WangBin run examples\Gc.wang 2>&1
-$g2 = & $WangBin run examples\Gc.wang 2>&1
+$g1 = & $WangBin run examples/MemoryModel.wang 2>&1
+$g2 = & $WangBin run examples/MemoryModel.wang 2>&1
 Report ($LASTEXITCODE -eq 0 -and (($g1 -join " ") -eq ($g2 -join " "))) "collector behaviour deterministic across runs [$($g1 -join ' | ')]"
 
 Write-Output "GAPS (read-only):"

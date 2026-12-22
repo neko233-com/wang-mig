@@ -1,7 +1,7 @@
 //! AOT 帧 safepoint 栈图的逐方法发射。
 //!
 //! 槽位种类、编码与根扫描严格复用 [`wang_core::hybrid::stackmap`] 的栈图规则；本模块
-//! 只做按方法收集、帧描述符查表与可被 `wanglib/2` 运行时消费的二进制段。
+//! 只做按方法收集、帧描述符查表与可被 `wanglib/1` 运行时消费的二进制段。
 
 use std::collections::HashMap;
 
@@ -128,7 +128,7 @@ impl AotStackMapTable {
         self.entries.is_empty()
     }
 
-    /// 编码为栈图二进制段，供 `wanglib/2` 运行时装载。
+    /// 编码为栈图二进制段，供 `wanglib/1` 运行时装载。
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(16);
         out.extend_from_slice(STACKMAP_MAGIC);

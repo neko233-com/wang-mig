@@ -1,0 +1,26 @@
+// Memory model: reference counting only. Wang has no tracing GC, no cycle
+// collector, and no allocation-threshold sweep. Acyclic containers are
+// reclaimed the moment the last `Rc` reference drops; a reference cycle is a
+// documented leak by design and must be broken with weak<T> or arena.
+
+class Node {
+    children: List<Node>;
+}
+
+fn main() {
+    let kept = new Node { children: List.New() };
+    kept.children.Push(kept);
+    Io.Println("reachable children={kept.children.Len()}");
+
+    {
+        let a = new Node { children: List.New() };
+        a.children.Push(a);
+        // `a` leaves this block, but the self-cycle keeps both slots alive.
+        // It is intentionally NOT collected: Wang has no cycle collector.
+    }
+
+    let plain: List<int> = List.New();
+    plain.Push(1);
+    plain.Push(2);
+    Io.Println("plain len={plain.Len()}");
+}

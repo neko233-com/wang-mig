@@ -17,7 +17,7 @@ function New-WangProductionCompileInvocation {
         [string]$CaptureLiteralSha256
     )
 
-    if ($Scope -cnotin @('CLI','CLI_THEN_PROTECTED_EMBED')) {
+    if ($Scope -cne 'CLI') {
         return [pscustomobject]@{ Status='HOLD'; Reason='scope'; CanExecute=$false }
     }
     foreach ($oid in @($Candidate,$Tree,$Base,$BaseTree)) {
@@ -42,7 +42,6 @@ function New-WangProductionCompileInvocation {
         }
     }
     $roles = @('cli')
-    if ($Scope -ceq 'CLI_THEN_PROTECTED_EMBED') { $roles += 'embed' }
     $request = [ordered]@{
         schema='wang-windows-production-compile-invocation/1'
         candidate=$Candidate

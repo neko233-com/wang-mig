@@ -15,7 +15,7 @@ pub(crate) fn unsigned_operand(dest: UIntTy, ty: &Type) -> bool {
     matches!(ty, Type::UInt(src) if src.bits() <= dest.bits())
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueFieldKind {
     Int32,
     Int64,
@@ -31,7 +31,7 @@ pub enum ValueFieldKind {
 /// The physical element descriptor is issued only while resolving a field.
 /// The nominal authorization remains on FieldLayout::declared. All internal
 /// ranges use 32-bit words; byte getters agree with the logical layout.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixedElementLayout {
     element: FixedArrayElement<()>,
     count: u8,

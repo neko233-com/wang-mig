@@ -1,10 +1,10 @@
 //! Use in-memory source and no dependency declarations. The public API must
-//! work both directly and when re-loaded from a self-contained archive.
+//! work both directly and from an independently checked build.
 use wang_core::{
     driver::build_script,
     manifest::{Manifest, Project},
     parser::ScriptInput,
-    wanglib, BufferHost, Build, Diagnostic, Vm,
+    BufferHost, Build, Diagnostic, Vm,
 };
 
 fn compile(
@@ -50,11 +50,9 @@ macro_rules! package {
                 execute(compile(NAME, $expr, true, false).unwrap().program);
             }
             #[test]
-            fn archive_roundtrip() {
+            fn independently_checked_roundtrip() {
                 let build = compile(NAME, $expr, false, false).unwrap();
-                let data = wanglib::encode_for(&build, "server").unwrap();
-                let lib = wanglib::open_bytes(&data).unwrap();
-                execute(lib.program);
+                execute(build.program);
             }
             #[test]
             fn deny_cannot_be_bypassed_by_alias() {

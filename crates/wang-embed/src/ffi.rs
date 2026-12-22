@@ -264,7 +264,7 @@ unsafe fn archive_bytes<'a>(buf: *const u8, len: usize) -> Result<&'a [u8], Wang
     Ok(unsafe { std::slice::from_raw_parts(buf, len) })
 }
 
-/// Load a `.wanglib` byte image as the initial program.
+/// Load a `WANGWBC1` byte image as the initial program.
 #[no_mangle]
 pub extern "C" fn wang_embed_load_bytecode(
     engine: *mut WangEngine,
@@ -359,7 +359,7 @@ pub extern "C" fn wang_embed_register_host_fn(
     engine.register_host_fn(name, callback, user).as_i32()
 }
 
-/// Hot-swap a `.wanglib` image. Failure keeps the previous program serving.
+/// Hot-swap a `WANGWBC1` image. Failure keeps the previous program serving.
 #[no_mangle]
 pub extern "C" fn wang_embed_hot_reload(
     engine: *mut WangEngine,

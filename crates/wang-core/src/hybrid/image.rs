@@ -205,7 +205,7 @@ fn decode_scalar(r: &mut Reader) -> Result<AbiScalar, ImageError> {
 pub struct TypeLayout {
     pub size_bytes: u32,
     pub align_bytes: u32,
-    /// 引用字段相对对象起始的字节偏移，升序；GC 扫描对象时按此定位引用槽。
+    /// 引用字段相对对象起始的字节偏移，升序；用于布局/引用槽校验与诊断（运行时无 GC）。
     pub ref_offsets: Vec<u32>,
 }
 
@@ -301,6 +301,11 @@ impl MethodFlags {
     /// 允许被热更 WangLib 覆盖（公共 API 边界内）。
     pub const HOT_UPDATABLE: u32 = 1 << 2;
     pub const EXPORTED: u32 = 1 << 3;
+    /// Source-checked-only method: carries a named payload enum or another
+    /// carrier with no host/native export ABI. Hosts must reject it.
+    pub const SOURCE_ONLY: u32 = 1 << 4;
+    /// Extern declaration supplied by the embedding host (no WBC body).
+    pub const NATIVE: u32 = 1 << 5;
 
     pub fn contains(self, flag: u32) -> bool {
         self.0 & flag == flag

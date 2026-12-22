@@ -1553,6 +1553,32 @@ impl Parser {
                         span,
                     };
                 }
+                TokenKind::Question => {
+                    let q_span = self.advance().span;
+                    let span = expr.span.join(q_span);
+                    let namespace = Expr {
+                        id: self.alloc_parent(span, 0),
+                        kind: ExprKind::Ident("Result".to_string()),
+                        span,
+                    };
+                    let callee = Expr {
+                        id: self.parent_id(span, [&namespace]),
+                        kind: ExprKind::Field {
+                            base: Box::new(namespace),
+                            name: "Try".to_string(),
+                        },
+                        span,
+                    };
+                    let id = self.parent_id(span, [&callee, &expr]);
+                    expr = Expr {
+                        id,
+                        kind: ExprKind::Call {
+                            callee: Box::new(callee),
+                            args: vec![expr],
+                        },
+                        span,
+                    };
+                }
                 TokenKind::Dot => {
                     self.advance();
                     let (name, name_span) = self.expect_member_name("field or method name");

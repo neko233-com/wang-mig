@@ -65,13 +65,13 @@ $sampleSourcePaths = @{
     'dispatch_match' = 'examples/DispatchMatch.wang'
     'reflection_schema' = 'examples/ReflectionSchema.wang'
     'tour' = 'examples/Tour.wang'
-    'gc' = 'examples/Gc.wang'
+    'memory' = 'examples/MemoryModel.wang'
     'interface' = 'examples/Interface.wang'
     'linq' = 'examples/Linq.wang'
     'logging' = 'examples/Logging.wang'
     'coroutine' = 'examples/Coroutine.wang'
 }
-$samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','gc','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric','scoped-index'
+$samples = 'typed-operators.test','float-remainder.test','async','particle_replay','integer-boundaries.test','call-arguments.test','nested-field.test','match-expressions.test','hello','soa','value_layout','task_scope','class','enum_state','dispatch_match','reflection_schema','tour','memory','interface','linq','logging','coroutine','scoped-fallible','scoped-call-cancel','scoped-join-boundary','scoped-numeric','scoped-index'
 foreach ($name in $samples) {
     $contract = $scoped[$name]
     $relativeSource = if ($contract) { $contract.file } else { $sampleSourcePaths[$name] }

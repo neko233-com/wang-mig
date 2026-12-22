@@ -4,16 +4,13 @@ use std::path::Path;
 use std::process::exit;
 
 use super::{check_cli_run_source, emit_diagnostics};
-use wang_core::{
-    host::StdHost, interp::FreshCliFailure,
-    source::Diagnostic, Vm,
-};
+use wang_core::{interp::FreshCliFailure, source::Diagnostic};
 
 pub(super) fn run_source(path: &Path, workspace_member: Option<&str>, args: Vec<String>, profile: Option<&str>) {
     let result = || -> Result<i32, Vec<Diagnostic>> {
         let source = check_cli_run_source(path, workspace_member, profile)
             .map_err(|error| error.into_diagnostics())?;
-        Vm::<StdHost>::run_fresh_cli_run_source(source, args, |diagnostics| {
+        wang_core::Vm::<wang_core::host::StdHost>::run_fresh_cli_run_source(source, args, |diagnostics| {
             emit_diagnostics(diagnostics, "json");
             exit(1)
         }).map_err(fresh_diagnostics)
@@ -21,16 +18,17 @@ pub(super) fn run_source(path: &Path, workspace_member: Option<&str>, args: Vec<
     finish(result(), "source run failed");
 }
 
-pub(super) fn run_archive(
-    path: &Path, args: Vec<String>, profile: Option<&str>,
-    host_policy: Option<&wang_core::manifest::ModulePolicy>,
-) {
+pub(super) fn run_archive(path: &Path, args: Vec<String>) {
     let result = || -> Result<i32, Vec<Diagnostic>> {
-        let package = wang_core::wanglib::open_fresh_cli_run_archive_diagnostics(path, profile, host_policy)?;
-        Vm::<StdHost>::run_opened_cli_run_archive(package, args, |diagnostics| {
-            emit_diagnostics(diagnostics, "json");
-            exit(1)
-        }).map_err(fresh_diagnostics)
+        let bytes = std::fs::read(path)
+            .map_err(|e| vec![Diagnostic::error_plain(format!("cannot read {}: {e}", path.display()))])?;
+        if !bytes.starts_with(wang_core::hybrid::WBC_MAGIC) {
+            return Err(vec![Diagnostic::error_plain(format!(
+                "{} is not a WBC wanglib/1 archive (expected WANGWBC1); legacy WANGLIB source archives are not executable",
+                path.display()
+            ))]);
+        }
+        super::run_wbc_payload(&bytes, args).map_err(|message| vec![Diagnostic::error_plain(message)])
     };
     finish(result(), "archive run failed");
 }

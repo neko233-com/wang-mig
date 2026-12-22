@@ -89,6 +89,35 @@ impl Float32Arithmetic {
     }
 }
 
+/// Signed integer -> binary64 conversion used by the AST, register IR and WBC.
+/// Large integers may round according to IEEE binary64 round-to-nearest-even.
+pub fn signed_integer_to_f64(value: i64) -> f64 {
+    value as f64
+}
+
+/// Unsigned integer -> binary64 conversion.
+pub fn unsigned_integer_to_f64(value: u64) -> f64 {
+    value as f64
+}
+
+/// binary64 -> the shared signed i64 carrier.
+///
+/// This intentionally preserves the current scalar language behavior: NaN
+/// becomes zero and out-of-range finite values saturate to i64 min/max. The
+/// target integer width is applied afterwards by the caller's `wrap`.
+/// A future checked-cast mode must change this one oracle plus its spec.
+pub fn f64_to_signed_integer_carrier(value: f64) -> i64 {
+    value as i64
+}
+
+/// binary64 -> the shared unsigned u64 bit carrier.
+///
+/// NaN becomes zero and negative/out-of-range values saturate according to
+/// Rust's float-to-unsigned cast. Narrow target widths wrap afterwards.
+pub fn f64_to_unsigned_integer_carrier(value: f64) -> u64 {
+    value as u64
+}
+
 /// Both bit patterns fit without alteration in every fixed integer width.
 pub const fn boolean_integer_bits(value: bool) -> i64 {
     value as i64

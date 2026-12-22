@@ -54,9 +54,12 @@ fn shared_bool_integer_graph_has_exact_widths_and_no_erased_or_global_inputs() {
         assert_eq!(ops.iter().filter(|op| matches!(op, Op::Call { .. })).count(), expected_calls);
     }
     assert_eq!(project.functions["m0::erased"].ret, Type::Any);
-    for key in ["m0::erased", "m0::global_nonzero"] {
-        assert!(checked_scalar_register_graph(&project, &project.functions[key]).is_none(), "{key}");
-    }
+    assert!(checked_scalar_register_graph(&project, &project.functions["m0::erased"]).is_none(),
+        "erased any result must keep the structured fallback");
+    let global = checked_scalar_register_graph(&project, &project.functions["m0::global_nonzero"])
+        .expect("global read can be represented in a verified scalar graph");
+    assert!(global.instructions().iter().any(|op| matches!(op, Op::GlobalGet { .. })));
+    assert!(!global.instructions().iter().any(|op| matches!(op, Op::Call { .. })));
 }
 
 #[test]

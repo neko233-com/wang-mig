@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use wang_core::driver::build_sources;
 use wang_core::lexer::{self, TokenKind};
-use wang_core::{formatter, json_order, parser, wanglib, SourceFile};
+use wang_core::{formatter, json_order, parser, SourceFile};
 
 #[test]
 fn source_ranges_do_not_look_past_the_last_byte() {
@@ -104,45 +104,23 @@ fn valid_tree_height_boundary_and_interpolation_ids() {
     build_sources("input.wang", &[("input.wang".into(), source.into())]).unwrap();
 }
 
-fn archive(source: &str) -> serde_json::Value {
-    serde_json::json!({
-        "format": "wanglib/1",
-        "abi": wanglib::ABI_VERSION,
-        "name": "input",
-        "version": "1",
-        "entry": "a.wang",
-        "files": [{"name":"a.wang","source":source}]
-    })
-}
-
-fn serialized(header: &serde_json::Value) -> Vec<u8> {
-    let mut bytes = b"WANGLIB\x01".to_vec();
-    serde_json::to_writer(&mut bytes, header).unwrap();
-    bytes
-}
-
 #[test]
-fn ambiguous_sources_links_and_unbounded_imports_are_rejected() {
-    let mut image = archive("fn main(){}");
-    image["files"]
-        .as_array_mut()
-        .unwrap()
-        .push(serde_json::json!({"name":"./a.wang","source":"fn main(){}"}));
-    assert!(wanglib::open_bytes(&serialized(&image))
-        .err()
-        .unwrap()
-        .contains("E_ARCHIVE_DUPLICATE"));
-    let mut linked = archive("fn main(){}");
-    linked["links"] = serde_json::json!([
-        {"from":"a.wang","package":"p","to":"q.wang"},
-        {"from":"a.wang","package":"p","to":"q.wang"}
-    ]);
-    assert!(wanglib::open_bytes(&serialized(&linked)).is_ok());
-    linked["links"][1]["to"] = serde_json::json!("r.wang");
-    assert!(wanglib::open_bytes(&serialized(&linked))
-        .err()
-        .unwrap()
-        .contains("E_ARCHIVE_DUPLICATE"));
+fn ambiguous_sources_and_unbounded_imports_are_rejected() {
+    let duplicate = build_sources(
+        "a.wang",
+        &[
+            ("a.wang".into(), "fn main(){}".into()),
+            ("./a.wang".into(), "fn main(){}".into()),
+        ],
+    )
+    .err()
+    .unwrap();
+    assert!(
+        duplicate
+            .iter()
+            .any(|d| d.message.contains("E_ARCHIVE_DUPLICATE")),
+        "{duplicate:?}"
+    );
 
     let files = (0..1024)
         .map(|i| {
@@ -213,20 +191,7 @@ fn exercise(i: usize, bits: u32) {
         json_order::parse(&json[..json.len() - 1]).is_err(),
         "JSON #{i}"
     );
-
-    let mut bytes = serialized(&archive(&code));
-    match i % 4 {
-        0 => {}
-        1 => bytes.truncate(bits as usize % bytes.len()),
-        2 => bytes[8] = 0xff,
-        _ => {} // correctly framed archive but bad source
-    }
-    assert_eq!(
-        wanglib::open_bytes(&bytes).is_ok(),
-        i % 4 == 0,
-        "archive #{i}"
-    );
-    assert!(bytes.len() + changed.len() + json.len() < 1024);
+    assert!(changed.len() + json.len() < 1024);
 }
 
 #[test]
@@ -255,5 +220,5 @@ fn mutation_campaign() {
         std::panic::resume_unwind(e);
     });
     assert_eq!(current + 1, COUNT);
-    println!("seed={SEED:#x} rounds={COUNT} source/check/format/json/archive input<1KiB deadline=5s elapsed={:?}", started.elapsed());
+    println!("seed={SEED:#x} rounds={COUNT} source/check/format/json input<1KiB deadline=5s elapsed={:?}", started.elapsed());
 }

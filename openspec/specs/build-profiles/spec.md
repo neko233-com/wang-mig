@@ -3,8 +3,8 @@
 ## Purpose
 
 > 范围：`wang build --mode`、`wang build-bin --mode`、`wang build-lib` 的产物形态、编译选项与 `wang.pack.json` 元数据。
-> 不含：交叉编译目标矩阵（见 [`../distribution/spec.md`](../distribution/spec.md)）、`.wanglib` 装载语义（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md)）。
-> 实现：`crates/wang-cli/src/main.rs::cmd_build` / `cmd_build_bin` / `cmd_build_lib`、`validate_binary_mode`。
+> 不含：交叉编译目标矩阵（见 [`../distribution/spec.md`](../distribution/spec.md)）、`.wanglib` WBC 容器结构与装载语义（见 [`../wanglib-packaging/spec.md`](../wanglib-packaging/spec.md)）。
+> 实现：`crates/wang-cli/src/main.rs::cmd_build` / `cmd_build_bin` / `cmd_build_lib` / `cmd_build_lib_lib2`、`validate_binary_mode`、`crates/wang-core/src/hybrid/{build,container,execution}.rs`、`wanglib/target.rs`。
 
 ## 总览
 
@@ -12,7 +12,7 @@
 |---|---|---|
 | R1-modes | 三个打包模式与 CLI 入口 | [implemented] |
 | R2-native-flags | server / app 的编译与链接选项 | [implemented]；app 窗口宿主 [planned] |
-| R3-lib-archive | lib 模式写入 `.wanglib` | [implemented] |
+| R3-lib-archive | lib 模式写入 `WANGWBC1` `.wanglib` 容器 | [implemented] |
 | R4-manifest | `wang.pack.json` 元数据 | [implemented] |
 | R5-boundaries | 模式边界与禁止事项 | [implemented] |
 
@@ -28,7 +28,7 @@
 - **Given** `examples/Hello.wang`，**When** `wang build examples/Hello.wang --mode server -o build/server`，**Then** 生成 `build/server/hello.exe` 与 `build/server/wang.pack.json`。
 - **Given** 同一文件，**When** `wang build examples/Hello.wang --mode app -o build/app`，**Then** 生成 app 模式元数据，二进制可运行。
 - **Given** `--mode nonsense`，**When** 构建，**Then** stderr 含 `unknown build mode`，退出码非 0。
-- **Given** `--mode lib --target wasm`，**When** 构建，**Then** 报 `lib packaging writes a .wanglib; use --target native`。
+- **Given** `--mode lib --target wasm`，**When** 构建，**Then** 报 `unknown lib target \`wasm\` (use native, or a native target such as windows / x86_64-pc-windows-msvc)`。
 
 **R1-modes 约束与验证依据**
 
@@ -56,23 +56,25 @@
 - **WHEN** 使用默认 Win64 自链接器或显式 MSVC 托管链接器进行本机原生 app 构建
 - **THEN** 新 PE32+ 的 Subsystem 为 2，能无控制台运行，且无需事后修改 PE；同一源码的默认及 server 构建仍为 3。
 
-### Requirement: R3-lib-archive — lib 模式写入 `.wanglib` [implemented]
+### Requirement: R3-lib-archive — lib 模式写入 `WANGWBC1` `.wanglib` 容器 [implemented]
 
-`lib` 模式 MUST 产出 `.wanglib` 源码归档，并 MUST 复用 `wanglib::pack_for` 的 target 校验（`server` / `android` / `ios`）。归档 MUST 可被 `wang run <file>.wanglib` 装载执行。
+`lib` 模式 MUST 通过 `hybrid::build::build_lib2`（CLI `cmd_build_lib_lib2`）产出 `.wanglib` WBC 容器（magic `WANGWBC1`，产品格式 `wanglib/1`，运行时 `wbc/1`），并 MUST 复用 `ArchiveTarget` 的 target 校验（`wanglib/target.rs`；CLI 可选项 `server` / `android` / `ios`）。归档 MUST 可被 `wang run <file>.wanglib` 的 WBC 运行时解码并按导出调用入口；存在 lowered `main` 导出时可执行入口。`android` / `ios` 目标 MUST 通过 `ExecutionContract::require_strict_wbc()`，不完整 WBC lowering 不得产出归档或 sidecar。
 
-- 依据：`main.rs::cmd_build_lib`、`wanglib::pack_for`
-- 约束：lib 模式不是原生静态库，不隐藏源码；不得在文档中写成 `.a` / `.so`。
-- 约束：`.wanglib` 的 target 元数据不阻止服务端解释器执行，但移动端宿主桥接仍为 `[partial]`（见 mobile-hot-update）。
+- 依据：`crates/wang-cli/src/main.rs::{cmd_build_lib,cmd_build_lib_lib2}`、`hybrid/build.rs::{build_lib2,build_wbc_executable}`、`hybrid/container.rs::Lib2Image`、`hybrid/execution.rs::ExecutionContract::for_wbc_build`、`wanglib/target.rs::ArchiveTarget::parse_library_option`
+- 约束 1：lib 模式不是原生静态库，不得在文档中写成 `.a` / `.so`；产物是 WBC 字节码容器，不是旧源码归档。`build-lib` 不写入源码段；可选诊断源码段存在也不参与执行。
+- 约束 2：`--mode lib` 的 `ArchiveTarget` 为 `server`；允许 `--target native` 或具体 native target 作为 sidecar 的 `native_target` 目标提示，拒绝 `wasm` 与未知目标。`build-lib --target` 则是部署标签，不改写 native 编译目标。
+- 约束 3：`server` 目标允许写入 `wbc_complete=false` 的容器并在 sidecar 报告 `stats`（lowered/aot_only/skipped）与 `execution` contract；移动 release 目标必须完整 WBC。不得把不完整 lowering 的归档表述为完整可移植执行；缺口见 [`docs/wbc-full-runtime-target.md`](../../../docs/wbc-full-runtime-target.md)。
+- 约束 4：`.wanglib` 的 target 元数据不阻止服务端 WBC 运行时解码，但移动端宿主桥接/本机模拟器验收已覆盖，物理设备/商店签名非门禁（见 [`../mobile-hot-update/spec.md`](../mobile-hot-update/spec.md)）。
 
 #### Scenario: R3-lib-archive 场景
-- **Given** `examples/hotpatch`，**When** `wang build --mode lib -o build/hotpatch.wanglib`，**Then** 生成归档与 `hotpatch.pack.json`，`wang run` 输出 `server room-42 generation=1`。
+- **Given** `examples/hotpatch`，**When** `wang build --mode lib -o build/hotpatch.wanglib`，**Then** 生成 `WANGWBC1` 归档与 `hotpatch.pack.json`（`archive_format=1`、`archive="wanglib/1"`、`runtime="wbc/1"`、`target="wanglib-server"`），`wang run` 输出 `server room-42 generation=1`（`crates/wang-cli/tests/cli_tools.rs::build_lib_mode_writes_archive_and_manifest`）。
 
 ### Requirement: R4-manifest — `wang.pack.json` 元数据 [implemented]
 
 `main.rs::write_pack_manifest` MUST 用 `serde_json` 写入 UTF-8 清单，含 `format = "wang-pack/1"`、`package`、`mode`、`target`、`source_files`、`entry_module`。清单只用于构建追溯，不得作为运行时授权或安全边界。
 
 - `build`、wasm、`build-bin` MUST 在输出目录写 `wang.pack.json`。target 分别为 `bin-aot`、`wasm`、`bin`（VM）或 `bin-aot`（Cranelift）。
-- `.wanglib` 构建 MUST 在归档旁写 `<stem>.pack.json`，target 为 `wanglib-<target>`。
+- `.wanglib` 构建 MUST 在归档旁写 `<stem>.pack.json`，包含 `mode="lib"`、`target="wanglib-<target>"`、`archive_format=1`、`archive="wanglib/1"`、`runtime="wbc/1"`、`image.sha256`/`bytes`、lowering `stats` 与 `execution` contract；原生目标另记 `native_target` / `target_layout="wanglib/1-little-endian-target-neutral"`。
 
 #### Scenario: R4-manifest 场景
 - **Given** 一次 server native 构建，**When** 读取 `wang.pack.json`，**Then** `"mode": "server"`、`"target": "bin-aot"`。
@@ -115,7 +117,7 @@ Cross linking MUST select nonempty `TARGET_CC`, then nonempty `CC_<canonical_tri
 
 ### Requirement: Library builds preserve the selected module profile
 
-`wang build --mode lib --profile NAME` MUST check the project with the selected profile and publish only its effective policy in the archive. It MUST NOT compile under the default policy after validating a profile name. Without a selected profile, ordinary library builds and `wang build-lib` retain the default policy.
+`wang build --mode lib --profile NAME` MUST check and lower the project with the selected profile. It MUST NOT compile under the default policy after validating a profile name. Without a selected profile, ordinary library builds and `wang build-lib` retain the default policy. `WANGWBC1` 容器以 section 9 `required_capabilities` 记录所需模块根与 `Ffi` / `NativePointer`，以 section 10 `policy` 记录构建 profile 策略快照（`build.allowed_modules` 为 `Some` 时写出排序 allow 与排序裁剪 deny，显式空 profile 通过 `profiles.default` 保留；非法 JSON 以 `Lib2Error::InvalidPolicy` 拒绝），受限 VM/Embed 在安装前按宿主策略与归档内 profile 策略（`effective_allow(None)`）校验；容器在 section 11 记录所选 profile 名并用于 profile 名诊断，在 section 12 记录静态路径清单供宿主安装前预检；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 已提供模块 allow-list 预安装准入，未传名单的默认入口保持不限制（见 [`../module-gating/spec.md`](../module-gating/spec.md) M7/M10）；宿主 manifest 的 profile 策略通过 `wang-host::HostPolicy` / `wang_host_run_with_policy` / `wang_host_session_create_with_policy` 作为 `host_policy` 传入预安装检查；section 11 的 profile 名用于归档内 profile 策略与宿主策略拒绝诊断。
 
 #### Scenario: Selected profile denies a reference allowed by default
 - **WHEN** the selected profile denies a module used in the entry and the default policy allows the reference
@@ -124,7 +126,7 @@ Cross linking MUST select nonempty `TARGET_CC`, then nonempty `CC_<canonical_tri
 
 #### Scenario: Selected profile grants a reference denied by default
 - **WHEN** the selected profile grants a referenced module omitted from the default allow list
-- **THEN** library packaging succeeds and the archive retains only the effective profile permissions, including base and selected denials
+- **THEN** checking and library lowering succeed under that profile; the sidecar records the build/lowering facts and the WBC container records required capabilities in section 9 plus the build profile policy snapshot in section 10, enforced by VM/Embed for host pre-install admission
 
 #### Scenario: Unknown profile or no profile
 - **WHEN** an unknown profile is requested

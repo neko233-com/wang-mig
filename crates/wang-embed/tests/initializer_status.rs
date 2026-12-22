@@ -1,12 +1,15 @@
 //! Checked C entry points, one live engine per case. No DLL, worker or panic.
+mod support;
+
 use std::{cell::Cell, ffi::c_void, ptr, slice};
-use wang_core::{driver::build_sources, wanglib, Build};
+use support::wbc_single;
 use wang_embed::*;
 
 const OLD: &str = r#"
 var counter: int64 = 41;
-fn next() -> int64 { counter += 1; return counter; }
-fn snapshot() -> [int64] { return [counter]; }
+pub fn next() -> int64 { counter += 1; return counter; }
+pub fn snapshot() -> [int64] { return [counter]; }
+fn main() {}
 "#;
 
 const CANDIDATE: &str = r#"
@@ -101,7 +104,8 @@ fn call(engine: &Engine, name: &str) -> WangValue {
     out
 }
 
-fn exercise(image: Option<&[u8]>) {
+#[test]
+fn source_initializer_reports_runtime_and_preserves_prior_state() {
     let state = Callbacks::default();
     let user = ptr::from_ref(&state).cast_mut().cast();
     let config = WangConfig { error_cb: Some(report), error_user: user, ..Default::default() };
@@ -126,10 +130,7 @@ fn exercise(image: Option<&[u8]>) {
     assert_ne!(token, 0);
     assert_eq!(state.reports.get(), 0);
 
-    let load = |out: &mut WangValue| match image {
-        None => wang_embed_eval(raw, CANDIDATE.as_ptr().cast(), CANDIDATE.len(), out),
-        Some(bytes) => wang_embed_load_bytecode(raw, bytes.as_ptr(), bytes.len()),
-    };
+    let load = |out: &mut WangValue| wang_embed_eval(raw, CANDIDATE.as_ptr().cast(), CANDIDATE.len(), out);
     let mut out = signed(71);
     let status = load(&mut out);
     assert_eq!(status, WangStatus::Runtime.as_i32());
@@ -141,9 +142,7 @@ fn exercise(image: Option<&[u8]>) {
     let message = String::from_utf8(text).unwrap();
     assert!(message.contains("startup"), "{message}");
     assert!(message.contains("config_value") && message.contains("returned status 2"), "{message}");
-    if image.is_none() {
-        assert_eq!((out.kind, out.i), (WangValueKind::Int as i32, 71));
-    }
+    assert_eq!((out.kind, out.i), (WangValueKind::Int as i32, 71));
     assert_eq!(wang_embed_result_handle(raw), token);
     assert_eq!(call(&engine, "next").i, 43);
     assert_eq!(wang_embed_value_get_index(raw, token, 0, &mut out), 0);
@@ -159,27 +158,11 @@ fn exercise(image: Option<&[u8]>) {
 }
 
 #[test]
-fn source_initializer_reports_runtime_and_preserves_prior_state() {
-    exercise(None);
-}
-
-#[test]
-fn archive_initializer_reports_runtime_and_preserves_prior_state() {
-    let project = build_sources("main.wang", &[("main.wang".into(), CANDIDATE.into())]).unwrap();
-    let build = Build::from_checked(project, ".".into(), "config", "1");
-    let bytes = wanglib::encode_for(&build, "server").unwrap();
-    assert_eq!(wanglib::ABI_VERSION, 2);
-    exercise(Some(&bytes));
-}
-
-#[test]
 fn empty_archive_buffers_report_compile_and_keep_the_live_generation() {
     let raw = wang_embed_engine(&WangConfig::default());
     assert!(!raw.is_null());
     let engine = Engine(raw);
-    let project = build_sources("main.wang", &[("main.wang".into(), OLD.into())]).unwrap();
-    let build = Build::from_checked(project, ".".into(), "empty-archive-control", "1");
-    let valid = wanglib::encode_for(&build, "server").unwrap();
+    let valid = wbc_single(OLD);
     assert_eq!(wang_embed_load_bytecode(raw, valid.as_ptr(), valid.len()), 0);
     assert_eq!(call(&engine, "next").i, 42);
     assert_eq!(call(&engine, "snapshot").kind, WangValueKind::Array as i32);

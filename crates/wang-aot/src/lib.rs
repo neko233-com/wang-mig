@@ -44,6 +44,7 @@ use wang_core::ir::{
 use wang_core::types::Type;
 
 mod any_integer;
+pub mod wbc_backend;
 mod linker;
 mod runtime_cache;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
@@ -96,7 +97,7 @@ mod local_strong;
 mod numeric_pow;
 mod fma32;
 mod owned_record;
-use owned_record::Cleanup;
+use owned_record::{Cleanup, ContainerKind};
 mod pointer;
 mod reflection;
 mod register_cfg;
@@ -691,8 +692,10 @@ struct Runtime {
     list_fill: RuntimeId,
     list_truncate: RuntimeId,
     list_add_range: RuntimeId,
+    list_free: RuntimeId,
     map_new: RuntimeId,
     map_set: RuntimeId,
+    map_set_copy: RuntimeId,
     map_get: RuntimeId,
     map_has: RuntimeId,
     map_remove: RuntimeId,
@@ -701,6 +704,7 @@ struct Runtime {
     map_values: RuntimeId,
     map_clear: RuntimeId,
     map_get_or: RuntimeId,
+    map_free: RuntimeId,
     set_values: RuntimeId,
     set_new: RuntimeId,
     set_add: RuntimeId,
@@ -1006,8 +1010,10 @@ impl Runtime {
             list_fill: declare("wang_list_fill", &[ptr, types::I64], &[])?,
             list_truncate: declare("wang_list_truncate", &[ptr, types::I64], &[])?,
             list_add_range: declare("wang_list_add_range", &[ptr, ptr], &[])?,
+            list_free: declare("wang_list_free", &[ptr], &[])?,
             map_new: declare("wang_map_new", &[], &[ptr])?,
             map_set: declare("wang_map_set", &[ptr, types::I64, types::I64, types::I64], &[])?,
+            map_set_copy: declare("wang_map_set_copy", &[ptr, types::I64, types::I64, types::I64], &[])?,
             map_get: declare("wang_map_get", &[ptr, types::I64, types::I64], &[types::I64])?,
             map_has: declare("wang_map_has", &[ptr, types::I64, types::I64], &[types::I64])?,
             map_remove: declare("wang_map_remove", &[ptr, types::I64, types::I64], &[types::I64])?,
@@ -1016,6 +1022,7 @@ impl Runtime {
             map_values: declare("wang_map_values", &[ptr], &[ptr])?,
             map_clear: declare("wang_map_clear", &[ptr], &[])?,
             map_get_or: declare("wang_map_get_or", &[ptr, types::I64, types::I64, types::I64], &[types::I64])?,
+            map_free: declare("wang_map_free", &[ptr], &[])?,
             set_values: declare("wang_set_values", &[ptr], &[ptr])?,
             set_new: declare("wang_set_new", &[], &[ptr])?,
             set_add: declare("wang_set_add", &[ptr, types::I64, types::I64], &[types::I64])?,
@@ -1138,6 +1145,12 @@ struct FnState {
     // actual path across branch joins and loop backedges.
     unique_strings: HashMap<u32, Variable>,
     drops: Vec<Cleanup>,
+    /// Fresh List/Map locals that may be released at lexical scope exit.
+    tracked_containers: HashMap<u32, ContainerKind>,
+    /// Fresh string locals that may be released at lexical scope exit.
+    tracked_strings: HashSet<u32>,
+    /// Tracked locals observed in an escaping position; never released.
+    escaped_containers: HashSet<u32>,
     local_strong: Option<Box<local_strong::Plan>>,
     local_arena: Option<Box<local_arena::Plan>>,
     loops: Vec<(LoopId, LoopTargets)>,
@@ -1185,6 +1198,9 @@ impl FnState {
             scopes: vec![HashMap::new()],
             unique_strings: HashMap::new(),
             drops: Vec::new(),
+            tracked_containers: HashMap::new(),
+            tracked_strings: HashSet::new(),
+            escaped_containers: HashSet::new(),
             local_strong: None,
             local_arena: None,
             loops: Vec::new(),
@@ -1225,6 +1241,13 @@ impl FnState {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name).map(|(var, _)| *var))
+    }
+
+    fn mark_escaped_variable(&mut self, variable: Variable) {
+        let id = variable.as_u32();
+        if self.tracked_containers.contains_key(&id) || self.tracked_strings.contains(&id) {
+            self.escaped_containers.insert(id);
+        }
     }
 
     fn emitted_class_constructor(
@@ -3046,6 +3069,12 @@ impl<'a> AotCompiler<'a> {
         state: &mut FnState,
         store: &Store,
     ) -> Result<(), String> {
+        self.mark_escape_expr(state, &store.rhs);
+        if let Place::Local(name) = store.destination() {
+            if let Some(var) = state.lookup(name) {
+                state.mark_escaped_variable(var);
+            }
+        }
         let program = self.program;
         if let Some(plan) = wang_core::ir::owned_transfer(program, &store.rhs, Some(store))? {
             return self.replace_owned_record(builder, state, store, plan);
@@ -3179,6 +3208,105 @@ impl<'a> AotCompiler<'a> {
         Ok(())
     }
 
+    /// Mark tracked locals that appear in an escaping value position.
+    /// Map.Set copies string keys and Get/GetOr/Has/Remove borrow keys, so
+    /// those positions do not escape the caller's local string.
+    fn mark_escape_expr(&self, state: &mut FnState, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Ident(name) => {
+                if let Some(variable) = state.lookup(name) {
+                    state.mark_escaped_variable(variable);
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { base, name } = &callee.kind {
+                    if let Ok(Type::Map(key_ty, _)) = self.expr_type(base.id) {
+                        match name.as_str() {
+                            "Set" => {
+                                if let Some(key) = args.first() {
+                                    if !matches!(key_ty.as_ref(), Type::Str) {
+                                        self.mark_escape_expr(state, key);
+                                    }
+                                }
+                                if let Some(value) = args.get(1) {
+                                    self.mark_escape_expr(state, value);
+                                }
+                                return;
+                            }
+                            "Get" | "Has" | "Remove" => return,
+                            "GetOr" => {
+                                if let Some(fallback) = args.get(1) {
+                                    self.mark_escape_expr(state, fallback);
+                                }
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for arg in args {
+                    self.mark_escape_expr(state, arg);
+                }
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.mark_escape_expr(state, left);
+                self.mark_escape_expr(state, right);
+            }
+            ExprKind::Range { start, end } => {
+                self.mark_escape_expr(state, start);
+                self.mark_escape_expr(state, end);
+            }
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Await(expr)
+            | ExprKind::Cast { expr, .. } => self.mark_escape_expr(state, expr),
+            ExprKind::Match { subject, arms } => {
+                self.mark_escape_expr(state, subject);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.mark_escape_expr(state, guard);
+                    }
+                    self.mark_escape_expr(state, &arm.result);
+                }
+            }
+            ExprKind::Array(items) => {
+                for item in items {
+                    self.mark_escape_expr(state, item);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for (_, value) in fields {
+                    self.mark_escape_expr(state, value);
+                }
+            }
+            ExprKind::Index { index, .. } => self.mark_escape_expr(state, index),
+            ExprKind::Str(segments) => {
+                for segment in segments {
+                    if let StrSeg::Expr(inner) = segment {
+                        self.mark_escape_expr(state, inner);
+                    }
+                }
+            }
+            ExprKind::Field { .. }
+            | ExprKind::Int(_)
+            | ExprKind::WideInt(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::BytesLit(_)
+            | ExprKind::EnumVariant { .. } => {}
+        }
+    }
+
+    fn fresh_container_kind(&self, init: &Expr, ty: &Type) -> Option<ContainerKind> {
+        let Res::Builtin { name } = self.program.resolutions.get(init.id as usize)? else {
+            return None;
+        };
+        match (ty, name.as_str()) {
+            (Type::List(_), "List.New") => Some(ContainerKind::List),
+            (Type::Map(_, _), "Map.New") => Some(ContainerKind::Map),
+            _ => None,
+        }
+    }
+
     fn compile_stmt(
         &mut self,
         builder: &mut FunctionBuilder,
@@ -3217,6 +3345,12 @@ impl<'a> AotCompiler<'a> {
                     return self.bind_owned_record(builder, state, name, init, plan);
                 }
                 let ty = self.expr_type(init.id)?;
+                let container_kind = self.fresh_container_kind(init, &ty);
+                let fresh_string = matches!(ty, Type::Str)
+                    && matches!(init.kind, ExprKind::Str(_));
+                if container_kind.is_none() && !fresh_string {
+                    self.mark_escape_expr(state, init);
+                }
                 let Some(ct) = self.register_type(&ty)? else {
                     return Err("AOT cannot bind a void value".to_string());
                 };
@@ -3238,6 +3372,13 @@ impl<'a> AotCompiler<'a> {
                 let var = state.bind_typed(builder, name, ct, ty.clone());
                 let stored = self.coerce(builder, value, ct);
                 builder.def_var(var, stored);
+                if let Some(kind) = container_kind {
+                    state.tracked_containers.insert(var.as_u32(), kind);
+                    state.drops.push(Cleanup::OwnedContainer { variable: var, kind });
+                } else if fresh_string {
+                    state.tracked_strings.insert(var.as_u32());
+                    state.drops.push(Cleanup::OwnedString { variable: var });
+                }
                 if stored == value {
                     if let Some(constructor) = class_origin {
                         state.class_equality_bindings.insert(var.as_u32(), constructor);
@@ -3254,6 +3395,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             Statement::PropagateResult { success, operand, plan } => {
+                self.mark_escape_expr(state, operand);
                 use wang_core::ir::ResultSuccess;
                 use wang_core::types::InlineVariant;
 
@@ -3319,6 +3461,7 @@ impl<'a> AotCompiler<'a> {
             }
             Statement::Assign(store) => self.compile_store(builder, state, store)?,
             Statement::Evaluate(expr) => {
+                self.mark_escape_expr(state, expr);
                 let value = self.expr(builder, state, expr)?;
                 self.release_scalar_text_input(builder, state, expr, value)?;
                 let ty = self.expr_type(expr.id)?;
@@ -3333,6 +3476,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             Statement::Branch { condition, if_true, if_false } => {
+                self.mark_escape_expr(state, condition);
                 let raw = self.expr(builder, state, condition)?;
                 let condition = self.as_bool(builder, raw);
                 let then_bb = builder.create_block();
@@ -3354,6 +3498,7 @@ impl<'a> AotCompiler<'a> {
                 builder.switch_to_block(merge_bb);
             }
             Statement::While { id, condition, body } => {
+                self.mark_escape_expr(state, condition);
                 let header = builder.create_block();
                 let body_bb = builder.create_block();
                 let exit = builder.create_block();
@@ -3380,6 +3525,8 @@ impl<'a> AotCompiler<'a> {
                 builder.switch_to_block(exit);
             }
             Statement::Range { id, binding, bounds, body } => {
+                self.mark_escape_expr(state, &bounds.start);
+                self.mark_escape_expr(state, &bounds.end);
                 let start = self.expr(builder, state, &bounds.start)?;
                 let end = self.expr(builder, state, &bounds.end)?;
                 // The limit dominates the entire loop. The induction variable
@@ -3443,6 +3590,9 @@ impl<'a> AotCompiler<'a> {
                 builder.ins().jump(target, &[]);
             }
             Statement::Return(value) => {
+                if let Some(value) = value {
+                    self.mark_escape_expr(state, value);
+                }
                 if !matches!(state.typed_phase, typed_root::Phase::Outside)
                     && (!matches!(state.typed_phase, typed_root::Phase::Consumed)
                         || !self.typed_plan.as_ref().is_some_and(|plan| plan.permits_return(value.as_ref())))
@@ -3485,6 +3635,7 @@ impl<'a> AotCompiler<'a> {
                 }
             }
             Statement::Spawn(source) => {
+                self.mark_escape_expr(state, source);
                 let plan = self.call_plan(source)?;
                 let (module, name) = plan.detached_target().map_err(|e| e.message().to_string())?;
                 let key = format!("m{module}::{name}");
@@ -5564,7 +5715,7 @@ fn map_method(
             }
             "Set" => {
                 let slot = self.slot_from_value(builder, vals[1], value_ty);
-                self.call_runtime(builder, self.runtime.map_set, &[receiver, key, slot, tag]);
+                self.call_runtime(builder, self.runtime.map_set_copy, &[receiver, key, slot, tag]);
                 Ok(zero)
             }
             "GetOr" => {

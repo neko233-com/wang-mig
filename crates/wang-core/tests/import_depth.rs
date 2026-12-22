@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use wang_core::driver::{build, build_project_cached, build_sources};
 use wang_core::loader::ParseCache;
 use wang_core::manifest::Project;
-use wang_core::wanglib;
 
 struct Package {
     root: PathBuf,
@@ -66,14 +65,13 @@ fn chain(count: usize, cycle: bool) -> Vec<(String, String)> {
 }
 
 #[test]
-fn filesystem_and_archive_reject_the_same_active_depth() {
+fn filesystem_and_memory_sources_reject_the_same_active_depth() {
     let valid = chain(64, false);
     let package = Package::new(&valid);
     let result = build(&package.root.join("m0.wang")).unwrap();
     assert_eq!(result.program.modules.len(), 64);
-    let bytes = wanglib::encode_for(&result, "server").unwrap();
     assert_eq!(
-        wanglib::open_bytes(&bytes).unwrap().program.modules.len(),
+        build_sources("m0.wang", &valid).unwrap().modules.len(),
         64
     );
 

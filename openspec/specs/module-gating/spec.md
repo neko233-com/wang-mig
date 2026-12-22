@@ -2,9 +2,9 @@
 
 ## Purpose
 
-> 范围：`wang.toml [modules]` 声明、profile 选择、check 阶段拒绝、可达性裁剪、产物证明、运行时 capability 断言、`.wanglib` 插件 capability gating。
+> 范围：`wang.toml [modules]` 声明、profile 选择、check 阶段拒绝、可达性裁剪、产物证明、运行时 capability 断言、WBC `.wanglib` required capability 元数据、section 10 profile 策略快照与预安装校验（剩余缺口：静态路径清单（profile 名诊断已落地））。
 > 不含：内置包自身实现（见 `stdlib-platform` / `stdlib-network`）、AOT 代码生成内部（见 [原生构建](../build-profiles/spec.md) / `aot-plugin-host`）。
-> 实现现状基线：2026-12-08。
+> 实现现状基线：2026-12-22。
 
 ## 总览
 
@@ -16,7 +16,7 @@
 | M4-reachability-prune | 入口静态可达性扫描 + 未用禁用模块不进产物 | [implemented]（部分：Wang 模块函数体 / 全局 / 静态数据剔除 + 引用编译期拒绝；运行时按需导入见 module-trimming T11，已写待验） |
 | M5-artifact-proof | 产物符号 / 字符串扫描证明禁用模块未进入产物 | [implemented]（部分：对象符号表 / 字符串扫描方法落地；全量 thunk 注册表摘符号随 M6） |
 | M6-runtime-capability | VM 启动校验引用模块集合 ⊆ 允许集合，越界结构化拒绝 | [implemented]（VM 装载回查；完整注册表枚举仍 planned） |
-| M7-plugin-gating | `.wanglib` manifest 声明所需模块，装载前校验 | [implemented 装载链路；宿主工程策略覆盖 pending] |
+| M7-plugin-gating | WBC `.wanglib` 声明所需模块/策略，装载前校验 | [partial]（section 9 `required_capabilities`、section 10 构建 profile 策略快照与 VM/Embed 安装前准入已落地；`wang-host` 路径式 C ABI `with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 模块 allow-list 准入已落地；静态路径清单与宿主 `host_policy` 预安装检查已落地） |
 
 ---
 
@@ -120,23 +120,29 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 仍 planned：
 
 - **完整注册表枚举**：builtins 命名空间 / stdlib 包 / 反射暴露模块的全量注册表当前未集中登记（`builtins.rs` 无注册表清单）；运行时只能回查程序静态引用集合。待运行时车道在启动路径注册一份模块清单后，再做“已注册 ⊆ 允许”的全量断言。
-- 宿主嵌入 / `.wanglib` 装载路径注入：`wang-host/**` 由插件车道接入；CLI 侧已注入，host 侧接口（`Vm::set_allowed_modules`）见跨车道备忘。
+- 宿主嵌入 / `.wanglib` WBC 装载路径：`Vm::load_hybrid_module` / `reload_hybrid_module` / watch 热更与 `wang-embed::WangEngine::install_archive` 已按 `required_capabilities` 与归档 section 10 profile 策略在安装前校验 `allowed_modules` / `allow_ffi` / `allow_native_pointer`；`wang-host` 路径式 C ABI 的 `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 已按模块 allow-list 在安装前（会话含后续 apply）校验 `required_capabilities`（拒绝返回 3，无效名单返回 1），未传名单的默认入口保持不限制；完整注册表枚举仍 planned。
 
-### Requirement: M7-plugin-gating — 插件 capability gating [implemented 装载链路；宿主工程策略覆盖 pending]
+### Requirement: M7-plugin-gating — WBC 插件 capability gating [partial]
 
-宿主 MUST 在装载插件之前校验其 required 模块与有效策略。
+旧 `WANGLIB\x01` 源码归档 header 的 `required` / `policy` 字段与装载前 `check_capabilities` 校验已随格式物理删除。当前 `WANGWBC1` 容器以可选 section 9 `capabilities` 承载 `Lib2Image.required_capabilities`：`hybrid::build::build_lib2_inner` 从 `project.required_capabilities() ∪ referenced_capabilities()` 收集（含模块根与 `Ffi` / `NativePointer`），排序去重写出；`encode` / `decode` 校验名称非空、唯一且数量 ≤ 4096，非法载荷以 `Lib2Error::InvalidCapabilities` 拒绝。可选 section 10 `policy` 承载 `Lib2Image.policy: Option<ModulePolicy>` JSON 快照：`build_lib2_inner` 在 `build.allowed_modules` 为 `Some` 时写出排序 allow 与排序裁剪 deny（显式空 profile 通过 `profiles.default` 保留），非法 JSON 以 `Lib2Error::InvalidPolicy` 拒绝。
 
-#### Scenario: 新插件请求不允许的模块
+已落地准入：`Vm::load_hybrid_module` / `reload_hybrid_module` / watch 热更用 `check_wbc_capabilities` 同时校验宿主 `allowed_modules`（设置时）与归档内 profile 策略（非默认快照按 `effective_allow(None)`），越界以 `E_MODULE_DENIED`（无 profile 名时文案 `exceeds the archive profile policy`，有 section 11 所选 profile 名时文案 `module <X> not allowed by profile <Y>`）在装载前拒绝；`wang-embed::WangEngine::install_archive` 解码 `Lib2Image` 后以 `admit_wbc_capabilities` 按 `allow_ffi` / `allow_native_pointer`、非空 `host.allowed_modules` 与归档内 profile 策略校验，拒绝返回 `Compile` 3 并保留旧镜像。可选 section 11 `profile` 承载 `Lib2Image.selected_profile` UTF-8 名（非空且 ≤ 256 字节，尾随字节以 `Lib2Error::InvalidProfile` 拒绝），pack sidecar 写出 `module_profile`。
 
-- **WHEN** 新插件请求不允许的模块
-- **THEN** 拒绝替换并保留旧插件。
+目标契约（已落地）：pack sidecar 记录策略快照、`module_profile` 与 `static_paths`；宿主 manifest 策略通过 `HostPolicy` / `wang_host_run_with_policy` / `wang_host_session_create_with_policy` 预安装检查；按 profile 名诊断 `module <X> not allowed by profile <Y>` 通过 section 11/宿主 profile 落地；section 10 策略快照已在 VM/Embed 安装前强制，拒绝时旧代继续服务并复用回滚路径。
+
+#### Scenario: 新插件请求不允许的模块（部分成立）
+
+- **WHEN** 新 WBC 插件声明需要不被宿主 `allowed_modules` 或归档 section 10 profile 策略允许的 capability（或禁用 `Ffi` / `NativePointer`）
+- **THEN** 宿主在安装前以 `Compile` 3 / `E_MODULE_DENIED` 拒绝替换并保留旧插件；归档策略拒绝时按 section 11 所选 profile 名给出 `module <X> not allowed by profile <Y>` 诊断；静态路径清单（section 12）与宿主 `HostPolicy` 已落地
 
 **M7-plugin-gating 约束与验证依据**
 
-`.wanglib` header 携带 `required`（所需模块集合）与烘焙 `policy` 快照；`open` 装载前用 `ModulePolicy::is_allowed` 校验，超集拒绝并诊断 `module <X> not allowed by profile <Y>`，旧模块继续服务。
-
-- 依据：`wang-core/src/wanglib.rs`（`LibHeader.required/policy`、`check_capabilities`）、`tests/wanglib_gate.rs`、`tests/hotswap-smoke.ps1` gate 档；ABI 升至 2。
-- 遗留 [pending]：宿主进程把自身工程 manifest 策略作为 `host_policy` 覆盖传入（当前 AOT/嵌入宿主未携带工程清单）；check 阶段对禁用模块引用的结构化报错仍属 M3。
+- 已落地：`hybrid/container.rs` section 9 `SECTION_CAPABILITIES` / section 10 `SECTION_POLICY` / section 11 `SECTION_PROFILE` 编解码与 `InvalidCapabilities` / `InvalidPolicy` / `InvalidProfile` 拒绝；`hybrid/build.rs` 写出 `required_capabilities`、`policy` 快照与 `selected_profile`；`interp.rs::check_wbc_capabilities`（`load_hybrid_module` / `reload_hybrid_module` / watch）；`wang-embed/src/engine.rs::admit_wbc_capabilities`。
+- 测试：`crates/wang-core/tests/wbc_memory_lifecycle.rs`（11 项，含 `vm_hybrid_load_enforces_wbc_capability_policy`、`wbc_extern_call_lowers_to_call_native_and_dispatches_registered_native` 与 `wbc_archive_profile_policy_snapshot_is_enforced_before_load`）、`crates/wang-embed/tests/embed_test.rs::wbc_capability_metadata_enforces_host_allow_list_before_install` / `wbc_extern_callback_binds_and_dispatches` / `wbc_archive_profile_policy_snapshot_is_enforced_by_embed`、`crates/wang-host/tests/wbc_modules.rs`（4 项）、`hybrid/container.rs` capability/policy/profile 编解码正反例。
+- 现状与剩余缺口：容器在 section 11 携带所选 profile 名（归档策略拒绝时给出 `module <X> not allowed by profile <Y>` 诊断），在 section 12 携带静态路径清单（宿主 `allowed_paths` 安装前预检）；`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 已提供模块 allow-list 预安装准入，未传名单的默认入口保持不限制；WBC extern 宿主回调在安装时绑定 `EmbedHost` 回调并由 `register_host_fn` 刷新，未绑定调用返回运行时错误。
+- 构建期保证：`wang build --mode lib --profile NAME` / `wang build-lib --profile NAME` 用所选 profile 完成检查与 lowering（见 build-profiles），归档记录所需 capability 集合与 section 10 profile 策略快照，并记录所选 profile 名（section 11）。
+- `crates/wang-core/tests/wanglib_gate.rs` 仍覆盖源码/VM 模块策略（`build_script` + `Vm::set_allowed_modules`），不能替代 WBC 归档 gate。
+- 已落地：宿主进程把自身工程 manifest 的 profile 策略作为 `host_policy` 通过 `wang-host::HostPolicy` / `wang_host_run_with_policy` / `wang_host_session_create_with_policy` 传入执行预安装检查（归档 section 10 快照、section 11 profile 名诊断与 section 12 静态路径清单）；check 阶段对禁用模块引用的结构化报错仍属 M3。
 
 **诊断机器可读**
 
@@ -166,7 +172,7 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 - 已接入：`Build::prune_modules(&HashSet<String>)`（裁剪集合 union 进 `Build.pruned_modules`）；AOT 后端按可达性剔除被裁模块函数 / 全局 / 静态数据，引用编译期拒绝。运行时按需绑定已写待验，最终制品的符号与数据仍待核验。
 - 已接入：loader 导入判定、checker builtin 命名空间调用判定（M3 主体）；VM 装载回查（M6）。
 - 待反射 / 运行时车道：反射按名取禁用模块的拦截；集中登记 builtin 命名空间 / stdlib 包 / 反射模块全量注册表。
-- 待 host / 插件车道：宿主嵌入与 `.wanglib` 装载路径调用 `Vm::set_allowed_modules(...)`；`.wanglib` 装载前 capability 校验（M7）。
+- 已接入 host / 插件车道：`Vm::load_hybrid_module` / `reload_hybrid_module` / watch 热更与 `wang-embed::WangEngine::install_archive` 按 WBC section 9 `required_capabilities` 与 section 10 profile 策略执行安装前准入，`wang-host` 路径式 C ABI `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 按模块 allow-list 执行安装前准入；已落地：section 11 profile 名诊断、section 12 静态路径清单、宿主 `HostPolicy` 与 C ABI `wang_host_run_with_policy` / `wang_host_session_create_with_policy` 预安装检查（M7）。
 
 ### Requirement: M9-explicit-prune — 显式裁剪不能降级
 `build-bin --prune` MUST 接受逗号分隔的非空名称，按 ASCII 大小写无关方式匹配模块文件名（不带扩展名）或内置命名空间。与清单禁止集合取并集；显式请求与 VM 模式互斥，auto 不得退回 VM。
@@ -180,11 +186,11 @@ VM 装载完成后回查：被加载程序引用的模块集合（从 `CheckedPr
 - **THEN** 退出非零，说明裁剪需要 native。
 
 ### Requirement: M10-stdlib-import — 标准库包与模块策略
-正式工具链 MUST 先按模块策略检查包名，再解析内置或外部来源。无策略默认开放；受限工程按默认或所选 profile 的 allow 放行且 deny 优先。按包名而不是别名检查每条导入，包括传递导入；不能用别名、脚本入口或已加载缓存规避检查。包名与宿主命名空间是独立授权项，文件导入不按文件名猜包权限。编译期拒绝须带 E_MODULE_DENIED 和导入位置。受限 VM 在初始化前复核实际包导入与命名空间。归档记录生效策略快照与包名，打开时对实际包导入与头部声明取并集。
+正式工具链 MUST 先按模块策略检查包名，再解析内置或外部来源。无策略默认开放；受限工程按默认或所选 profile 的 allow 放行且 deny 优先。按包名而不是别名检查每条导入，包括传递导入；不能用别名、脚本入口或已加载缓存规避检查。包名与宿主命名空间是独立授权项，文件导入不按文件名猜包权限。编译期拒绝须带 E_MODULE_DENIED 和导入位置。受限 VM 在初始化前复核实际包导入与命名空间。WBC 容器已记录 required capability 集合（section 9，含模块根与 `Ffi` / `NativePointer`）与构建 profile 策略快照（section 10，`Lib2Image.policy`），受限 VM 与 Embed 安装前按 `allowed_modules` / `allow_ffi` / `allow_native_pointer` 及归档内 profile 策略校验，`wang-host` 路径式 C ABI 的 `with_modules` 入口与 C 会话 ABI `wang_host_session_create_with_modules` 按模块 allow-list 校验；静态路径清单已在 section 12 记录并由 Embed `allowed_paths` / 宿主 `HostPolicy` 安装前预检；归档 section 11 记录所选 profile 名并用于 `module <X> not allowed by profile <Y>` 诊断。
 
 #### Scenario: 禁用已注册内置包
 - **WHEN** 默认或所选 profile 禁用 bigint，入口或依赖用别名导入
-- **THEN** 在导入处拒绝并报告真实包名；未授权的归档不能靠省略 required 中的包名通过装载。
+- **THEN** 在导入处拒绝并报告真实包名；构建该归档时在 lowering 前失败，不写出归档。WBC 装载侧已按 required capability 元数据与归档 section 10 profile 策略执行 `allowed_modules` 预安装校验；静态路径清单（section 12）与宿主 `HostPolicy` 预安装检查已落地（M7）。
 
 ### Requirement: M11-lazy-package — 只取已用包的源码
 内存构建 MUST 按实际导入读取嵌入源码。重复别名共享一个模块；显式归档链接优先。未导入的库不因注册就生成模块或加入用户归档，不能将此视作 VM 宿主二进制已移除注册表。
@@ -263,14 +269,14 @@ An explicit native `--prune=pkg:KEY` MUST select the exact checked direct packag
 
 ### Requirement: Enforce the checked embedder's embedded package ceiling
 
-An opted-in checked C engine MUST enforce its own embedded package ceiling before any candidate initialization or migration.
+An opted-in checked C engine MUST enforce its own embedded package ceiling on source admission before any candidate initialization or migration. WBC archive admission (`load_archive` / `hot_reload`) enforces the engine's non-empty `allowed_modules` / `allow_ffi` / `allow_native_pointer` against the container's `required_capabilities` and enforces the container's baked build profile policy snapshot (section 10) before install, returning `Compile` 3 and keeping the previous image on refusal; the engine still validates WBC container target/ABI/integrity before install.
 
-#### Scenario: Source and cold or hot archive agree on actual package authority
+#### Scenario: Source admission agrees on actual package authority
 
 - **WHEN** a checked engine supplies a nonempty list of registered embedded package names
-- **THEN** source and ABI2 archive admission MUST check each named edge and its transitive edges, including calls through aliases
+- **THEN** source admission MUST check each named edge and its transitive edges, including calls through aliases
 - **AND** a linked package's selected source must equal the engine's own embedded bytes for that package, not merely share a name, path or archive label
-- **AND** the host MUST independently recheck the checked graph before adopting it; ordinary archive target, ABI and baked policy checks still apply
+- **AND** the host MUST independently recheck the checked graph before adopting it; WBC containers carry required capability metadata and a baked build profile policy snapshot (section 10) checked against `allowed_modules` and `effective_allow(None)` before install; profile-name diagnostics are recorded in section 11 (M7); the static path list is recorded in section 12 and prechecked before install
 
 #### Scenario: Unproven input does not change live state
 

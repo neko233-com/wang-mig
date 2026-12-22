@@ -61,7 +61,7 @@
 
 #### Scenario: 三路与首个分歧
 
-- **WHEN** 源码 VM、隔离的无外部源码 ABI 2 归档和 Windows x64 自链接程序处理同一输入
+- **WHEN** 源码 VM、隔离的无外部源码 `WANGWBC1` 归档和 Windows x64 自链接程序处理同一输入
 - **THEN** 每一行及末态都匹配独立整数参考；只改一个私有观察副本的第 5000 帧且保留首尾时，比较结果指出该帧；不将本夹具视为通用确定性模式
 
 ### Requirement: R5-deterministic-draw — 可受检的有界下标

@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::hybrid::bytecode::{BytecodeError, CodeUnit};
 use crate::hybrid::image::{ImageError, WangImage};
 use crate::hybrid::program::{ProgramError, WbcProgram};
+use crate::hybrid::slab::{NativeSlab, SlabError};
 use crate::hybrid::stackmap::{StackMap, StackMapError};
 use crate::hybrid::wire::{Reader, WireError, Writer};
 use crate::wanglib::ArchiveTarget;
@@ -19,8 +20,6 @@ pub const WBC_MAGIC: &[u8; 8] = b"WANGWBC1";
 /// 产品格式名与运行时标识（写入 pack sidecar / 策略比对）。
 pub const WBC_PRODUCT: &str = "wanglib/1";
 pub const WBC_RUNTIME: &str = "wbc/1";
-/// 迁移期旧魔数别名，仅用于版本探测与错误报告，解码已拒绝。
-pub const WANGLIB2_MAGIC: &[u8; 8] = b"WANGLIB\x02";
 
 const SECTION_META: u8 = 1;
 const SECTION_CODE: u8 = 2;
@@ -30,6 +29,19 @@ const SECTION_PROGRAM: u8 = 6;
 /// 可选段：native-slab / assets；装载期可跳过。
 const SECTION_NATIVE_SLAB: u8 = 7;
 const SECTION_ASSETS: u8 = 8;
+/// 可选能力声明段：WBC 包引用的模块/FFI/NativePointer 能力集合。
+const SECTION_CAPABILITIES: u8 = 9;
+/// 可选构建 profile 策略快照段（JSON `ModulePolicy`）。
+const SECTION_POLICY: u8 = 10;
+/// 可选所选构建 profile 名段（UTF-8，用于 `module <X> not allowed by profile <Y>` 诊断）。
+const SECTION_PROFILE: u8 = 11;
+/// 可选静态文件路径清单段（构建期字面量/常量拼接的 `Fs` 路径，宿主安装前预检）。
+const SECTION_STATIC_PATHS: u8 = 12;
+/// profile 名上限（字节）。
+const MAX_PROFILE_NAME_BYTES: usize = 256;
+/// 静态路径条数上限与单条字节上限。
+const MAX_STATIC_PATHS: usize = 4096;
+const MAX_STATIC_PATH_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lib2Error {
@@ -51,7 +63,12 @@ pub enum Lib2Error {
     Code(BytecodeError),
     StackMap(StackMapError),
     Program(ProgramError),
+    Slab(SlabError),
     Unit(crate::hybrid::bytecode::UnitError),
+    InvalidCapabilities(String),
+    InvalidPolicy(String),
+    InvalidProfile(String),
+    InvalidStaticPaths(String),
 }
 
 impl From<WireError> for Lib2Error {
@@ -65,6 +82,9 @@ impl From<BytecodeError> for Lib2Error {
 }
 impl From<StackMapError> for Lib2Error {
     fn from(e: StackMapError) -> Self { Lib2Error::StackMap(e) }
+}
+impl From<SlabError> for Lib2Error {
+    fn from(e: SlabError) -> Self { Lib2Error::Slab(e) }
 }
 impl From<ProgramError> for Lib2Error {
     fn from(e: ProgramError) -> Self { Lib2Error::Program(e) }
@@ -91,22 +111,16 @@ pub struct Lib2Image {
     pub source: Option<String>,
     /// 可选全语言程序段（模块 / 类型 / 函数 / 常量池 / 导入 / 异常 / async / 调试）。
     pub program: Option<WbcProgram>,
-}
-
-/// 探测归档版本：只读取前 8 字节魔数，不解析内容。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ArchiveVersion {
-    V1,
-    V2,
-    Unknown,
-}
-
-pub fn peek_version(bytes: &[u8]) -> ArchiveVersion {
-    match bytes.get(..8) {
-        Some(b"WANGLIB\x01") => ArchiveVersion::V1,
-        Some(m) if m == WANGLIB2_MAGIC || m == WBC_MAGIC => ArchiveVersion::V2,
-        _ => ArchiveVersion::Unknown,
-    }
+    /// 可选首发包 native slab（携带 target/ABI/CPU 特性/布局摘要；热更包永不携带）。
+    pub native_slab: Option<NativeSlab>,
+    /// 镜像声明的能力集合（排序去重）；宿主/Embed 在安装前校验。
+    pub required_capabilities: Vec<String>,
+    /// 构建时生效的 profile 策略快照；`None` 表示开放默认策略。
+    pub policy: Option<crate::manifest::ModulePolicy>,
+    /// 构建时显式选择的 profile 名；`None` 表示默认/未选择 profile。
+    pub selected_profile: Option<String>,
+    /// 构建期可静态判定的 `Fs` 路径字面量清单（排序去重）；宿主可在安装前预检。
+    pub static_paths: Vec<String>,
 }
 
 impl Lib2Image {
@@ -129,7 +143,58 @@ impl Lib2Image {
         if let Some(program) = &program {
             program.validate(code.methods.len() as u32)?;
         }
-        Ok(Self { target, image, code, stackmaps, source, program })
+        Ok(Self {
+            target,
+            image,
+            code,
+            stackmaps,
+            source,
+            program,
+            native_slab: None,
+            required_capabilities: Vec::new(),
+            policy: None,
+            selected_profile: None,
+            static_paths: Vec::new(),
+        })
+    }
+
+    fn validate_profile_name(profile: &str) -> Result<(), Lib2Error> {
+        if profile.is_empty() {
+            return Err(Lib2Error::InvalidProfile("empty profile name".into()));
+        }
+        if profile.len() > MAX_PROFILE_NAME_BYTES {
+            return Err(Lib2Error::InvalidProfile(format!(
+                "profile name is {} bytes, limit is {MAX_PROFILE_NAME_BYTES}",
+                profile.len()
+            )));
+        }
+        Ok(())
+    }
+
+    fn validate_static_paths(paths: &[String]) -> Result<(), Lib2Error> {
+        if paths.len() > MAX_STATIC_PATHS {
+            return Err(Lib2Error::InvalidStaticPaths(format!(
+                "static path count {} exceeds limit {MAX_STATIC_PATHS}",
+                paths.len()
+            )));
+        }
+        for (index, path) in paths.iter().enumerate() {
+            if path.is_empty() {
+                return Err(Lib2Error::InvalidStaticPaths("empty static path".into()));
+            }
+            if path.len() > MAX_STATIC_PATH_BYTES {
+                return Err(Lib2Error::InvalidStaticPaths(format!(
+                    "static path is {} bytes, limit is {MAX_STATIC_PATH_BYTES}",
+                    path.len()
+                )));
+            }
+            if paths[..index].iter().any(|prior| prior == path) {
+                return Err(Lib2Error::InvalidStaticPaths(format!(
+                    "duplicate static path `{path}`"
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Lib2Error> {
@@ -152,6 +217,54 @@ impl Lib2Image {
         }
         if let Some(program) = &self.program {
             sections.push((SECTION_PROGRAM, program.encode()));
+        }
+        if let Some(slab) = &self.native_slab {
+            slab.validate()?;
+            sections.push((SECTION_NATIVE_SLAB, slab.encode()?));
+        }
+        if self.required_capabilities.len() > 4096 {
+            return Err(Lib2Error::InvalidCapabilities(format!(
+                "capability count {} exceeds limit",
+                self.required_capabilities.len()
+            )));
+        }
+        for (index, capability) in self.required_capabilities.iter().enumerate() {
+            if capability.is_empty() {
+                return Err(Lib2Error::InvalidCapabilities("empty capability name".into()));
+            }
+            if self.required_capabilities[..index].iter().any(|prior| prior == capability) {
+                return Err(Lib2Error::InvalidCapabilities(format!(
+                    "duplicate capability `{capability}`"
+                )));
+            }
+        }
+        if !self.required_capabilities.is_empty() {
+            let mut cap = Writer::new();
+            cap.u32(self.required_capabilities.len() as u32);
+            for capability in &self.required_capabilities {
+                cap.str(capability);
+            }
+            sections.push((SECTION_CAPABILITIES, cap.buf));
+        }
+        if let Some(policy) = &self.policy {
+            let payload = serde_json::to_vec(policy)
+                .map_err(|error| Lib2Error::InvalidPolicy(error.to_string()))?;
+            sections.push((SECTION_POLICY, payload));
+        }
+        if let Some(profile) = &self.selected_profile {
+            Self::validate_profile_name(profile)?;
+            let mut payload = Writer::new();
+            payload.str(profile);
+            sections.push((SECTION_PROFILE, payload.buf));
+        }
+        if !self.static_paths.is_empty() {
+            Self::validate_static_paths(&self.static_paths)?;
+            let mut payload = Writer::new();
+            payload.u32(self.static_paths.len() as u32);
+            for path in &self.static_paths {
+                payload.str(path);
+            }
+            sections.push((SECTION_STATIC_PATHS, payload.buf));
         }
 
         let mut out = Vec::new();
@@ -210,7 +323,12 @@ impl Lib2Image {
         let mut stack_bytes: Option<Vec<u8>> = None;
         let mut source: Option<String> = None;
         let mut program_bytes: Option<Vec<u8>> = None;
-        let mut seen = [false; 9];
+        let mut slab_bytes: Option<Vec<u8>> = None;
+        let mut capability_bytes: Option<Vec<u8>> = None;
+        let mut policy_bytes: Option<Vec<u8>> = None;
+        let mut profile_bytes: Option<Vec<u8>> = None;
+        let mut static_paths_bytes: Option<Vec<u8>> = None;
+        let mut seen = [false; 13];
         while r.remaining() > 0 {
             let id = r.u8()?;
             if id == 0 || id as usize >= seen.len() {
@@ -234,8 +352,13 @@ impl Lib2Image {
                     source = Some(String::from_utf8(payload.to_vec()).map_err(|_| Lib2Error::Wire(WireError::BadUtf8))?)
                 }
                 SECTION_PROGRAM => program_bytes = Some(payload.to_vec()),
-                // 可选段：native-slab / assets 未识别时跳过，不参与校验。
-                SECTION_NATIVE_SLAB | SECTION_ASSETS => {}
+                SECTION_NATIVE_SLAB => slab_bytes = Some(payload.to_vec()),
+                SECTION_CAPABILITIES => capability_bytes = Some(payload.to_vec()),
+                SECTION_POLICY => policy_bytes = Some(payload.to_vec()),
+                SECTION_PROFILE => profile_bytes = Some(payload.to_vec()),
+                SECTION_STATIC_PATHS => static_paths_bytes = Some(payload.to_vec()),
+                // 可选段：assets 未识别时跳过，不参与校验。
+                SECTION_ASSETS => {}
                 _ => return Err(Lib2Error::UnknownSection(id)),
             }
         }
@@ -262,7 +385,82 @@ impl Lib2Image {
             Some(bytes) => Some(WbcProgram::decode(&bytes, code.methods.len() as u32)?),
             None => None,
         };
-        Self::new(target, image, code, stackmaps, source, program)
+        let mut lib = Self::new(target, image, code, stackmaps, source, program)?;
+        if let Some(bytes) = slab_bytes {
+            lib.set_native_slab(NativeSlab::decode(&bytes)?)?;
+        }
+        if let Some(bytes) = capability_bytes {
+            let mut cr = Reader::new(&bytes);
+            let count = cr.u32()? as usize;
+            if count > 4096 {
+                return Err(Lib2Error::InvalidCapabilities(format!(
+                    "capability count {count} exceeds limit"
+                )));
+            }
+            let mut capabilities = Vec::with_capacity(count.min(64));
+            for _ in 0..count {
+                let capability = cr.str()?;
+                if capability.is_empty() {
+                    return Err(Lib2Error::InvalidCapabilities("empty capability name".into()));
+                }
+                if capabilities.iter().any(|existing| existing == &capability) {
+                    return Err(Lib2Error::InvalidCapabilities(format!(
+                        "duplicate capability `{capability}`"
+                    )));
+                }
+                capabilities.push(capability);
+            }
+            if cr.remaining() != 0 {
+                return Err(Lib2Error::InvalidCapabilities("trailing capability bytes".into()));
+            }
+            lib.required_capabilities = capabilities;
+        }
+        if let Some(bytes) = policy_bytes {
+            let policy: crate::manifest::ModulePolicy = serde_json::from_slice(&bytes)
+                .map_err(|error| Lib2Error::InvalidPolicy(error.to_string()))?;
+            lib.policy = Some(policy);
+        }
+        if let Some(bytes) = profile_bytes {
+            let mut pr = Reader::new(&bytes);
+            let profile = pr.str()?;
+            if pr.remaining() != 0 {
+                return Err(Lib2Error::InvalidProfile("trailing profile bytes".into()));
+            }
+            Self::validate_profile_name(&profile)?;
+            lib.selected_profile = Some(profile);
+        }
+        if let Some(bytes) = static_paths_bytes {
+            let mut sr = Reader::new(&bytes);
+            let count = sr.u32()? as usize;
+            if count > MAX_STATIC_PATHS {
+                return Err(Lib2Error::InvalidStaticPaths(format!(
+                    "static path count {count} exceeds limit {MAX_STATIC_PATHS}"
+                )));
+            }
+            let mut paths = Vec::with_capacity(count.min(64));
+            for _ in 0..count {
+                paths.push(sr.str()?);
+            }
+            if sr.remaining() != 0 {
+                return Err(Lib2Error::InvalidStaticPaths("trailing static path bytes".into()));
+            }
+            Self::validate_static_paths(&paths)?;
+            lib.static_paths = paths;
+        }
+        Ok(lib)
+    }
+
+    /// 安装一个校验通过的 native slab（首发/Hybrid 构建期或装载期使用）。
+    pub fn set_native_slab(&mut self, slab: NativeSlab) -> Result<(), Lib2Error> {
+        slab.validate()?;
+        if slab.target != self.target {
+            return Err(Lib2Error::Slab(crate::hybrid::slab::SlabError::TargetMismatch {
+                expected: self.target,
+                found: slab.target,
+            }));
+        }
+        self.native_slab = Some(slab);
+        Ok(())
     }
 }
 
@@ -330,12 +528,10 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_and_version_peek() {
+    fn roundtrip_and_magic_check() {
         let lib = sample();
         let bytes = lib.encode().unwrap();
-        assert_eq!(peek_version(&bytes), ArchiveVersion::V2);
-        assert_eq!(peek_version(b"WANGLIB\x01...."), ArchiveVersion::V1);
-        assert_eq!(peek_version(b"junk"), ArchiveVersion::Unknown);
+        assert_eq!(&bytes[..8], WBC_MAGIC);
         let back = Lib2Image::decode(&bytes).unwrap();
         assert_eq!(lib, back);
         assert_eq!(back.image.generation, 5);
@@ -360,7 +556,7 @@ mod tests {
         v1[..8].copy_from_slice(b"WANGLIB\x01");
         assert_eq!(Lib2Image::decode(&v1), Err(Lib2Error::UnsupportedVersion(1)));
         let mut v2 = bytes.clone();
-        v2[..8].copy_from_slice(WANGLIB2_MAGIC);
+        v2[..8].copy_from_slice(b"WANGLIB\x02");
         assert_eq!(Lib2Image::decode(&v2), Err(Lib2Error::UnsupportedVersion(2)));
     }
 
@@ -369,6 +565,153 @@ mod tests {
         let mut lib = sample();
         lib.stackmaps.clear();
         assert_eq!(lib.encode(), Err(Lib2Error::MissingStackMap));
+    }
+
+    #[test]
+    fn capabilities_section_roundtrips_and_rejects_duplicates() {
+        let mut lib = sample();
+        lib.required_capabilities = vec!["Ffi".into(), "Io".into()];
+        let bytes = lib.encode().unwrap();
+        let decoded = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(decoded.required_capabilities, vec!["Ffi".to_string(), "Io".to_string()]);
+
+        let mut duplicate = sample();
+        duplicate.required_capabilities = vec!["Io".into(), "Io".into()];
+        assert!(matches!(
+            duplicate.encode(),
+            Err(Lib2Error::InvalidCapabilities(_))
+        ));
+    }
+
+    #[test]
+    fn policy_section_roundtrips_and_rejects_malformed_json() {
+        let mut lib = sample();
+        lib.policy = Some(crate::manifest::ModulePolicy {
+            allow: vec!["Io".into()],
+            deny: vec!["Net".into()],
+            profiles: std::collections::BTreeMap::new(),
+        });
+        let bytes = lib.encode().unwrap();
+        let decoded = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(decoded.policy, lib.policy);
+    }
+
+    #[test]
+    fn profile_section_roundtrips_and_rejects_invalid_names() {
+        let mut lib = sample();
+        lib.selected_profile = Some("locked".into());
+        let bytes = lib.encode().unwrap();
+        let decoded = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(decoded.selected_profile.as_deref(), Some("locked"));
+
+        let mut empty = sample();
+        empty.selected_profile = Some(String::new());
+        assert!(matches!(empty.encode(), Err(Lib2Error::InvalidProfile(_))));
+
+        let mut too_long = sample();
+        too_long.selected_profile = Some("p".repeat(MAX_PROFILE_NAME_BYTES + 1));
+        assert!(matches!(too_long.encode(), Err(Lib2Error::InvalidProfile(_))));
+
+        // Append a trailing byte to the section 11 payload, refresh its
+        // section hash and the container digest: decode must reject it.
+        let valid = lib.encode().unwrap();
+        let body_end = valid.len() - 32;
+        let mut out = valid[..body_end].to_vec();
+        let target_len = u32::from_le_bytes(out[12..16].try_into().unwrap()) as usize;
+        let mut pos = 16 + target_len;
+        let (section_pos, payload_len) = loop {
+            assert!(pos < out.len(), "profile section must be present");
+            let id = out[pos];
+            let len = u32::from_le_bytes(out[pos + 1..pos + 5].try_into().unwrap()) as usize;
+            if id == SECTION_PROFILE {
+                break (pos, len);
+            }
+            pos += 1 + 4 + 32 + len;
+        };
+        let payload_start = section_pos + 1 + 4 + 32;
+        out.insert(payload_start + payload_len, 0);
+        out[section_pos + 1..section_pos + 5]
+            .copy_from_slice(&((payload_len + 1) as u32).to_le_bytes());
+        let digest = Sha256::digest(&out[payload_start..payload_start + payload_len + 1]);
+        out[section_pos + 5..section_pos + 37].copy_from_slice(&digest);
+        let total = Sha256::digest(&out);
+        out.extend_from_slice(&total);
+        assert!(matches!(Lib2Image::decode(&out), Err(Lib2Error::InvalidProfile(_))));
+    }
+
+    #[test]
+    fn static_paths_section_roundtrips_and_rejects_invalid_entries() {
+        let mut lib = sample();
+        lib.static_paths = vec!["config/app.toml".into(), "data/save.json".into()];
+        let bytes = lib.encode().unwrap();
+        let decoded = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(
+            decoded.static_paths,
+            vec!["config/app.toml".to_string(), "data/save.json".to_string()]
+        );
+
+        let mut empty = sample();
+        empty.static_paths = vec![String::new()];
+        assert!(matches!(empty.encode(), Err(Lib2Error::InvalidStaticPaths(_))));
+
+        let mut duplicate = sample();
+        duplicate.static_paths = vec!["a".into(), "a".into()];
+        assert!(matches!(duplicate.encode(), Err(Lib2Error::InvalidStaticPaths(_))));
+
+        let mut too_long = sample();
+        too_long.static_paths = vec!["p".repeat(MAX_STATIC_PATH_BYTES + 1)];
+        assert!(matches!(too_long.encode(), Err(Lib2Error::InvalidStaticPaths(_))));
+
+        let mut too_many = sample();
+        too_many.static_paths = (0..=MAX_STATIC_PATHS).map(|i| format!("p{i}")).collect();
+        assert!(matches!(too_many.encode(), Err(Lib2Error::InvalidStaticPaths(_))));
+    }
+
+    #[test]
+    fn native_slab_section_roundtrips_and_rejects_target_mismatch() {
+        use crate::hybrid::slab::{NativeMethodEntry, NativeSlab, SlabError};
+        let mut lib = sample();
+        let slab = NativeSlab::new(
+            lib.target,
+            "sse4.2,avx2",
+            "0123456789abcdef",
+            vec![0x90, 0x90, 0x90, 0x90],
+            vec![NativeMethodEntry {
+                method: MethodHandle(0),
+                symbol: "f".into(),
+                code_offset: 0,
+                code_len: 4,
+            }],
+        )
+        .unwrap();
+        lib.set_native_slab(slab.clone()).unwrap();
+        let bytes = lib.encode().unwrap();
+        let back = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(back.native_slab, Some(slab.clone()));
+
+        let mut wrong_target = sample();
+        let other = if wrong_target.target == ArchiveTarget::App {
+            ArchiveTarget::Server
+        } else {
+            ArchiveTarget::App
+        };
+        let bad = NativeSlab::new(
+            other,
+            "",
+            "0123456789abcdef",
+            vec![0x90],
+            vec![NativeMethodEntry {
+                method: MethodHandle(0),
+                symbol: "f".into(),
+                code_offset: 0,
+                code_len: 1,
+            }],
+        )
+        .unwrap();
+        assert!(matches!(
+            wrong_target.set_native_slab(bad),
+            Err(Lib2Error::Slab(SlabError::TargetMismatch { .. }))
+        ));
     }
 
     #[test]
