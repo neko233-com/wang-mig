@@ -116,7 +116,8 @@ VM bundles use an exclusively created staging file in the destination directory.
   machines. `wanglib/1` module/export paths are root-relative `/` logical
   paths, so the same source produces byte-identical `Hello.wanglib` on macOS and Linux
   (golden SHA256 `2fbb6fe697a18f8c9d151df06f24af2f81194b202f7c984c6f58ddf6b89b1b91`). Wine/Kiri were not run. Other
-  native targets still need the target toolchain. Packaging is self-contained;
-  Linux release binaries must not depend on the target machine glibc or other
-  system libraries. Static linking (for example through musl) is a packaging
-  implementation detail, not a Wang language requirement.
+  native targets still need the target toolchain. Packaging is self-contained
+  by default; Linux binaries never depend on the target machine glibc or other
+  system libraries. Musl is the internal implementation detail of the default
+  Linux target, not a Wang language requirement or user-facing variant; use
+  `--target linux` / `--target linux-arm64`.

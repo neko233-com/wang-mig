@@ -37,7 +37,7 @@
 
 ## 平台基线
 
-Linux 编译器与发布工具使用 Rust 的 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl` 目标和静态链接，遵守 [.cargo/config.toml](../.cargo/config.toml)，不以 glibc 产物替代。Linux 原生产物同样遵守静态 musl 发布约束。Windows 继续 MSVC，macOS 继续 Darwin；musl 不是所有系统的统一目标。交叉构建与实机运行分别记录。
+Linux 默认打包为静态自包含产物，不依赖目标机 glibc 等系统库；Rust 编译器与发布工具自身使用 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl` 和静态链接（遵守 [.cargo/config.toml](../.cargo/config.toml)）。**musl 只是实现细节，不是用户可选的变体、单独目标或语言要求**；`--target linux` / `linux-arm64` 默认即静态自包含。Windows 继续 MSVC，macOS 继续 Darwin。交叉构建与实机运行分别记录。
 
 ## 业务自托管的验收标准
 

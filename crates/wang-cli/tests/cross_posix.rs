@@ -71,39 +71,39 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_host_builds_runs_gnu_and_musl_executables() {
+fn linux_host_builds_runs_default_and_explicit_gnu_executables() {
     let root = repo_root();
+
+    let default_target = scratch("default");
+    wang(
+        &root,
+        &[
+            "build-bin", "examples/Hello.wang", "--no-plugins", "--target", "linux",
+            "-o", default_target.to_str().unwrap(),
+        ],
+    );
+    let default_exe = default_target.join("Hello");
+    parse_executable(&default_exe, BinaryFormat::Elf, Architecture::X86_64);
+    let default_run = Command::new(&default_exe).output().unwrap();
+    assert!(default_run.status.success(), "{default_run:?}");
+    assert!(
+        String::from_utf8_lossy(&default_run.stdout).contains("hello wang"),
+        "default stdout: {}",
+        String::from_utf8_lossy(&default_run.stdout)
+    );
 
     let gnu = scratch("gnu");
     wang(
         &root,
         &[
-            "build-bin", "examples/Hello.wang", "--no-plugins", "--target", "linux",
-            "-o", gnu.to_str().unwrap(),
+            "build-bin", "examples/Hello.wang", "--no-plugins", "--target",
+            "x86_64-unknown-linux-gnu", "-o", gnu.to_str().unwrap(),
         ],
     );
     let gnu_exe = gnu.join("Hello");
     parse_executable(&gnu_exe, BinaryFormat::Elf, Architecture::X86_64);
     let gnu_run = Command::new(&gnu_exe).output().unwrap();
     assert!(gnu_run.status.success(), "{gnu_run:?}");
-    assert!(
-        String::from_utf8_lossy(&gnu_run.stdout).contains("hello wang"),
-        "gnu stdout: {}",
-        String::from_utf8_lossy(&gnu_run.stdout)
-    );
-
-    let musl = scratch("musl");
-    wang(
-        &root,
-        &[
-            "build-bin", "examples/Hello.wang", "--no-plugins", "--target",
-            "x86_64-unknown-linux-musl", "-o", musl.to_str().unwrap(),
-        ],
-    );
-    let musl_exe = musl.join("Hello");
-    parse_executable(&musl_exe, BinaryFormat::Elf, Architecture::X86_64);
-    let musl_run = Command::new(&musl_exe).output().unwrap();
-    assert!(musl_run.status.success(), "{musl_run:?}");
 }
 
 #[cfg(target_os = "linux")]

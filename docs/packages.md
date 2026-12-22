@@ -455,11 +455,11 @@ wang build-bin examples/Tour.wang -o build\vm --vm
 
 后端选择 `--backend native|vm`，默认严格原生。任何原生构建错误都以非零退出，不生成 VM 包。VM 必须显式选择，详见 [工程约定](project.md#4-build-bin-后端选择-implemented-core-subset)。
 
-交叉编译：
+交叉编译（Win64 x64 可零目标工具链；其他目标当前设置 `TARGET_CC`，零工具链覆盖见 [PLAN](../PLAN.md)）：
 
 ```powershell
 $env:TARGET_CC = 'x86_64-linux-musl-gcc'
-wang build-bin examples/Hello.wang --backend native -o build/linux --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin examples/Hello.wang --backend native -o build/linux --target linux --no-plugins
 ```
 
 实现与支持子集见 [`./aot-cranelift.md`](./aot-cranelift.md)。缓存位于 `<out>/.wang-aot/`：`runtime.c` 与按 triple/插件开关区分的运行时目标文件会复用，用户程序每次重新发射对象文件。

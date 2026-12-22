@@ -7,7 +7,7 @@
 Wang 是一门**为游戏客户端、游戏后端和游戏引擎设计**的编程语言。开发时用解释器快速迭代，交付时用 Cranelift 编译原生二进制，业务逻辑用 `.wanglib` 做模块级热替换。WebAssembly 是可选的实验性目标（`[experimental]`）。
 
 - 官网与下载：[wang.neko233.com](https://wang.neko233.com)
-- [实现语言与自托管路线](docs/implementation-policy.md)：Rust 写语言，Linux 使用静态 musl。“自托管”指用 Wang 编写自己的内置库、官方二方库、工具和 App，不要求重写编译器和底层运行时。
+- [实现语言与自托管路线](docs/implementation-policy.md)：Rust 写语言，Linux 默认输出静态自包含产物（musl 只是内部实现细节，不是用户可选变体）。“自托管”指用 Wang 编写自己的内置库、官方二方库、工具和 App，不要求重写编译器和底层运行时。
 - 新手教程：[wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 - [编辑器与 TypeScript API](docs/editor-plugins.md)：Rider / IntelliJ IDEA、VS Code、OpenIDEA。使用 `git submodule update --init --recursive` 获取锁定源码。支持单文档跳转和局部重命名，不是项目级 LSP。
 
@@ -105,13 +105,13 @@ AOT 二进制默认开启插件宿主。CLI 在构建时读取当前平台的 `w
 
 传 `--no-plugins` 会把 bootstrap 和内嵌宿主一起编译掉。高性能网关、延迟敏感服务建议使用：没有 `dlopen`、没有解压、没有解释器、也没有插件负载。代价是该二进制无法在运行期加载 `.wanglib` 业务模块。本机 debug 实测：内嵌宿主约 8.91 MB，`--no-plugins` 约 0.14 MB；零工具链的 `vm` 包约 25.48 MB（内嵌整个 debug 运行时）。
 
-交叉编译需要目标平台的 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-musl-gcc`）或 `CC_<清洗后的 triple>`：
+交叉编译（非 Win64 目标）需要目标平台的 C 工具链。设置 `TARGET_CC`（例如 `x86_64-linux-musl-gcc`）或 `CC_<清洗后的 triple>`：
 
 ```powershell
-wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin app.wang --backend native --target linux --no-plugins
 ```
 
-交叉构建需加 `--no-plugins`，因为插件宿主与平台绑定。Windows x64 本机默认用内嵌运行时对象自链接 PE，不调用宿主工具链；显式设 `WANG_AOT_CC=1` 才改用 MSVC 托管链接。Linux 静态 musl 交付及 macOS 产物仍使用各自的托管工具链。各目标和实测范围见[链接与验收矩阵](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界)。
+交叉构建需加 `--no-plugins`，因为插件宿主与平台绑定。Windows x64 本机默认用内嵌运行时对象自链接 PE，不调用宿主工具链；显式设 `WANG_AOT_CC=1` 才改用 MSVC 托管链接。`--target linux` / `linux-arm64` 默认产出静态自包含二进制，musl 只是内部实现细节，不是用户可选的变体。macOS 产物使用 Darwin 工具链。各目标和实测范围见[链接与验收矩阵](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界)。
 
 ### AOT + 热更：宿主运行时
 
@@ -465,7 +465,7 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 - 部署只允许 `cf` CLI；本仓库禁用 `wrangler`。
 - 下载区自动选择 GitHub 直连或镜像（`ghfast.top`、`gh-proxy.com`），旧版本可选。
 - 安装器保留 `versions/v<version>/` 与 `current` 切换，支持 `--list` / `--use` 回滚。
-- Linux 发布产物为静态 musl（`x86_64`、`aarch64`）；Windows 为 MSVC x64/ARM64；macOS 为 arm64/x64。所有门禁通过前不发布。
+- Linux 发布产物为静态自包含（`x86_64`、`aarch64`；musl 仅为内部实现细节，不是用户可选变体）；Windows 为 MSVC x64/ARM64；macOS 为 arm64/x64。所有门禁通过前不发布。
 - 资产命名固定为 `wang-<version>-<target>.msi`（Windows）或 `.tar.gz`（Unix），安装器依赖该命名。
 
 ## 安装

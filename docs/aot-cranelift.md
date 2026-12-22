@@ -179,9 +179,9 @@ wang build-bin examples\Tour.wang --backend vm -o build\vm
 # 高性能网关：编译掉插件 bootstrap
 wang build-bin examples\Hello.wang -o build\gateway --no-plugins
 
-# 交叉编译（需要目标 C 工具链）
+# 交叉编译（Linux 默认静态自包含；设置目标 C 工具链仅用于非 Win64 目标）
 $env:TARGET_CC = "x86_64-linux-musl-gcc"
-wang build-bin examples\Hello.wang -o build\linux --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin examples\Hello.wang -o build\linux --target linux --no-plugins
 ```
 
 `--mode server|app` 仍写入 `wang.pack.json`，AOT 目标标记为 `bin-aot`，vm bundle 标记为 `bin`。 仅前者附带 `retention`，可用 Wang 工具 `wang run tools/retention -- --list build/wang.pack.json` 查看。
@@ -385,7 +385,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 2. `CC_<sanitized-triple>`，例如 `CC_x86_64_unknown_linux_gnu`；
 3. 默认 `cc`。
 
-如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标追加 `-no-pie -lm -ldl -lpthread`（musl 再加 `-static`），Windows 目标追加 `-static -lkernel32 -lws2_32`。
+如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标始终追加 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`，Windows 目标追加 `-static -lkernel32 -lws2_32`。`--target linux` / `linux-arm64` 默认就是静态自包含目标，不需要选择 musl 变体。
 
 当前限制：
 

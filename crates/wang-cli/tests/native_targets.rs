@@ -49,6 +49,10 @@ fn target_query_reports_only_native_scope_and_actual_selector_configuration() {
     let windows_gnu = rows.iter().find(|r| r["name"] == "windows-gnu").unwrap();
     assert_eq!(windows_gnu["triple"], "x86_64-pc-windows-gnu");
     assert_eq!(windows_gnu["toolchain"], "in-tree-pe");
+    let linux = rows.iter().find(|r| r["name"] == "linux").unwrap();
+    assert_eq!(linux["triple"], "x86_64-unknown-linux-musl");
+    let linux_arm64 = rows.iter().find(|r| r["name"] == "linux-arm64").unwrap();
+    assert_eq!(linux_arm64["triple"], "aarch64-unknown-linux-musl");
     let document = targets(true);
     let rows = document["native"].as_array().unwrap();
     let android = rows.iter().find(|r| r["name"] == "android").unwrap();

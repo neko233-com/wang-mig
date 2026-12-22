@@ -7,7 +7,7 @@ English and Simplified Chinese include the full reference. Other editions cover 
 Wang is a game-first programming language for **clients, backends, and game engines**. Iterate in the interpreter, compile native binaries with Cranelift, and package reloadable business logic as `.wanglib` modules. WebAssembly is an optional `[experimental]` target.
 
 - Website and downloads: [wang.neko233.com](https://wang.neko233.com)
-- [Implementation policy](docs/implementation-policy.md): Rust powers the language, with static musl on Linux. Wang is used for built-in libraries, official external libraries, tools and applications. Rewriting the compiler or low-level runtime in Wang is not a requirement.
+- [Implementation policy](docs/implementation-policy.md): Rust powers the language, with static self-contained Linux binaries by default (musl is an internal implementation detail). Wang is used for built-in libraries, official external libraries, tools and applications. Rewriting the compiler or low-level runtime in Wang is not a requirement.
 - Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 - [Editor plugins and TypeScript API](editors/README.md): Rider / IntelliJ IDEA, VS Code, OpenIDEA and a browser library. Use `git submodule update --init --recursive` to fetch the pinned sources. Single-file navigation and local rename are partial; this is not a project-wide LSP.
 
@@ -105,13 +105,13 @@ AOT binaries enable the plugin host by default. The CLI reads the platform `wang
 
 Pass `--no-plugins` to compile out the bootstrap and the embedded host entirely. This is the recommended mode for high-performance gateways and latency-sensitive services: no `dlopen`, no extraction, no interpreter, no plugin payload. The trade-off is that the resulting binary cannot load `.wanglib` business modules at runtime. Local debug measurements: the native binary with the embedded host is about 8.91 MB, `--no-plugins` is about 0.14 MB, and the zero-toolchain `vm` bundle is about 25.48 MB (full debug runtime embedded).
 
-Cross-compilation needs a target C toolchain. Set `TARGET_CC` (for example `x86_64-linux-musl-gcc`) or `CC_<sanitized-triple>`, then run:
+Cross-compilation needs a target C toolchain for non-Win64 targets. Set `TARGET_CC` (for example `x86_64-linux-musl-gcc`) or `CC_<sanitized-triple>`, then run:
 
 ```powershell
-wang build-bin app.wang --backend native --target x86_64-unknown-linux-musl --no-plugins
+wang build-bin app.wang --backend native --target linux --no-plugins
 ```
 
-Cross builds require `--no-plugins` because the plugin host is platform-specific. On Windows x64, a local native build links the PE with embedded runtime objects, without invoking a host toolchain. Set `WANG_AOT_CC=1` explicitly for MSVC hosted linking. Linux uses the hosted toolchain for static musl delivery; macOS uses the Darwin toolchain. See the [target and verification matrix](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界) for supported paths and evidence.
+Cross builds require `--no-plugins` because the plugin host is platform-specific. On Windows x64, a local native build links the PE with embedded runtime objects, without invoking a host toolchain. Set `WANG_AOT_CC=1` explicitly for MSVC hosted linking. `--target linux` / `linux-arm64` produce static self-contained binaries by default; musl is only an internal implementation detail, not a user-facing variant. macOS uses the Darwin toolchain. See the [target and verification matrix](docs/aot-cranelift.md#85-内置-windows-pe-与托管平台的实际边界) for supported paths and evidence.
 
 
 ### AOT + hot update: host runtime
@@ -488,7 +488,7 @@ Platform compliance is a hard design constraint:
 - Deployment uses the `cf` CLI only; `wrangler` is forbidden in this repository.
 - Downloads auto-select GitHub direct or mirrors (`ghfast.top`, `gh-proxy.com`) and keep old versions selectable.
 - Installers keep `versions/v<version>/` and a `current` link, with `--list` / `--use` rollback.
-- Linux release binaries are static musl (`x86_64` and `aarch64`); Windows is MSVC x64/ARM64; macOS is arm64/x64. A release is not published until every gate passes.
+- Linux release binaries are static and self-contained (`x86_64` and `aarch64`; musl is an implementation detail, not a user-facing variant); Windows is MSVC x64/ARM64; macOS is arm64/x64. A release is not published until every gate passes.
 - Release assets are named `wang-<version>-<target>.msi` (Windows) or `.tar.gz` (Unix). Installers depend on this naming.
 
 ## Install

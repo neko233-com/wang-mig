@@ -353,9 +353,10 @@ enum Command {
             "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
         ])]
         private_symbols: bool,
-        /// Target name or triple (for example windows, x86_64-pc-windows-msvc,
-        /// x86_64-unknown-linux-gnu). Win64 MSVC uses the embedded in-tree PE
-        /// linker on every host (macOS/Linux/Windows) without a Windows SDK.
+        /// Target name or triple (for example windows, linux, windows-arm64,
+        /// macos). `linux` / `linux-arm64` are static self-contained by default.
+        /// Win64 MSVC uses the embedded in-tree PE linker on every host
+        /// (macOS/Linux/Windows) without a Windows SDK.
         #[arg(long)]
         target: Option<String>,
         /// Select native (default, no fallback) or vm (interpreter bundle).

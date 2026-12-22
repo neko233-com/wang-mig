@@ -37,14 +37,14 @@ pub static NATIVE_TARGETS: &[NativeTarget] = &[
     NativeTarget {
         name: "linux",
         aliases: &[],
-        triple: "x86_64-unknown-linux-gnu",
+        triple: "x86_64-unknown-linux-musl",
         platform: "linux",
         sdk: None,
     },
     NativeTarget {
         name: "linux-arm64",
         aliases: &[],
-        triple: "aarch64-unknown-linux-gnu",
+        triple: "aarch64-unknown-linux-musl",
         platform: "linux",
         sdk: None,
     },
@@ -199,6 +199,18 @@ mod tests {
         );
         assert!(parse_target("console").is_err());
         assert!(parse_target("wasm").is_err());
+    }
+
+    #[test]
+    fn linux_defaults_to_static_self_contained_targets() {
+        assert_eq!(
+            parse_target("linux").unwrap().to_string(),
+            "x86_64-unknown-linux-musl"
+        );
+        assert_eq!(
+            parse_target("linux-arm64").unwrap().to_string(),
+            "aarch64-unknown-linux-musl"
+        );
     }
 
     #[test]

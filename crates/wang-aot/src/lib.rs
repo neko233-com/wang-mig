@@ -8837,11 +8837,32 @@ fn runtime_c_flags(target: &Triple) -> &'static [&'static str] {
     }
 }
 
-fn linux_link_flags(command: &mut Command, target: &Triple) {
-    if target.environment == target_lexicon::Environment::Musl {
-        command.arg("-static");
-    }
+fn linux_link_flags(command: &mut Command, _target: &Triple) {
+    // Every Linux target is self-contained by default: no target glibc or
+    // other system library is required at runtime. Musl remains an internal
+    // implementation detail of the default target, not a user-facing variant.
+    command.arg("-static");
     command.args(["-no-pie", "-Wl,--gc-sections", "-lm", "-ldl", "-lpthread"]);
+}
+
+#[test]
+fn linux_link_flags_are_always_static() {
+    for raw in [
+        "linux",
+        "linux-arm64",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ] {
+        let target = parse_target(raw).unwrap();
+        let mut command = Command::new("cc");
+        linux_link_flags(&mut command, &target);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|arg| arg == "-static"), "{raw}: {args:?}");
+        assert!(args.iter().any(|arg| arg == "-lm"), "{raw}: {args:?}");
+    }
 }
 
 fn cross_link(
