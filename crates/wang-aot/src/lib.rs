@@ -83,6 +83,7 @@ mod typed_deadline_production_stage;
 #[doc(hidden)]
 pub use typed_deadline_production_stage::{stage_win64_stock_deadline, StagedWin64StockDeadline};
 mod native_cache;
+mod diagnostic_label;
 pub use native_cache::NativeObjectCache;
 mod patterns;
 mod set_equality;
@@ -1370,6 +1371,7 @@ impl NativeBuild {
 struct AotCompiler<'a> {
     retained_by: BTreeMap<String, RetainedBy>,
     program: &'a CheckedProject,
+    trap_labels: Vec<String>,
     checked_leaf_workers: HashSet<&'a str>,
     checked_leaf_frames: HashSet<&'a str>,
     root_plan: Option<checked_root::RootPlan>,
@@ -1605,6 +1607,11 @@ impl<'a> AotCompiler<'a> {
         )?;
         let mut compiler = Self {
             program,
+            trap_labels: program.modules.iter().map(|module| {
+                diagnostic_label::native_source_label(
+                    &module.source.path, &module.package_root, module.id, module.is_dep,
+                )
+            }).collect(),
             checked_leaf_workers,
             checked_leaf_frames,
             hosted_win64_leaf,
@@ -7460,14 +7467,13 @@ fn map_method(
     }
 
     /// Compile-time source location for the currently lowering expression.
-    /// Returns the module path and 1-based line resolved from the retained
-    /// `SourceFile`; no native debug table is required.
-    fn trap_source_location(&self, state: &FnState) -> Option<(String, usize)> {
+    /// The native label is portable. Line numbers still come from the checked source.
+    fn trap_source_location(&self, state: &FnState) -> Option<(&str, usize)> {
         let module = state.source_module?;
         let span = state.current_span?;
         let module = self.program.modules.get(module)?;
         let (line, _col) = module.source.line_col(span.start);
-        Some((module.path.clone(), line))
+        Some((self.trap_labels.get(module.id)?.as_str(), line))
     }
 
     /// Render a native trap diagnostic with the stable code and, when the
@@ -7522,6 +7528,12 @@ fn map_method(
         // Task panics keep the host-visible plain message contract; top-level
         // traps carry the stable code and compile-time location.
         self.emit_checked_task_failure(builder, state, trap.message())?;
+        // The numeric message already owns its source label, including when
+        // the native test harness records it verbatim. Do not let a previous
+        // successful helper prepend its stale location to this failure.
+        let no_path = builder.ins().iconst(self.module.target_config().pointer_type(), 0);
+        let no_length = builder.ins().iconst(types::I64, 0);
+        self.call_runtime(builder, self.runtime.fail_loc, &[no_path, no_length]);
         self.emit_fail(builder, &message)?;
         if state.terminal_scalar_numeric {
             // Only the closed, standalone scalar-loop plan sets this bit.

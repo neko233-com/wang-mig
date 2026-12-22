@@ -47,6 +47,39 @@ fn destinations(body: &Function, block: Block) -> Vec<Block> {
 }
 
 #[test]
+fn native_source_label_clears_helper_location_on_numeric_failure() {
+    let (body, imports) = lower(r#"
+        @Test fn divide() {
+            let values:List<int64> = List.New();
+            values.Push(0);
+            let x = values.Get(0);
+            Io.Println(ToString(10 / x));
+        }
+    "#);
+    let mut traps = 0;
+    for block in body.layout.blocks() {
+        let mut cleared = false;
+        for inst in body.layout.block_insts(block) {
+            if calls(&body, inst, imports["wang_set_loc"]) {
+                let args = body.dfg.inst_args(inst);
+                cleared = args.len() == 2 && args.iter().all(|&value| {
+                    let ValueDef::Result(origin, _) = body.dfg.value_def(value) else {
+                        return false;
+                    };
+                    matches!(body.dfg.insts[origin], InstructionData::UnaryImm { imm, .. }
+                        if imm.bits() == 0)
+                });
+            }
+            if calls(&body, inst, imports["wang_fail"]) {
+                assert!(cleared, "numeric trap retained a helper location: {body}");
+                traps += 1;
+            }
+        }
+    }
+    assert!(traps > 0, "numeric trap not lowered: {body}");
+}
+
+#[test]
 fn rejected_float_window_has_no_control_flow_to_the_simd_store() {
     let (body, imports) = lower(
         r#"
