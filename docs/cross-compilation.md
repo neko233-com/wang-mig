@@ -114,7 +114,7 @@ wang build examples/Hello.wang --mode lib --target windows -o build/lib
 
 Win64 MSVC/GNU 跨宿主默认不读 `TARGET_CC`，使用内嵌运行时对象与 in-tree PE 链接器（零外部工具链）；显式设置 `WANG_AOT_CC` 才切回宿主工具链。
 
-Linux 交叉目标（`--target linux` 静态 musl、`linux-arm64`、`x86_64-unknown-linux-gnu` 等）在**默认纯 AOT（无插件宿主）**下支持零预装交叉 C 工具链：`TARGET_CC` / `CC_<triple>` 均未设置时，Wang 按顺序解析 `zig cc`：环境变量 `WANG_ZIG`/`ZIG` → PATH 上的 `zig` → `~/.wang/tools/zig/` 下缓存的 Zig 0.14.1 → 自动下载官方 Zig 0.14.1（硬编码 SHA-256 校验，系统 `tar` 解包，缓存复用；`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭联网下载）。gnu 交叉目标在自动 `zig cc` 模式下显式传 `-target <arch>-linux-gnu.2.39`，保证 glibc 最低基线为 **Ubuntu 24.04 LTS（glibc 2.39）**；`--target linux`（musl）产物始终静态自包含，可在任意 Linux 发行版运行。
+Linux 交叉目标（`--target linux` 静态 musl、`linux-arm64`、`x86_64-unknown-linux-gnu` 等）在**默认纯 AOT（无插件宿主）**下支持零预装交叉 C 工具链：`TARGET_CC` / `CC_<triple>` 均未设置时，Wang 按顺序解析 `zig cc`：环境变量 `WANG_ZIG`/`ZIG` → PATH 上的 `zig` → `~/.wang/tools/zig/` 下缓存的 Zig 0.14.1 → 自动下载官方 Zig 0.14.1（硬编码 SHA-256 校验，系统 `tar` 解包，缓存复用；`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭联网下载；`WANG_ZIG_BASE_URL` 可指向自建镜像目录或直链 tarball URL 以加速下载；自动下载使用系统自带 `curl` 与 `tar`）。gnu 交叉目标在自动 `zig cc` 模式下显式传 `-target <arch>-linux-gnu.2.39`，保证 glibc 最低基线为 **Ubuntu 24.04 LTS（glibc 2.39）**；`--target linux`（musl）产物始终静态自包含，可在任意 Linux 发行版运行。
 
 显式指定交叉 C 编译器的查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 自动 `zig cc`（Linux）→ 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
 

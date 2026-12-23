@@ -2522,6 +2522,9 @@ static int64_t t_slen(TWangStr *s) { return s == 0 ? 0 : (int64_t)s->len; }
 #define T_HAVE_SSE2 1
 #if (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(_M_X64))
 #include <immintrin.h>
+#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#include <cpuid.h>
+#endif
 #define T_HAVE_AVX2 1
 #endif
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__)
@@ -2626,8 +2629,25 @@ static int64_t t_cp_count_avx2(const char *d, int64_t n) {
 static int t_have_avx2(void) {
     static int cached = -1;
     if (cached < 0) {
+#if defined(__clang__)
+        /* zig cc / clang compiler-rt does not export GCC's __cpu_model symbols
+           for __builtin_cpu_supports; use CPUID + XGETBV directly (no ext refs). */
+        unsigned int a, b, c, d, xa = 0, xd = 0;
+        __cpuid(0, a, b, c, d);
+        unsigned int max_leaf = a;
+        __cpuid_count(1, 0, a, b, c, d);
+        int osxsave = (c & (1u << 27)) != 0, avx = (c & (1u << 28)) != 0;
+        if (osxsave) __asm__ volatile("xgetbv" : "=a"(xa), "=d"(xd) : "c"(0));
+        int avx2 = 0;
+        if (max_leaf >= 7) {
+            __cpuid_count(7, 0, a, b, c, d);
+            avx2 = (avx && osxsave && (xa & 6u) == 6u && (b & (1u << 5))) ? 1 : 0;
+        }
+        cached = avx2;
+#else
         __builtin_cpu_init();
         cached = __builtin_cpu_supports("avx2") ? 1 : 0;
+#endif
     }
     return cached;
 }
