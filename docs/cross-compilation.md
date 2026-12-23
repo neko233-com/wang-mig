@@ -87,7 +87,7 @@ file dist/wang
 |---|---|---|---|
 | Cranelift（默认） | `wang build-bin --target <t>` / `wang build --target <t>` | Cranelift 目标 `.obj`/`.o` + 目标运行时 | Win64 x64 MSVC/GNU 任意宿主走仓库内自研 PE 链接器；其余交叉目标当前用目标平台 `cc`（零工具链覆盖见 PLAN 待办） |
 
-`--target linux` / `linux-arm64` 默认静态自包含（Linux 链接始终带 `-static`）；不需要也不应额外选择 musl 变体。
+`--target linux` / `linux-arm64` 默认静态自包含（musl 目标链接始终带 `-static`）；glibc 目标默认 `-static`，但使用 `Ptr.Resolve`/FFI 动态加载或插件宿主时自动改动态 glibc 链接以保证 `dlopen` 只存在一份 libc。
 
 Windows x64（`x86_64-pc-windows-msvc` 与 `x86_64-pc-windows-gnu`，短名 `windows` / `windows-gnu`）在任意宿主上都是零外部工具链目标：Cranelift 产物 + 内嵌的 4 个 freestanding Win64 COFF 运行时对象（`runtime-{fs,types,sync,log}-x64-windows.obj`）由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`/`clang`。macOS ARM64 与 Linux x86_64 宿主交叉构建均已在 `crates/wang-cli/tests/cross_windows.rs` 实跑结构断言（PE32+ 头/子系统/节/导入表/重定位/无 overlay、COFF 符号与重定位、WHM1 嵌入、逐字节可重复），并在 Windows 真机（NEKO233/POKO）实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）均 EXIT=0；clang 最新生成的运行时资产又在 Windows 真机复跑 Hello/Net/NetResult/SIMD Sum/MinMax 5 例 EXIT=0，导入表无 `__chkstk`/`strtol` 幻影导入；Windows junction（`capability_junction_escape` 1 passed）、`install.ps1` 隔离安装/回滚与 Windows-only hosted Rust 测试在 Windows 真机通过；Kiri Windows（Wine）已实跑全量 `wang test . --strict -q -j 4` 与 symlink 越界拒绝探针。交叉构建必须带 `--no-plugins`；链接静态导入 `kernel32`（网络符号按调用裁剪），产物不依赖 MinGW 运行时 DLL。
 
@@ -123,7 +123,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 # iOS 用可执行的 clang 包装器，内含 xcrun --sdk iphoneos clang。
 ```
 
-编译器为 clang 族（路径含 `clang`，或 macOS 默认的 `cc` 包装器）时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `x86_64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux 目标始终 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`；Android `-no-pie`；Windows 交叉 `-static -lkernel32 -lws2_32`。macOS 目标必须在搭载 Darwin SDK 的 macOS 宿主上链接，clang 默认架构标志由 `--target=<三元组>` 推断。
+编译器为 clang 族（路径含 `clang`，或 macOS 默认的 `cc` 包装器）时自动补 `--target=<三元组>`；gcc 交叉工具链（如 `x86_64-linux-musl-gcc`）不需要额外参数。链接参数按目标自动追加：Linux musl 目标始终 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`；glibc Linux 目标默认同样 `-static`，仅当程序引用 `wang_ptr_resolve`/`wang_ffi_resolve` 或启用插件/嵌入宿主时省略 `-static` 动态链接 glibc（此类产物依赖目标机动态加载器与 libc.so.6，交叉 gnu GUI 已验证）；Android `-no-pie`；Windows 交叉 `-static -lkernel32 -lws2_32`。macOS 目标必须在搭载 Darwin SDK 的 macOS 宿主上链接，clang 默认架构标志由 `--target=<三元组>` 推断。
 
 交叉架构（`linux-arm64`、`android`、`ios`、`windows-arm64`）需要已安装的对应交叉工具链；宿主默认 `cc` 是本机编译器时，交叉链接会在目标文件格式/重定位阶段失败。按上面的 `TARGET_CC` / `CC_<triple>` 指定交叉编译器包装器，否则该方向只保证 Cranelift 目标文件可发射，不承诺链接出可执行文件。
 
@@ -132,7 +132,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 ### 7.4 交叉目标的运行时边界（不得写成已支持）
 
 - Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 已在本机实跑 `verify-aot.ps1`（27 samples / 32 workers 通过）与 Kiri Wine 交叉验证的 Windows x86_64 PE。不得推断 Android/iOS 或 WebSocket/TLS 支持。
-- Linux 默认产物必须静态自包含；`file` 应为 `statically linked` 或 `static-pie linked`，不能依赖目标机 glibc 或动态解释器。交叉编译当前仍需目标 C 工具链（Win64 x64 除外）；零目标工具链覆盖全部平台是 PLAN 中的待办，不能把当前状态写成已完成。
+- Linux 纯计算 CLI 与默认 musl 产物静态自包含，`file` 应为 `statically linked` 或 `static-pie linked`；需要 `dlopen`（`Ptr.Resolve`、libcurl、X11/GL 插件宿主）的 glibc 产物按上条例外动态链接 libc 属预期行为，验证 `file` 含 `ld-linux` 解释器且目标机可直接运行不崩溃。交叉编译当前仍需目标 C 工具链（Win64 x64 除外）；零目标工具链覆盖全部平台是 PLAN 中的待办，不能把当前状态写成已完成。
 - `ws.*` 在 Cranelift 上不支持；不要把解释器的 WebSocket 结果算作原生通过。
 - Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkA`）；并在 Windows 真机实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）EXIT=0，Windows junction（`capability_junction_escape` 1 passed）与 `install.ps1` 隔离安装/回滚、Windows-only hosted Rust 测试均通过；Kiri Windows（Wine）已实跑全量测试与越界拒绝探针。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。

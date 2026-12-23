@@ -25,7 +25,7 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{default_libcall_names, DataDescription, FuncId, Linkage, Module};
 use cranelift_object::{ObjectBuilder, ObjectModule};
-use target_lexicon::{BinaryFormat, OperatingSystem, Triple};
+use target_lexicon::{BinaryFormat, Environment, OperatingSystem, Triple};
 use targets::{is_clang_family, is_win64_msvc, parse_target, target_cc, target_label};
 pub mod targets;
 use wang_core::ast::{BinOp, Expr, ExprKind, StrSeg, UnOp};
@@ -8660,7 +8660,7 @@ fn link_hosted(
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
     if !cross && !plugins && !appended_host {
         if let Some((runtime, types)) = _test_runtime.and_then(|session| session.musl.objects(target)) {
-            link_hosted_posix(obj, exe, runtime, types, target)?;
+            link_hosted_posix(obj, exe, runtime, types, target, false)?;
             return check_linked_executable(exe);
         }
     }
@@ -8726,8 +8726,11 @@ fn link_hosted(
     } else {
         None
     };
+    let linux_dynamic = target.operating_system == OperatingSystem::Linux
+        && target.environment != Environment::Musl
+        && program_needs_dynamic_linux(obj, plugins, appended_host);
     if cross {
-        cross_link(obj, exe, &runtime_obj, &rt_types_obj, cross_sync_obj.as_deref(), target)?;
+        cross_link(obj, exe, &runtime_obj, &rt_types_obj, cross_sync_obj.as_deref(), target, linux_dynamic)?;
     } else {
         #[cfg(windows)]
         {
@@ -8782,7 +8785,7 @@ fn link_hosted(
         }
 
         #[cfg(not(windows))]
-        link_hosted_posix(obj, exe, &runtime_obj, &rt_types_obj, target)?;
+        link_hosted_posix(obj, exe, &runtime_obj, &rt_types_obj, target, linux_dynamic)?;
     }
     check_linked_executable(exe)
 }
@@ -8825,14 +8828,32 @@ fn hosted_runtime_types() -> String {
 const HOSTED_C_OPTIONS: &[&str] = &["-O2", "-DNDEBUG"];
 
 #[cfg(not(windows))]
+/// A statically linked glibc/musl binary that calls `dlopen` at runtime pulls
+/// a second copy of glibc (and its TLS/stdio/malloc state) into the process
+/// when opening shared libraries such as X11/GLX, which crashes on startup.
+/// Detect dynamic-loading usage in the generated object (or plugin host
+/// linkage) and link such Linux binaries dynamically against libc instead.
+fn program_needs_dynamic_linux(obj: &Path, plugins: bool, appended_host: bool) -> bool {
+    if plugins || appended_host {
+        return true;
+    }
+    let Ok(bytes) = fs::read(obj) else {
+        return false;
+    };
+    const NEEDLES: [&[u8]; 2] = [b"wang_ptr_resolve", b"wang_ffi_resolve"];
+    NEEDLES.iter().any(|needle| {
+        bytes.windows(needle.len()).any(|window| window == *needle)
+    })
+}
+
 fn link_hosted_posix(
-    obj: &Path, exe: &Path, runtime: &Path, types: &Path, target: &Triple,
+    obj: &Path, exe: &Path, runtime: &Path, types: &Path, target: &Triple, dynamic_linux: bool,
 ) -> Result<(), AotError> {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_string());
     let mut command = Command::new(&cc);
     command.args(HOSTED_C_OPTIONS).arg(obj).arg(runtime).arg(types).arg("-o").arg(exe);
     if cfg!(target_os = "linux") {
-        linux_link_flags(&mut command, target);
+        linux_link_flags(&mut command, target, dynamic_linux);
     }
     let output = command.output()
         .map_err(|e| spawn_error(&cc, &e, "C linker", Some(host_cc_suggestion(&cc))))?;
@@ -8855,16 +8876,17 @@ fn runtime_c_flags(target: &Triple) -> &'static [&'static str] {
     }
 }
 
-fn linux_link_flags(command: &mut Command, _target: &Triple) {
-    // Every Linux target is self-contained by default: no target glibc or
-    // other system library is required at runtime. Musl remains an internal
-    // implementation detail of the default target, not a user-facing variant.
-    command.arg("-static");
+fn linux_link_flags(command: &mut Command, _target: &Triple, dynamic_linux: bool) {
+    // Self-contained static by default; only dynamic-loading programs link
+    // against the host/target dynamic loader so `dlopen` shares one libc.
+    if !dynamic_linux {
+        command.arg("-static");
+    }
     command.args(["-no-pie", "-Wl,--gc-sections", "-lm", "-ldl", "-lpthread"]);
 }
 
 #[test]
-fn linux_link_flags_are_always_static() {
+fn linux_link_flags_default_static_unless_dlopen() {
     for raw in [
         "linux",
         "linux-arm64",
@@ -8873,14 +8895,48 @@ fn linux_link_flags_are_always_static() {
     ] {
         let target = parse_target(raw).unwrap();
         let mut command = Command::new("cc");
-        linux_link_flags(&mut command, &target);
+        linux_link_flags(&mut command, &target, false);
         let args: Vec<String> = command
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(args.iter().any(|arg| arg == "-static"), "{raw}: {args:?}");
         assert!(args.iter().any(|arg| arg == "-lm"), "{raw}: {args:?}");
+
+        let mut dynamic = Command::new("cc");
+        linux_link_flags(&mut dynamic, &target, true);
+        let dyn_args: Vec<String> = dynamic
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(!dyn_args.iter().any(|arg| arg == "-static"), "{raw}: {dyn_args:?}");
+        assert!(dyn_args.iter().any(|arg| arg == "-ldl"), "{raw}: {dyn_args:?}");
     }
+
+    // Musl targets stay self-contained static even when dlopen symbols exist.
+    let musl = parse_target("x86_64-unknown-linux-musl").unwrap();
+    assert_eq!(musl.environment, Environment::Musl);
+    let gnu = parse_target("x86_64-unknown-linux-gnu").unwrap();
+    assert_ne!(gnu.environment, Environment::Musl);
+}
+
+#[test]
+fn program_needs_dynamic_linux_detects_loader_symbols() {
+    let path = std::env::temp_dir().join(format!("wang-dyn-link-test-{}.o", std::process::id()));
+    fs::write(&path, b"plain-object-symbols-without-resolver").unwrap();
+    assert!(!program_needs_dynamic_linux(&path, false, false));
+    assert!(program_needs_dynamic_linux(&path, true, false));
+    assert!(program_needs_dynamic_linux(&path, false, true));
+
+    fs::write(&path, b"prefix\0wang_ffi_resolve\0suffix").unwrap();
+    assert!(program_needs_dynamic_linux(&path, false, false));
+
+    fs::write(&path, b"prefix\0wang_ptr_resolve\0suffix").unwrap();
+    assert!(program_needs_dynamic_linux(&path, false, false));
+
+    fs::write(&path, b"wang_runtime_entry_point_only").unwrap();
+    assert!(!program_needs_dynamic_linux(&path, false, false));
+    let _ = fs::remove_file(&path);
 }
 
 fn cross_link(
@@ -8890,6 +8946,7 @@ fn cross_link(
     rt_types_obj: &Path,
     sync_obj: Option<&Path>,
     target: &Triple,
+    dynamic_linux: bool,
 ) -> Result<(), AotError> {
     let cc = target_cc(target);
     let mut command = Command::new(&cc);
@@ -8908,7 +8965,7 @@ fn cross_link(
     command.arg("-o").arg(exe);
     match target.operating_system {
         OperatingSystem::Linux => {
-            linux_link_flags(&mut command, target);
+            linux_link_flags(&mut command, target, dynamic_linux);
         }
         OperatingSystem::Windows => {
             // The hosted Windows runtime imports Winsock for networking and

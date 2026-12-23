@@ -1,0 +1,3 @@
+# Design
+
+`program_needs_dynamic_linux(obj, plugins, appended_host)` scans the program's emitted Cranelift object bytes for symbol strings `wang_ptr_resolve` or `wang_ffi_resolve` (also a prefix of `wang_ffi_resolve_typed_utf8`). Scanning only the user object (not `runtime_obj`, which defines `wang_ptr_resolve` unconditionally) avoids turning pure CLI programs dynamic. `link_hosted` computes `linux_dynamic` once (non-musl Linux + predicate true) and passes it to `link_hosted_posix` and `cross_link`. On non-Linux hosts `link_hosted_posix` ignores the flag because `linux_link_flags` is only called when `cfg!(target_os = "linux")`.

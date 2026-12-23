@@ -385,7 +385,7 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 2. `CC_<sanitized-triple>`，例如 `CC_x86_64_unknown_linux_gnu`；
 3. 默认 `cc`。
 
-如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标始终追加 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`，Windows 目标追加 `-static -lkernel32 -lws2_32`。`--target linux` / `linux-arm64` 默认就是静态自包含目标，不需要选择 musl 变体。
+如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标默认追加 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`；例外：glibc（非 musl）Linux 目标若程序对象引用 `wang_ptr_resolve`/`wang_ffi_resolve` 或链接插件/嵌入宿主，则省略 `-static` 动态链接 libc，避免静态 glibc 进程 `dlopen` X11/GL/libcurl 时拉入第二份动态 libc 导致崩溃。musl 目标始终静态。Windows 目标追加 `-static -lkernel32 -lws2_32`。`--target linux` / `linux-arm64` 默认就是静态自包含目标，不需要选择 musl 变体。
 
 当前限制：
 

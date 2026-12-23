@@ -117,7 +117,7 @@ fn build_harness(main_c: &str, tag: &str) -> (PathBuf, PathBuf) {
         .arg("-o")
         .arg(&exe);
     if cfg!(target_os = "linux") {
-        linux_link_flags(&mut link, &host);
+        linux_link_flags(&mut link, &host, false);
     }
     let output = link.output().unwrap();
     assert!(
