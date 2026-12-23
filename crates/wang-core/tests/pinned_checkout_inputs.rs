@@ -82,13 +82,21 @@ impl Drop for Environment {
     }
 }
 
+fn empty_git_config() -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "wang-pinned-gitconfig-{}.config",
+        std::process::id()
+    ));
+    if !path.exists() {
+        let _ = fs::write(&path, b"");
+    }
+    path
+}
+
 fn git(root: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
+        .env("GIT_CONFIG_GLOBAL", empty_git_config())
         .args(["-C"])
         .arg(root)
         .args(args)
@@ -169,8 +177,7 @@ fn ordinary_build_and_pack_require_the_actual_pinned_git_inputs() {
     fs::create_dir_all(&cache).unwrap();
     git(&cache, &["init", "-q"]);
     git(&cache, &["config", "core.autocrlf", "false"]);
-    let hooks = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    git(&cache, &["config", "core.hooksPath", hooks]);
+    git(&cache, &["config", "core.hooksPath", ""]);
     git(&cache, &["config", "remote.origin.url", ORIGIN]);
     fs::write(cache.join(".gitignore"), "wang.lock\nonly-local.wang\n").unwrap();
     fs::write(cache.join("wang.toml"), MANIFEST).unwrap();
