@@ -359,7 +359,7 @@ enum Command {
         /// (macOS/Linux/Windows) without a Windows SDK.
         #[arg(long)]
         target: Option<String>,
-        /// Select native (default, no fallback) or vm (interpreter bundle).
+        /// Select native (default, no fallback) or vm (WBC bytecode bundle; host-only, requires complete WBC lowering).
         #[arg(long)]
         backend: Option<String>,
         /// Disable Cranelift optimizations for faster compilation (slower runtime).
@@ -2507,7 +2507,7 @@ fn cmd_build_bin_inner(
                     return Err(format!("E_DERIVE_NATIVE: native AOT backend failed: {error}"));
                 }
                 return Err(format!(
-                    "native AOT backend failed: {error}\n  hint: use `--backend vm` only if you want an interpreter bundle"
+                    "native AOT backend failed: {error}\n  hint: for full interpreter semantics run with `wang run <entry> -- ...`; `--backend vm` builds a WBC bundle and only supports programs with complete WBC lowering"
                 ));
             }
         }
