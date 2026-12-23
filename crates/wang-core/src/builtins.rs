@@ -2753,6 +2753,7 @@ pub fn call_builtin<H: Host>(
             Ok(Value::Void)
         }
         "Io.ReadLine" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),
+        "Io.ReadAllStdin" => Ok(Value::str(vm.host().read_all_stdin().unwrap_or_default())),
         "Io.Flush" => Ok(Value::Void),
         "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
         "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),

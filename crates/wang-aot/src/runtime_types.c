@@ -4715,6 +4715,71 @@ TWangStr *wang_read_line(void) {
 #endif
 }
 
+/* Io.ReadAllStdin: read all bytes from stdin until EOF, keeping newlines and
+ * blank lines intact. Works in freestanding Win64 PE via kernel32 ReadFile
+ * (loaded through LoadLibraryA/GetProcAddress like local_io_fs.inc) and via
+ * stdio fread everywhere else. */
+TWangStr *wang_read_all_stdin(void) {
+    size_t cap = 65536;
+    size_t len = 0;
+    char *buf = (char *)t_alloc((t_u64)(cap + 1u));
+    if (buf == 0) {
+        return t_wstr_new("", 0);
+    }
+#if defined(WANG_FREESTANDING) && defined(_WIN32)
+    extern void *LoadLibraryA(const char *name);
+    extern void *GetProcAddress(void *module, const char *name);
+    typedef void *(*t_gsh_fn)(unsigned long);
+    typedef int (*t_rf_fn)(void *, void *, unsigned long, unsigned long *, void *);
+    void *lib = LoadLibraryA("kernel32.dll");
+    if (!lib) {
+        t_free(buf);
+        return t_wstr_new("", 0);
+    }
+    t_gsh_fn get_std = (t_gsh_fn)GetProcAddress(lib, "GetStdHandle");
+    t_rf_fn read_file = (t_rf_fn)GetProcAddress(lib, "ReadFile");
+    if (!get_std || !read_file) {
+        t_free(buf);
+        return t_wstr_new("", 0);
+    }
+    void *hin = get_std((unsigned long)-10);
+    for (;;) {
+        if (cap - len < 16384u) {
+            size_t ncap = cap * 2u;
+            char *nbuf = (char *)t_alloc((t_u64)(ncap + 1u));
+            if (!nbuf) { break; }
+            t_copy(nbuf, buf, len);
+            t_free(buf);
+            buf = nbuf;
+            cap = ncap;
+        }
+        unsigned long nr = 0;
+        int ok = read_file(hin, buf + len, (unsigned long)(cap - len), &nr, 0);
+        if (!ok || nr == 0) { break; }
+        len += (size_t)nr;
+    }
+#else
+    for (;;) {
+        if (cap - len < 16384u) {
+            size_t ncap = cap * 2u;
+            char *nbuf = (char *)t_alloc((t_u64)(ncap + 1u));
+            if (!nbuf) { break; }
+            t_copy(nbuf, buf, len);
+            t_free(buf);
+            buf = nbuf;
+            cap = ncap;
+        }
+        size_t nr = fread(buf + len, 1, cap - len, stdin);
+        len += nr;
+        if (nr == 0) { break; }
+    }
+#endif
+    buf[len] = 0;
+    TWangStr *out = t_wstr_new(buf, (int64_t)len);
+    t_free(buf);
+    return out;
+}
+
 static const char *t_http_reason(int64_t status) {
     /* if-chain, not a switch: MSVC lowers a dense switch to a .rdata jump
      * table of 32-bit absolute offsets, and the in-tree PE linker only

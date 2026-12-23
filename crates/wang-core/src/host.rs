@@ -32,6 +32,17 @@ pub trait Host {
             Err(_) => None,
         }
     }
+    /// Read all remaining stdin bytes to EOF, preserving newlines and blank
+    /// lines (unlike `read_line`, which maps blank lines and EOF both to "").
+    fn read_all_stdin(&mut self) -> Option<String> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut sin = io::stdin();
+        match sin.read_to_end(&mut buf) {
+            Ok(_) => Some(String::from_utf8_lossy(&buf).into_owned()),
+            Err(_) => None,
+        }
+    }
     fn args(&self) -> Vec<String> {
         std::env::args().skip(1).collect()
     }
@@ -129,6 +140,17 @@ impl Host for StdHost {
         match io::stdin().read_line(&mut line) {
             Ok(0) => None,
             Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+            Err(_) => None,
+        }
+    }
+    /// Read all remaining stdin bytes to EOF, preserving newlines and blank
+    /// lines (unlike `read_line`, which maps blank lines and EOF both to "").
+    fn read_all_stdin(&mut self) -> Option<String> {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut sin = io::stdin();
+        match sin.read_to_end(&mut buf) {
+            Ok(_) => Some(String::from_utf8_lossy(&buf).into_owned()),
             Err(_) => None,
         }
     }

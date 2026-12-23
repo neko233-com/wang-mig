@@ -5872,6 +5872,7 @@ impl Checker {
                 Type::Void
             }
             "Io.ReadLine" => simple(self, args, &[], Type::Str),
+            "Io.ReadAllStdin" => simple(self, args, &[], Type::Str),
             "Io.Flush" => simple(self, args, &[], Type::Void),
             "Io.ReadBytes" => simple(
                 self,
