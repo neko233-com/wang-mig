@@ -4,8 +4,8 @@ Wang 已删除 wang2cpp、`build-cpp` 和 `--emit-cpp`。没有兼容别名，�
 
 | 需要的产物 | 当前入口 |
 |---|---|
-| 本机可执行程序 | `wang build examples/Hello.wang --no-plugins -o build/hello`；默认与 `--target native` 都强制使用 Cranelift |
-| 指定目标的可执行程序 | `wang build-bin <path> --backend native --target <triple> --no-plugins`；需配置[目标工具链](cross-compilation.md) |
+| 本机可执行程序 | `wang build examples/Hello.wang -o build/hello`（默认即纯 AOT 无插件宿主，`--plugins` 才嵌入热插拔宿主，`--no-plugins` 保留兼容）；默认与 `--target native` 都强制使用 Cranelift |
+| 指定目标的可执行程序 | `wang build-bin <path> --backend native --target <triple>`；Win64 x64 内建 PE 链接、Linux 自动 `zig cc` 零预装工具链，其余见[目标工具链](cross-compilation.md) |
 | 内嵌解释器的可执行程序 | `wang build-bin <path> --backend vm`，不是原生编译 |
 | 热更归档（WBC `wanglib/1` 容器 `WANGWBC1`，运行时 `wbc/1`） | `wang build-lib <path> -o build/app.wanglib`，不是目标文件或静态库 |
 

@@ -89,7 +89,7 @@ file dist/wang
 
 `--target linux` / `linux-arm64` 默认静态自包含（musl 目标链接始终带 `-static`）；glibc 目标默认 `-static`，但使用 `Ptr.Resolve`/FFI 动态加载或插件宿主时自动改动态 glibc 链接以保证 `dlopen` 只存在一份 libc。
 
-Windows x64（`x86_64-pc-windows-msvc` 与 `x86_64-pc-windows-gnu`，短名 `windows` / `windows-gnu`）在任意宿主上都是零外部工具链目标：Cranelift 产物 + 内嵌的 4 个 freestanding Win64 COFF 运行时对象（`runtime-{fs,types,sync,log}-x64-windows.obj`）由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`/`clang`。macOS ARM64 与 Linux x86_64 宿主交叉构建均已在 `crates/wang-cli/tests/cross_windows.rs` 实跑结构断言（PE32+ 头/子系统/节/导入表/重定位/无 overlay、COFF 符号与重定位、WHM1 嵌入、逐字节可重复），并在 Windows 真机（NEKO233/POKO）实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）均 EXIT=0；clang 最新生成的运行时资产又在 Windows 真机复跑 Hello/Net/NetResult/SIMD Sum/MinMax 5 例 EXIT=0，导入表无 `__chkstk`/`strtol` 幻影导入；Windows junction（`capability_junction_escape` 1 passed）、`install.ps1` 隔离安装/回滚与 Windows-only hosted Rust 测试在 Windows 真机通过；Kiri Windows（Wine）已实跑全量 `wang test . --strict -q -j 4` 与 symlink 越界拒绝探针。交叉构建必须带 `--no-plugins`；链接静态导入 `kernel32`（网络符号按调用裁剪），产物不依赖 MinGW 运行时 DLL。
+Windows x64（`x86_64-pc-windows-msvc` 与 `x86_64-pc-windows-gnu`，短名 `windows` / `windows-gnu`）在任意宿主上都是零外部工具链目标：Cranelift 产物 + 内嵌的 4 个 freestanding Win64 COFF 运行时对象（`runtime-{fs,types,sync,log}-x64-windows.obj`）由仓库内自研 PE 链接器直接落成 `.exe`，不调用 `cl.exe`/`link.exe`/`clang`。macOS ARM64 与 Linux x86_64 宿主交叉构建均已在 `crates/wang-cli/tests/cross_windows.rs` 实跑结构断言（PE32+ 头/子系统/节/导入表/重定位/无 overlay、COFF 符号与重定位、WHM1 嵌入、逐字节可重复），并在 Windows 真机（NEKO233/POKO）实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）均 EXIT=0；clang 最新生成的运行时资产又在 Windows 真机复跑 Hello/Net/NetResult/SIMD Sum/MinMax 5 例 EXIT=0，导入表无 `__chkstk`/`strtol` 幻影导入；Windows junction（`capability_junction_escape` 1 passed）、`install.ps1` 隔离安装/回滚与 Windows-only hosted Rust 测试在 Windows 真机通过；Kiri Windows（Wine）已实跑全量 `wang test . --strict -q -j 4` 与 symlink 越界拒绝探针。默认即为纯 AOT（不嵌入插件宿主），无需再手动加 `--no-plugins`；显式 `--plugins` 才会要求插件宿主；链接静态导入 `kernel32`（网络符号按调用裁剪），产物不依赖 MinGW 运行时 DLL。
 
 运行时对象由 `scripts/build-aot-runtime-cross.sh` 在 macOS/Linux 用 clang 交叉生成：`chkstk.gnu.s` 经 clang 汇编写入 `__chkstk/_chkstk`，再由既有 `scripts/merge_chkstk.py` 合并进 fs 对象；TimeDateStamp 清零，macOS 重跑逐字节一致。当前入库资产由该脚本生成：fs `f1017541002c1025ace76a76fc462d3340f481689377ee4296c9e716249d425a`、types `f0c8d89db703b90a08a5d827c2075e5ee072d4132817571676241d46ecf57c37`、sync `1674fc55fe1af3957236a1165853b44ad4fe8bd93fcbec4f571ab483ab407381`、log `a97132323b0d9cc260ba6a909fa592ed327aa0c1530ac93aaea845b7691caf37`。
 
@@ -110,11 +110,13 @@ wang build examples/Hello.wang --mode lib --target windows -o build/lib
 
 短名：`windows` / `windows-gnu` / `windows-arm64` / `linux` / `linux-arm64` / `macos` / `macos-x64` / `android` / `android-x64` / `ios`，也可直接写完整三元组（`x86_64-pc-windows-msvc`、`x86_64-pc-windows-gnu`）；可解析不代表该目标受支持或已验证。`linux` / `linux-arm64` 默认映射到静态自包含目标，无需额外选择 musl 变体。当前原生目录只列 Windows、macOS、Linux、iOS、Android。游戏主机保留，不提供目标、SDK 或验证；Wasm 是独立实验后端。`wang build --target windows` 默认 CUI 控制台子系统，`--mode app` 生成 Windows GUI 子系统 PE。`wang build --mode lib --target <windows|windows-gnu>` 产出 `wanglib/1`（little-endian target-neutral）及 sidecar 的 `native_target` / `target_layout`，供 BlackEngine 跨宿主打包；`--format` 选择已移除，`build-lib --target` 仍是部署标签而非 native 目标。
 
-### 7.3 指定交叉 C 编译器（非 Win64 目标）
+### 7.3 零预装工具链交叉与指定交叉 C 编译器
 
-Win64 MSVC/GNU 跨宿主默认不读 `TARGET_CC`，使用内嵌运行时对象与 in-tree PE 链接器；显式设置 `WANG_AOT_CC` 才切回宿主工具链。其余交叉目标查找顺序如下。
+Win64 MSVC/GNU 跨宿主默认不读 `TARGET_CC`，使用内嵌运行时对象与 in-tree PE 链接器（零外部工具链）；显式设置 `WANG_AOT_CC` 才切回宿主工具链。
 
-查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
+Linux 交叉目标（`--target linux` 静态 musl、`linux-arm64`、`x86_64-unknown-linux-gnu` 等）在**默认纯 AOT（无插件宿主）**下支持零预装交叉 C 工具链：`TARGET_CC` / `CC_<triple>` 均未设置时，Wang 按顺序解析 `zig cc`：环境变量 `WANG_ZIG`/`ZIG` → PATH 上的 `zig` → `~/.wang/tools/zig/` 下缓存的 Zig 0.14.1 → 自动下载官方 Zig 0.14.1（硬编码 SHA-256 校验，系统 `tar` 解包，缓存复用；`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭联网下载）。gnu 交叉目标在自动 `zig cc` 模式下显式传 `-target <arch>-linux-gnu.2.39`，保证 glibc 最低基线为 **Ubuntu 24.04 LTS（glibc 2.39）**；`--target linux`（musl）产物始终静态自包含，可在任意 Linux 发行版运行。
+
+显式指定交叉 C 编译器的查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 自动 `zig cc`（Linux）→ 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
 
 ```powershell
 # 可选全局覆盖（优先于下面的目标专用设置）：
@@ -127,12 +129,12 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 
 交叉架构（`linux-arm64`、`android`、`ios`、`windows-arm64`）需要已安装的对应交叉工具链；宿主默认 `cc` 是本机编译器时，交叉链接会在目标文件格式/重定位阶段失败。按上面的 `TARGET_CC` / `CC_<triple>` 指定交叉编译器包装器，否则该方向只保证 Cranelift 目标文件可发射，不承诺链接出可执行文件。
 
-交叉构建必须带 `--no-plugins`，跨架构复用宿主插件 ABI 会被显式拒绝，不会静默降级。
+默认构建即纯 AOT（无插件宿主），交叉无需额外 flag；显式 `--plugins` 与 `--target` 交叉同传会被拒绝（跨架构不复用宿主插件 ABI，不静默降级）。
 
 ### 7.4 交叉目标的运行时边界（不得写成已支持）
 
 - Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 已在本机实跑 `verify-aot.ps1`（27 samples / 32 workers 通过）与 Kiri Wine 交叉验证的 Windows x86_64 PE。不得推断 Android/iOS 或 WebSocket/TLS 支持。
-- Linux 纯计算 CLI 与默认 musl 产物静态自包含，`file` 应为 `statically linked` 或 `static-pie linked`；需要 `dlopen`（`Ptr.Resolve`、libcurl、X11/GL 插件宿主）的 glibc 产物按上条例外动态链接 libc 属预期行为，验证 `file` 含 `ld-linux` 解释器且目标机可直接运行不崩溃。交叉编译当前仍需目标 C 工具链（Win64 x64 除外）；零目标工具链覆盖全部平台是 PLAN 中的待办，不能把当前状态写成已完成。
+- Linux 纯计算 CLI 与默认 musl 产物静态自包含，`file` 应为 `statically linked` 或 `static-pie linked`；需要 `dlopen`（`Ptr.Resolve`、libcurl、X11/GL）的 glibc 产物按上条例外动态链接 libc 属预期行为，验证 `file` 含 `ld-linux` 解释器且目标机可直接运行不崩溃。零预装交叉工具链已覆盖 **Win64 x64（内嵌 COFF 运行时 + in-tree PE 链接器）** 与 **Linux musl/gnu（自动 `zig cc` 引导，gnu.2.39 基线）**；macOS 交叉、Android NDK、iOS SDK 仍需对应平台工具链。
 - `ws.*` 在 Cranelift 上不支持；不要把解释器的 WebSocket 结果算作原生通过。
 - Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkA`）；并在 Windows 真机实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）EXIT=0，Windows junction（`capability_junction_escape` 1 passed）与 `install.ps1` 隔离安装/回滚、Windows-only hosted Rust 测试均通过；Kiri Windows（Wine）已实跑全量测试与越界拒绝探针。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。
@@ -141,7 +143,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 
 ### 7.5 常见报错
 
-- `cannot find cross C compiler 'cc'`：没配 `TARGET_CC`/`CC_<triple>`；提示会带它实际查找的变量名。
-- `cross builds require --no-plugins`：补 `--no-plugins`。
+- `cannot find cross C compiler 'cc'`：非 Linux 目标没配 `TARGET_CC`/`CC_<triple>`，或 Linux 自动 `zig` 下载失败；提示会带实际查找的变量名或下载错误原因。
+- `cross builds cannot embed host plugins`：不要给 `--target` 交叉构建加 `--plugins`（默认纯 AOT 不会报此错）。
 - `AOT cannot build this program for the requested target: <原因>`：特性或运行时在目标平台缺失。
 

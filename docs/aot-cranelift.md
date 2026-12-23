@@ -360,7 +360,7 @@ native: X passed, Y failed, Z unsupported, N file(s)
 
 `wang_host_run[_watch]` accepts only `WANGWBC1` containers and rejects legacy `WANGLIB\x01/\x02` before install. In watch mode `WbcArchiveWatch` validates changed bytes and the VM binds/rebinds method slots in the same process, preserving compatible `hot var` values by module/name/type; a rejected candidate leaves the installed generation and hot state serving. `WANGWBC1` containers carry required capability metadata (section 9 `required_capabilities`) and an optional build-profile policy snapshot (section 10 `SECTION_POLICY`, `Lib2Image.policy`), enforced by the VM when `allowed_modules` is set or the archive carries a non-default policy and by Embed before install; `wang_host_run_with_modules` / `wang_host_run_watch_with_modules` and the C session ABI `wang_host_session_create_with_modules` (default `wang_host_session_create` stays unrestricted) enforce a module allow-list against `required_capabilities` before install (denied returns 3, invalid list returns 1; `wang_host_run[_watch]` without a list stays unrestricted). The archive records the selected profile name in section 11 and reports it in `module <X> not allowed by profile <Y>` archive-policy denials, but it does not carry a static path list, and the generic host/Embed WBC path does not yet enforce host-role target admission (signed `hybrid::update` does enforce exact target/ABI/rollback). This is separate from the Rust owner API and does not confer worker shutdown or DLL unload authority.
 
-`--no-plugins` 会：
+纯 AOT 是默认行为（`--plugins` 才嵌入热插拔插件宿主；`--no-plugins` 作为兼容开关保留，语义与默认一致）：
 
 - 不声明、不调用 `wang_plugin_bootstrap`；
 - 不读取、不链接宿主字节数组；
@@ -377,20 +377,22 @@ iOS 禁止原生动态库，因此 iOS 上只能走 `.wanglib` 解释模块；�
 
 ## 6. 交叉编译
 
-目标 ISA 由 `target_lexicon::Triple` 决定，Cranelift 负责生成对应目标文件；C 运行时也必须用目标工具链编译。
+目标 ISA 由 `target_lexicon::Triple` 决定，Cranelift 负责生成对应目标文件；C 运行时按目标编译。
 
-设置顺序：
+解析顺序（默认纯 AOT）：
 
 1. `TARGET_CC`（最高优先级）；
 2. `CC_<sanitized-triple>`，例如 `CC_x86_64_unknown_linux_gnu`；
-3. 默认 `cc`。
+3. Linux 交叉目标自动走内置 `zig cc` 引导（`WANG_ZIG`/`ZIG` → PATH `zig` → `~/.wang/tools/zig` 缓存的 0.14.1 → 自动下载并做硬编码 SHA-256 校验，`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭下载），gnu 目标固定 `-target <arch>-linux-gnu.2.39`（glibc 2.39 即 Ubuntu 24.04 基线），musl 目标 `zig cc -target <arch>-linux-musl` 直接静态链接；
+4. 其他交叉目标回退默认 `cc`。
 
-如果编译器名包含 `clang`，会额外传 `--target=<triple>`。Linux 目标默认追加 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`；例外：glibc（非 musl）Linux 目标若程序对象引用 `wang_ptr_resolve`/`wang_ffi_resolve` 或链接插件/嵌入宿主，则省略 `-static` 动态链接 libc，避免静态 glibc 进程 `dlopen` X11/GL/libcurl 时拉入第二份动态 libc 导致崩溃。musl 目标始终静态。Windows 目标追加 `-static -lkernel32 -lws2_32`。`--target linux` / `linux-arm64` 默认就是静态自包含目标，不需要选择 musl 变体。
+显式 `TARGET_CC`/`CC_*` 且编译器名包含 `clang` 时额外传 `--target=<triple>`（内置 zig 路径直接传 `zig cc -target <zig-triple>`，不经过 shell wrapper）。Linux 目标默认追加 `-static -no-pie -Wl,--gc-sections -lm -ldl -lpthread`；例外：glibc（非 musl）Linux 目标若程序对象引用 `wang_ptr_resolve`/`wang_ffi_resolve` 或链接插件/嵌入宿主，则省略 `-static` 动态链接 libc，避免静态 glibc 进程 `dlopen` X11/GL/libcurl 时拉入第二份动态 libc 导致崩溃。musl 目标始终静态。Windows 目标追加 `-static -lkernel32 -lws2_32`。`--target linux` / `linux-arm64` 默认就是静态自包含目标，不需要选择 musl 变体。
 
 当前限制：
 
-- 交叉构建必须加 `--no-plugins`，因为 `wang_host` 是平台相关的；
+- 交叉构建默认即纯 AOT（无插件宿主）；显式 `--plugins` 与交叉 `--target` 同传会被显式拒绝，因为 `wang_host` 是平台相关的；
 - Windows x64 MSVC/GNU 跨宿主默认走仓库内 in-tree PE 链接器 + 内嵌四个 freestanding Win64 COFF 运行时对象，不需要 `TARGET_CC`（显式设置 `WANG_AOT_CC` 才切到宿主工具链）；
+- Linux musl/gnu 交叉默认无需预装工具链，自动使用 `zig cc` 完成运行时编译与静态/链接，首次下载 Zig 后离线可复用缓存；
 - macOS 目标需要 macOS SDK 与对应 clang。
 
 ## 7. 构建缓存与体积

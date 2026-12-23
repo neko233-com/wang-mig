@@ -1680,6 +1680,7 @@ fn build_bin_appends_the_plugin_host_without_a_sidecar() {
         .arg(&source)
         .arg("-o")
         .arg(&out_dir)
+        .arg("--plugins")
         .env("WANG_HOST_RUNTIME", &host)
         .output()
         .expect("run wang build-bin");

@@ -91,15 +91,22 @@ mod tests {
         const FIXTURE: &str = "tests/fixtures/PrivateSymbolPublicParity.wang";
         let off = Cli::try_parse_from(["wang", "build-bin", FIXTURE]).unwrap();
         assert!(matches!(off.command, Command::BuildBin {
-            private_symbols: false, no_plugins: false, ..
+            private_symbols: false, no_plugins: false, plugins: false, ..
         }));
+        let pure_default = Cli::try_parse_from(["wang", "build-bin", FIXTURE]).unwrap();
+        assert!(matches!(pure_default.command, Command::BuildBin { plugins: false, .. }));
         let on = Cli::try_parse_from(["wang", "build-bin", FIXTURE, "--private-symbols", "--no-plugins",
             "--backend", "native", "--mode", "server", "--profile", "local"]).unwrap();
         assert!(matches!(on.command, Command::BuildBin {
             private_symbols: true, no_plugins: true, path, backend: Some(backend), profile: Some(profile), ..
         } if path.as_path() == Path::new(FIXTURE) && backend == "native" && profile == "local"));
-        let missing = Cli::try_parse_from(["wang", "build-bin", FIXTURE, "--private-symbols"]);
-        assert!(matches!(missing, Err(e) if e.kind() == ErrorKind::MissingRequiredArgument));
+        // Pure AOT is the default, so --private-symbols needs no --no-plugins flag;
+        // explicitly combining it with --plugins must conflict.
+        assert!(Cli::try_parse_from(["wang", "build-bin", FIXTURE, "--private-symbols"]).is_ok());
+        let conflict_plugins = Cli::try_parse_from([
+            "wang", "build-bin", FIXTURE, "--private-symbols", "--plugins",
+        ]);
+        assert!(matches!(conflict_plugins, Err(e) if e.kind() == ErrorKind::ArgumentConflict));
         for extra in [
             &["--vm"][..], &["--runtime", "wang.exe"], &["--target", "x86_64-pc-windows-msvc"],
             &["--fast-compile"], &["--incremental"], &["--session"], &["--publish-new"], &["--prune", "Io"],

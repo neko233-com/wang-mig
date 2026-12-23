@@ -47,6 +47,7 @@ mod any_integer;
 pub mod wbc_backend;
 mod linker;
 mod runtime_cache;
+mod zig_cc;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
 mod musl_test_runtime;
 #[cfg(test)]
@@ -8362,7 +8363,7 @@ fn build_bin_impl_symbols(
     let cross = triple != host;
     if cross && plugins {
         return Err(AotError::config(
-            "cross builds require `--no-plugins` unless a target plugin host is provided",
+            "cross builds cannot embed host plugins; omit `--plugins` (pure AOT without plugin host is the default)",
         ));
     }
     let dir = out
@@ -8937,6 +8938,33 @@ fn program_needs_dynamic_linux_detects_loader_symbols() {
     let _ = fs::remove_file(&path);
 }
 
+fn cross_cc_command(target: &Triple) -> Result<(Command, String), AotError> {
+    // 1. Explicit user override: TARGET_CC or CC_<canonical_triple>.
+    if targets::compiler_from(target, |k| std::env::var(k).ok()).is_some() {
+        let cc = target_cc(target);
+        let mut command = Command::new(&cc);
+        if is_clang_family(&cc) {
+            command.arg(format!("--target={}", target));
+        }
+        return Ok((command, cc));
+    }
+    // 2. Linux cross targets: zero-preinstalled-toolchain `zig cc` bootstrap.
+    if target.operating_system == OperatingSystem::Linux && zig_cc::zig_target_string(target).is_some() {
+        let (zig, ztarget) = zig_cc::resolve(target)?;
+        let mut command = Command::new(&zig);
+        command.arg("cc").arg("-target").arg(&ztarget);
+        let label = format!("{} cc -target {}", zig.display(), ztarget);
+        return Ok((command, label));
+    }
+    // 3. Fallback to default `cc` discovery.
+    let cc = target_cc(target);
+    let mut command = Command::new(&cc);
+    if is_clang_family(&cc) {
+        command.arg(format!("--target={}", target));
+    }
+    Ok((command, cc))
+}
+
 fn cross_link(
     obj: &Path,
     exe: &Path,
@@ -8946,11 +8974,7 @@ fn cross_link(
     target: &Triple,
     dynamic_linux: bool,
 ) -> Result<(), AotError> {
-    let cc = target_cc(target);
-    let mut command = Command::new(&cc);
-    if is_clang_family(&cc) {
-        command.arg(format!("--target={}", target));
-    }
+    let (mut command, cc) = cross_cc_command(target)?;
     command
         .arg("-O2")
         .arg("-DNDEBUG")
@@ -9023,11 +9047,7 @@ fn compile_c(
     _windows_flags: &str,
 ) -> Result<(), AotError> {
     if cross {
-        let cc = target_cc(target);
-        let mut command = Command::new(&cc);
-        if is_clang_family(&cc) {
-            command.arg(format!("--target={}", target));
-        }
+        let (mut command, cc) = cross_cc_command(target)?;
         command.arg("-O2").arg("-DNDEBUG").args(runtime_c_flags(target));
         for define in defines {
             command.arg(format!("-D{}", define));

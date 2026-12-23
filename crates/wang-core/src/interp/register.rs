@@ -251,7 +251,18 @@ impl<H: Host> Vm<H> {
                 } => {
                     let bits = self.register_words[frame + input.index()];
                     self.register_words[frame + dst.index()] = match operator {
-                        UnOp::Neg => bits.wrapping_neg(),
+                        UnOp::Neg => match program.kinds[dst.index()] {
+                            // Float registers hold IEEE-754 bit patterns, not two's
+                            // complement integers: integer wrapping_neg flips exponent
+                            // bits and corrupts values such as -1e-10.
+                            Kind::Float(crate::types::FloatTy::F64) => {
+                                (-f64::from_bits(bits as u64)).to_bits() as i64
+                            }
+                            Kind::Float(crate::types::FloatTy::F32) => {
+                                i64::from((-(f32::from_bits(bits as u32))).to_bits())
+                            }
+                            _ => bits.wrapping_neg(),
+                        },
                         UnOp::Not => i64::from(bits == 0),
                     };
                 }

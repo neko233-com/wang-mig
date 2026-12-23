@@ -111,7 +111,7 @@ pub(crate) fn target_label(target: &Triple) -> String {
         .collect()
 }
 
-fn compiler_from(
+pub(crate) fn compiler_from(
     target: &Triple,
     mut read: impl FnMut(&str) -> Option<String>,
 ) -> Option<(String, String)> {

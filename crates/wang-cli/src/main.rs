@@ -327,8 +327,8 @@ enum Command {
         check: bool,
     },
     /// Build a native AOT executable with the Cranelift backend.
-    /// The hot-plugin host is embedded by default; `--no-plugins` removes it
-    /// for maximum gateway performance.
+    /// Pure AOT without the hot-plugin host is the default; pass `--plugins`
+    /// explicitly for hot-reloadable plugin packaging.
     BuildBin {
         #[arg(default_value = ".")]
         path: PathBuf,
@@ -345,12 +345,15 @@ enum Command {
         /// Explicit shorthand for --backend vm.
         #[arg(long, conflicts_with = "backend")]
         vm: bool,
-        /// Compile without the hot-plugin host for maximum AOT performance.
+        /// Embed the hot-plugin host for hot-reloadable plugins (default is pure AOT without it).
+        #[arg(long, conflicts_with = "no_plugins")]
+        plugins: bool,
+        /// Compatibility flag: pure AOT without hot-plugin host is already the default.
         #[arg(long)]
         no_plugins: bool,
-        /// Opt in to private local COFF labels (standalone Win64 MSVC server/app with --no-plugins only).
-        #[arg(long, requires = "no_plugins", conflicts_with_all = [
-            "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
+        /// Opt in to private local COFF labels (standalone Win64 MSVC server/app, pure AOT only).
+        #[arg(long, conflicts_with_all = [
+            "plugins", "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune"
         ])]
         private_symbols: bool,
         /// Target name or triple (for example windows, linux, windows-arm64,
@@ -382,8 +385,8 @@ enum Command {
         #[arg(long)]
         profile: Option<String>,
         /// Explicit absolute local Wang Bool field selector for @DeriveText (cold Win64 AOT only).
-        #[arg(long, requires_all = ["derive_selector_sha256", "no_plugins"], conflicts_with_all = [
-            "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune", "private_symbols"
+        #[arg(long, requires_all = ["derive_selector_sha256"], conflicts_with_all = [
+            "plugins", "runtime", "vm", "target", "fast_compile", "incremental", "session", "publish_new", "prune", "private_symbols"
         ])]
         derive_selector: Option<PathBuf>,
         /// Expected lowercase SHA-256 of the exact selector source bytes.
@@ -419,7 +422,10 @@ enum Command {
         /// Packaging profile: server, app (Windows x64 native GUI subsystem) or lib.
         #[arg(long, default_value = "server")]
         mode: String,
-        /// Compile without the hot-plugin host for maximum AOT performance.
+        /// Embed the hot-plugin host for hot-reloadable plugins (default is pure AOT without it).
+        #[arg(long, conflicts_with = "no_plugins")]
+        plugins: bool,
+        /// Compatibility flag: pure AOT without hot-plugin host is already the default.
         #[arg(long)]
         no_plugins: bool,
         /// Build every member of the surrounding `wang.project.toml` workspace.
@@ -770,7 +776,8 @@ fn main() {
             mode,
             runtime,
             vm,
-            no_plugins,
+            plugins,
+            no_plugins: _,
             private_symbols: false,
             target,
             backend,
@@ -784,13 +791,13 @@ fn main() {
             derive_selector_sha256,
         } => {
             if publish_new {
-                let defaults = no_plugins && !session && !vm && runtime.is_none()
+                let defaults = !plugins && !session && !vm && runtime.is_none()
                     && target.is_none() && backend.is_none()
                     && !fast_compile && !incremental && prune.is_empty() && profile.is_none();
                 exit(native_release_publish::run(&path, out.as_deref(), &mode, defaults));
             }
             if session {
-                if !no_plugins || vm || runtime.is_some() || target.is_some() || backend.is_some()
+                if plugins || vm || runtime.is_some() || target.is_some() || backend.is_some()
                     || !mode.eq_ignore_ascii_case("server") || fast_compile || incremental || !prune.is_empty()
                 {
                     exit(native_build_session::unsupported());
@@ -803,7 +810,7 @@ fn main() {
                 &mode,
                 runtime.as_deref(),
                 vm,
-                !no_plugins,
+                plugins,
                 target.as_deref(),
                 backend.as_deref(),
                 fast_compile,
@@ -821,7 +828,8 @@ fn main() {
             target,
             out,
             mode,
-            no_plugins,
+            plugins,
+            no_plugins: _,
             all,
             plan,
             profile,
@@ -829,7 +837,7 @@ fn main() {
         } => {
             if plan {
                 exit(build_plan::run(
-                    &path, &target, out.as_deref(), &mode, !no_plugins, all, profile.as_deref(),
+                    &path, &target, out.as_deref(), &mode, plugins, all, profile.as_deref(),
                 ));
             }
             cmd_build(
@@ -837,7 +845,7 @@ fn main() {
                 &target,
                 out.as_deref(),
                 &mode,
-                !no_plugins,
+                plugins,
                 all,
                 profile.as_deref(),
                 &error_format,
@@ -3074,7 +3082,7 @@ fn cmd_targets(json: bool) -> Result<(), String> {
             "native": rows, "reserved": ["console"], "outside_current_native_scope": ["wasm"],
         }));
     } else {
-        println!("cross compiler: TARGET_CC, then CC_<canonical_triple>, otherwise cc");
+        println!("cross compiler: TARGET_CC, then CC_<canonical_triple>, else built-in zig cc for Linux (auto bootstrap, gnu.2.39), in-tree PE linker for Win64 x64");
         println!("console: reserved; wasm: separate experimental backend, outside native scope");
     }
     Ok(())
