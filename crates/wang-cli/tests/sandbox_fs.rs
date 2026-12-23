@@ -223,3 +223,62 @@ fn main() {
         assert_eq!(fs::read_dir(root.join(".wang-tmp")).unwrap().count(), 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn native_fs_set_root_can_widen_without_allowing_dotdot_escape() {
+    let serial = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let temp = std::env::temp_dir().join(format!("wang-widen-{}-{serial}", std::process::id()));
+    fs::create_dir_all(temp.join("a/sub")).unwrap();
+    fs::create_dir_all(temp.join("b")).unwrap();
+    fs::write(temp.join("a/sub/in_a.txt"), b"in-a").unwrap();
+    fs::write(temp.join("b/in_b.txt"), b"in-b").unwrap();
+    fs::write(temp.join("outside_sentinel"), b"root-escape-marker").unwrap();
+    let scratch = Scratch(temp);
+    let root_str = scratch.0.to_string_lossy().replace('\\', "/");
+    let src = format!(
+        r#"
+import fs;
+fn main() {{
+    let a = Sys.FsSetRoot("{0}/a/sub");
+    AssertEq(Json.AsBool(Json.Get(a, "ok")), true);
+    Assert(fs.exists("in_a.txt"));
+    let b = Sys.FsSetRoot("{0}/b");
+    AssertEq(Json.AsBool(Json.Get(b, "ok")), true);
+    Assert(fs.exists("in_b.txt"));
+    Assert(!fs.exists("a/sub/in_a.txt"));
+    let c = Sys.FsSetRoot("{0}");
+    AssertEq(Json.AsBool(Json.Get(c, "ok")), true);
+    Assert(fs.exists("outside_sentinel"));
+}}
+"#,
+        root_str
+    );
+    fs::write(scratch.0.join("probe.wang"), src).unwrap();
+    let build = Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&scratch.0)
+        .args(["build-bin", "probe.wang", "--backend=native", "--no-plugins", "-o", "bin"])
+        .output().unwrap();
+    assert!(build.status.success(), "{build:?}");
+    let run = Command::new(scratch.0.join("bin/probe"))
+        .current_dir(scratch.0.join("a/sub"))
+        .env("WANG_SANDBOX", scratch.0.join("a/sub"))
+        .output().unwrap();
+    assert!(run.status.success(), "status={:?} stderr={}", run.status, String::from_utf8_lossy(&run.stderr));
+
+    // Relative `..` outside the current root must STILL be rejected by the sandbox.
+    fs::write(scratch.0.join("escape.wang"), r#"
+import fs;
+fn main() {
+    let _ = fs.read_text("../outside_sentinel");
+}
+"#).unwrap();
+    let build2 = Command::new(env!("CARGO_BIN_EXE_wang")).current_dir(&scratch.0)
+        .args(["build-bin", "escape.wang", "--backend=native", "--no-plugins", "-o", "bin2"])
+        .output().unwrap();
+    assert!(build2.status.success(), "{build2:?}");
+    let run2 = Command::new(scratch.0.join("bin2/escape"))
+        .current_dir(scratch.0.join("b"))
+        .env("WANG_SANDBOX", scratch.0.join("b"))
+        .output().unwrap();
+    assert!(!run2.status.success(), "dotdot escape must not succeed");
+}

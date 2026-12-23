@@ -616,6 +616,21 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
             path = joined;
         } else if (!*path) path = ".";
     }
+    if (op == T_SYS_FS_SET_ROOT) {
+        /* Align with VM builtins and Win32 TS_SET_ROOT: an explicit root change may
+         * widen or move to any existing directory, not just shrink inside the old root.
+         * The new root is pinned via a realpath-resolved O_NOFOLLOW directory fd, and
+         * all subsequent relative operations stay confined to that new root. */
+        char resolved[PATH_MAX];
+        if (!realpath(path, resolved)) return px_error(errno, path);
+        int rfd = open(resolved, px_dir_flags);
+        if (rfd < 0) return px_error(errno, path);
+        if (px_streams) { close(rfd); return px_error(EBUSY, path); }
+        close(px_rootfd);
+        px_rootfd = rfd;
+        strcpy(px_root, resolved);
+        return t_sys_ok(px_string(px_root));
+    }
     err = px_normalize(path, full);
     if (err) return px_error(err, path);
     if (op == T_SYS_FS_READ_HEX_LIMITED && !strcmp(full, px_root)) return px_error(ELOOP, path);
