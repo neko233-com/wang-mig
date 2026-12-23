@@ -4,8 +4,8 @@
 //! the hosted C toolchain (runtime translation units compiled and linked by
 //! the target C compiler). These tests build real ELF/Mach-O products on a
 //! matching host, parse the object container header, and execute the produced
-//! binaries. Cross-architecture POSIX targets need a cross toolchain and are
-//! not probed here; see `docs/cross-compilation.md` §7.
+//! binaries. Linux cross-architecture targets use the bundled zero-install zig
+//! cc (see `cross_linux_zig.rs` and `docs/cross-compilation.md`).
 
 use object::{Architecture, BinaryFormat, Object, ObjectKind};
 use std::fs;

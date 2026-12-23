@@ -114,7 +114,7 @@ wang build examples/Hello.wang --mode lib --target windows -o build/lib
 
 Win64 MSVC/GNU 跨宿主默认不读 `TARGET_CC`，使用内嵌运行时对象与 in-tree PE 链接器（零外部工具链）；显式设置 `WANG_AOT_CC` 才切回宿主工具链。
 
-Linux 交叉目标（`--target linux` 静态 musl、`linux-arm64`、`x86_64-unknown-linux-gnu` 等）在**默认纯 AOT（无插件宿主）**下支持零预装交叉 C 工具链：`TARGET_CC` / `CC_<triple>` 均未设置时，Wang 按顺序解析 `zig cc`：环境变量 `WANG_ZIG`/`ZIG` → PATH 上的 `zig` → `~/.wang/tools/zig/` 下缓存的 Zig 0.14.1 → 自动下载官方 Zig 0.14.1（硬编码 SHA-256 校验，系统 `tar` 解包，缓存复用；`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭联网下载；`WANG_ZIG_BASE_URL` 可指向自建镜像目录或直链 tarball URL 以加速下载；自动下载使用系统自带 `curl` 与 `tar`）。gnu 交叉目标在自动 `zig cc` 模式下显式传 `-target <arch>-linux-gnu.2.39`，保证 glibc 最低基线为 **Ubuntu 24.04 LTS（glibc 2.39）**；`--target linux`（musl）产物始终静态自包含，可在任意 Linux 发行版运行。
+Linux 交叉目标（`--target linux` 静态 musl、`linux-arm64`、`x86_64-unknown-linux-gnu` 等）在**默认纯 AOT（无插件宿主）**下支持零预装交叉 C 工具链：`TARGET_CC` / `CC_<triple>` 均未设置时，Wang 按顺序解析 `zig cc`：环境变量 `WANG_ZIG`/`ZIG` → PATH 上的 `zig` → `~/.wang/tools/zig/` 下缓存的 Zig 0.14.1 → 自动下载官方 Zig 0.14.1（硬编码 SHA-256 校验，系统 `tar` 解包，缓存复用；`WANG_ZIG_AUTO_DOWNLOAD=0` 关闭联网下载；`WANG_ZIG_BASE_URL` 可指向自建镜像目录或直链 tarball URL 以加速下载；自动下载使用系统自带 `curl` 与 `tar`：支持 Range 且包体 ≥4 MB 时默认 16 路并发分块下载（逐块长度校验 + 合并后 SHA-256 强校验，任一失败回退单连接），并在 Windows 下为子进程设 `CREATE_NO_WINDOW` 避免弹控制台）。gnu 交叉目标在自动 `zig cc` 模式下显式传 `-target <arch>-linux-gnu.2.39`，保证 glibc 最低基线为 **Ubuntu 24.04 LTS（glibc 2.39）**；`--target linux`（musl）产物始终静态自包含，可在任意 Linux 发行版运行。
 
 显式指定交叉 C 编译器的查找顺序：非空 `TARGET_CC` → 非空 `CC_<规范三元组，非字母数字换成 _>` → 自动 `zig cc`（Linux）→ 命令 `cc`。`CC` 用于相应本机宿主路径，不是交叉路径的环境变量。
 
@@ -136,7 +136,7 @@ $env:CC_aarch64_linux_android = "$env:ANDROID_NDK\...\aarch64-linux-android21-cl
 - Cranelift 的 TCP/UDP 已在 Windows x64 Winsock 与 Kiri Linux x86_64 上实跑；后者使用 hosted C 运行时、pthread 与静态 libc。macOS ARM64 已在本机实跑 `verify-aot.ps1`（27 samples / 32 workers 通过）与 Kiri Wine 交叉验证的 Windows x86_64 PE。不得推断 Android/iOS 或 WebSocket/TLS 支持。
 - Linux 纯计算 CLI 与默认 musl 产物静态自包含，`file` 应为 `statically linked` 或 `static-pie linked`；需要 `dlopen`（`Ptr.Resolve`、libcurl、X11/GL）的 glibc 产物按上条例外动态链接 libc 属预期行为，验证 `file` 含 `ld-linux` 解释器且目标机可直接运行不崩溃。零预装交叉工具链已覆盖 **Win64 x64（内嵌 COFF 运行时 + in-tree PE 链接器）** 与 **Linux musl/gnu（自动 `zig cc` 引导，gnu.2.39 基线）**；macOS 交叉、Android NDK、iOS SDK 仍需对应平台工具链。
 - `ws.*` 在 Cranelift 上不支持；不要把解释器的 WebSocket 结果算作原生通过。
-- Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkA`）；并在 Windows 真机实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）EXIT=0，Windows junction（`capability_junction_escape` 1 passed）与 `install.ps1` 隔离安装/回滚、Windows-only hosted Rust 测试均通过；Kiri Windows（Wine）已实跑全量测试与越界拒绝探针。
+- Win64 跨宿主产物已做结构级/可加载结构验证（`cross_windows`：PE/COFF、导入表、重定位、符号、SHA256、逐字节可重复、SIMD `shufps/addss`、symlink 导入 `CreateSymbolicLinkW`）；并在 Windows 真机实跑 7 个交叉 PE（Hello console/app、GUI、SIMD Sum/MinMax/Tail、Net Result/Exchange）EXIT=0，Windows junction（`capability_junction_escape` 1 passed）与 `install.ps1` 隔离安装/回滚、Windows-only hosted Rust 测试均通过；Kiri Windows（Wine）已实跑全量测试与越界拒绝探针。
 - `https://` / `wss://` 在原生后端显式拒绝，错误文本含 `not available in the AOT backend yet`。
 - 交叉产物不含宿主插件、不含 profiler 插桩。
 - `Task.Launch` / `Task.LaunchScoped` / `Task.LaunchDetached` 等任务入口的 trampoline（`wang_task_thunk_N`）由 Cranelift 在同一目标文件内直接发射为本地符号，不再生成每程序 C 胶水；旧的把 thunk C 文本拼进 runtime 翻译单元、导致自研链接器出现未解析导入 `wang_task_thunk_N` 的路径已移除。resumable task 的 `wang_resume_thunk_N` 同理在模块内发射。

@@ -5,7 +5,7 @@
 //! wanglib/1 WBC archive without any Windows host SDK. The assertions inspect
 //! PE/COFF structure, symbols, relocations, imports, NOBITS-style `.data`
 //! tails, SHA-256 reproducibility and the two Windows-only code paths that
-//! used to be gated to a Windows test host (CreateSymbolicLinkA and Win64
+//! used to be gated to a Windows test host (CreateSymbolicLinkW and Win64
 //! SIMD lowering).
 
 use object::pe::{Subsystem, IMAGE_SUBSYSTEM_WINDOWS_CUI, IMAGE_SUBSYSTEM_WINDOWS_GUI};
@@ -331,7 +331,7 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     );
 
     // 6. Windows symlink path: the cross-built PE imports the Win32
-    //    CreateSymbolicLinkA entry instead of a host-only stub.
+    //    CreateSymbolicLinkW entry instead of a host-only stub.
     let symlink_src = scratch.join("SymlinkProbe.wang");
     fs::write(
         &symlink_src,
@@ -357,7 +357,7 @@ fn cross_windows_pe_coff_wanglib_and_media_are_structural_and_reproducible() {
     assert_pe_sections_valid(&symlink_pe_bytes, &symlink_pe, IMAGE_SUBSYSTEM_WINDOWS_CUI);
     assert_pe_imports_only_kernel32_and(
         &symlink_pe,
-        &[b"CreateSymbolicLinkA", b"GetFileAttributesA"],
+        &[b"CreateSymbolicLinkW", b"GetFileAttributesW"],
     );
 
     // 7. Win64 self-linked SIMD: the previously Windows-only float32x4

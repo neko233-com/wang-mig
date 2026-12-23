@@ -5,7 +5,8 @@
 //!    reach this module.
 //! 2. `WANG_ZIG` (or `ZIG`) executable path, then `zig` on `PATH`.
 //! 3. Cached pinned Zig 0.14.1 under `<wang tools>/zig/zig-<arch>-<os>-0.14.1`.
-//! 4. Download the official Zig 0.14.1 archive, verify its hardcoded SHA-256,
+//! 4. Download the official Zig 0.14.1 archive (parallel HTTP Range parts when the
+//!    server supports ranges, falling back to a single stream), verify SHA-256,
 //!    extract with the system `tar` (bsdtar on Windows handles `.zip` and
 //!    `.tar.xz`), and move it into the cache directory under a directory lock.
 //!
@@ -15,7 +16,7 @@ use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
@@ -181,7 +182,7 @@ pub(crate) fn resolve(target: &Triple) -> Result<(PathBuf, String), AotError> {
         AotError::toolchain_failure(format!("cannot create zig cache {}: {e}", root.display()))
     })?;
     let lock_dir = root.join(format!(".lock-{}", dist.inner_dir));
-    let deadline = Instant::now() + Duration::from_secs(600);
+    let deadline = Instant::now() + Duration::from_secs(1800);
     loop {
         match fs::create_dir(&lock_dir) {
             Ok(()) => break,
@@ -245,6 +246,124 @@ fn tar_program() -> PathBuf {
     PathBuf::from("tar")
 }
 
+
+fn hidden_command(program: &Path) -> Command {
+    let mut c = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        c.creation_flags(CREATE_NO_WINDOW);
+    }
+    c
+}
+
+fn probe_total_size(url: &str, stage: &Path) -> Option<u64> {
+    let hdr = stage.join("probe.headers");
+    let body = stage.join("probe.byte");
+    let out = hidden_command(&curl_program())
+        .args(["-fsSL", "--connect-timeout", "15", "--max-time", "60", "-r", "0-0", "-D"])
+        .arg(&hdr)
+        .arg("-o")
+        .arg(&body)
+        .arg(url)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = fs::read_to_string(&hdr).ok()?;
+    let mut total = None;
+    for line in text.lines() {
+        let lower = line.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("content-range:") {
+            if let Some((_, size_str)) = rest.trim().rsplit_once('/') {
+                if let Ok(n) = size_str.trim().parse::<u64>() {
+                    total = Some(n);
+                }
+            }
+        }
+    }
+    total
+}
+
+/// Download via 16 concurrent HTTP Range parts when the server supports ranges
+/// and the archive is >= 4 MiB. Returns false on any failure (caller falls back
+/// to single-stream curl). Full-archive SHA-256 is verified by the caller.
+fn download_parallel(url: &str, archive: &Path, stage: &Path) -> bool {
+    let Some(total) = probe_total_size(url, stage) else {
+        return false;
+    };
+    if total < 4 * 1024 * 1024 {
+        return false;
+    }
+    eprintln!("wang-aot: parallel range download (16 parts, {total} bytes)");
+    const PARTS: u64 = 16;
+    let chunk = total.div_ceil(PARTS);
+    let mut children = Vec::new();
+    let mut expected = Vec::new();
+    let mut paths = Vec::new();
+    for i in 0..PARTS {
+        let start = i * chunk;
+        if start >= total {
+            continue;
+        }
+        let end = ((i + 1) * chunk - 1).min(total - 1);
+        let part_path = stage.join(format!("part_{i:03}"));
+        let range = format!("{start}-{end}");
+        let Ok(child) = hidden_command(&curl_program())
+            .args([
+                "-fsSL", "--retry", "5", "--retry-all-errors",
+                "--connect-timeout", "20", "--max-time", "1800",
+                "-r", &range, "-o",
+            ])
+            .arg(&part_path)
+            .arg(url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            return false;
+        };
+        children.push(child);
+        expected.push(end - start + 1);
+        paths.push(part_path);
+    }
+    let mut all_ok = true;
+    for mut child in children {
+        match child.wait() {
+            Ok(st) if st.success() => {}
+            _ => all_ok = false,
+        }
+    }
+    if !all_ok {
+        return false;
+    }
+    for (path, want) in paths.iter().zip(expected.iter()) {
+        match fs::metadata(path) {
+            Ok(m) if m.len() == *want => {}
+            _ => return false,
+        }
+    }
+    let Ok(mut out) = fs::File::create(archive) else {
+        return false;
+    };
+    for path in &paths {
+        let Ok(mut f) = fs::File::open(path) else {
+            return false;
+        };
+        if io::copy(&mut f, &mut out).is_err() {
+            return false;
+        }
+    }
+    drop(out);
+    let merged_ok = fs::metadata(archive).map(|m| m.len() == total).unwrap_or(false);
+    for path in &paths {
+        let _ = fs::remove_file(path);
+    }
+    merged_ok
+}
+
 fn download_and_extract(root: &Path, dist: &ZigDist) -> Result<(), AotError> {
     let archive_name = format!("zig-{}-{}.{}", dist.plat, ZIG_VERSION, dist.archive_ext);
     let base_url = env::var("WANG_ZIG_BASE_URL")
@@ -268,29 +387,31 @@ fn download_and_extract(root: &Path, dist: &ZigDist) -> Result<(), AotError> {
     let archive = stage.join(&archive_name);
     eprintln!("wang-aot: fetching cross C toolchain {url} (cached after first download)");
 
-    let curl_out = Command::new(curl_program())
-        .args([
-            "-fL",
-            "--retry",
-            "3",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "1800",
-            "-o",
-        ])
-        .arg(&archive)
-        .arg(&url)
-        .output()
-        .map_err(|e| {
-            AotError::toolchain_failure(format!("cannot run curl for zig download: {e}"))
-        })?;
-    if !curl_out.status.success() {
-        let _ = fs::remove_dir_all(&stage);
-        return Err(AotError::toolchain_failure(format!(
-            "zig download failed from {url}: {}",
-            String::from_utf8_lossy(&curl_out.stderr)
-        )));
+    if !download_parallel(&url, &archive, &stage) {
+        let curl_out = hidden_command(&curl_program())
+            .args([
+                "-fL",
+                "--retry",
+                "5",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "3600",
+                "-o",
+            ])
+            .arg(&archive)
+            .arg(&url)
+            .output()
+            .map_err(|e| {
+                AotError::toolchain_failure(format!("cannot run curl for zig download: {e}"))
+            })?;
+        if !curl_out.status.success() {
+            let _ = fs::remove_dir_all(&stage);
+            return Err(AotError::toolchain_failure(format!(
+                "zig download failed from {url}: {}",
+                String::from_utf8_lossy(&curl_out.stderr)
+            )));
+        }
     }
 
     let bytes = fs::read(&archive).map_err(|e| {
@@ -305,7 +426,7 @@ fn download_and_extract(root: &Path, dist: &ZigDist) -> Result<(), AotError> {
         )));
     }
 
-    let tar_out = Command::new(tar_program())
+    let tar_out = hidden_command(&tar_program())
         .arg("-xf")
         .arg(&archive)
         .arg("-C")
