@@ -563,6 +563,20 @@ pub fn package_cache_dir_under(
 
 /// Do not allow inherited Git config or repository locators to redirect a
 /// named checkout. Keep explicit transport policy and credential environment.
+/// Isolated empty regular file for `GIT_CONFIG_GLOBAL`. Device paths like
+/// `NUL` (Windows) or `/dev/null` get rewritten by Git for Windows / MSYS path
+/// canonicalization and fail with `unable to access 'NUL': Invalid argument`.
+fn isolated_git_config_file() -> PathBuf {
+    let path = wang_home().join("pkg").join("empty-gitconfig");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if !path.exists() {
+        let _ = std::fs::write(&path, b"");
+    }
+    path
+}
+
 fn configure_named_git(command: &mut Command) {
     for key in [
         "GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
@@ -573,9 +587,9 @@ fn configure_named_git(command: &mut Command) {
         command.env_remove(key);
     }
     command.env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+        .env("GIT_CONFIG_GLOBAL", isolated_git_config_file())
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .arg("-c").arg("core.hooksPath=/dev/null")
+        .arg("-c").arg("core.hooksPath=")
         .arg("-c").arg("core.fsmonitor=false");
     // Git for Windows can exceed MAX_PATH in transient pack filenames
     // inside the full selector-v2 cache slot. Keep the override per process.
@@ -906,4 +920,27 @@ pub fn install_git_member_source(
     project: &Project, alias: &str, commit: &str,
 ) -> Result<Vec<PathBuf>, String> {
     graph::collect_install(project, alias, commit)
+}
+
+#[cfg(test)]
+mod git_isolation_tests {
+    use super::*;
+
+    #[test]
+    fn named_git_uses_regular_global_config_and_empty_hooks_path() {
+        let home = std::env::temp_dir().join(format!("wang-git-isol-home-{}", std::process::id()));
+        let old_home = std::env::var_os("WANG_HOME");
+        std::env::set_var("WANG_HOME", &home);
+        let mut cmd = Command::new("git");
+        configure_named_git(&mut cmd);
+        let cfg_env = cmd.get_envs().find(|(k, _)| *k == "GIT_CONFIG_GLOBAL").and_then(|(_, v)| v).unwrap();
+        let p = PathBuf::from(cfg_env);
+        assert!(p.is_file(), "GIT_CONFIG_GLOBAL must be a regular file, got {:?}", p);
+        assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "core.hooksPath="));
+        assert!(!args.iter().any(|a| a.contains("/dev/null")));
+        match old_home { Some(v) => std::env::set_var("WANG_HOME", v), None => std::env::remove_var("WANG_HOME") }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

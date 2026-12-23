@@ -272,7 +272,7 @@ pub(super) fn ensure_named_pin(repo: &Path, name: &str, origin: &str, pin: &str)
     if filters.status.code() != Some(1) || !filters.stdout.is_empty() { return Err(invalid()); }
     if std::str::from_utf8(&bytes).map(str::trim).ok() != Some(pin)
         || named_read(repo, &["cat-file", "-e", &object]).is_err()
-        || named_read(repo, &["-c", "core.hooksPath=/dev/null", "checkout", "--no-recurse-submodules", "--detach", pin]).is_err()
+        || named_read(repo, &["-c", "core.hooksPath=", "checkout", "--no-recurse-submodules", "--detach", pin]).is_err()
         || detached_head(repo).as_deref() != Some(pin)
     {
         return Err(invalid());

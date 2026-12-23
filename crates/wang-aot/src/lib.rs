@@ -8824,10 +8824,8 @@ fn hosted_runtime_types() -> String {
         .replace("#include \"server_runtime.inc\"", include_str!("server_runtime.inc"))
 }
 
-#[cfg(not(windows))]
 const HOSTED_C_OPTIONS: &[&str] = &["-O2", "-DNDEBUG"];
 
-#[cfg(not(windows))]
 /// A statically linked glibc/musl binary that calls `dlopen` at runtime pulls
 /// a second copy of glibc (and its TLS/stdio/malloc state) into the process
 /// when opening shared libraries such as X11/GLX, which crashes on startup.
