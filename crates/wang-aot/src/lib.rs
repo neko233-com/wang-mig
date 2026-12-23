@@ -655,6 +655,7 @@ struct Runtime {
     os_args: RuntimeId,
     read_line: RuntimeId,
     read_all_stdin: RuntimeId,
+    read_stdin_chunk: RuntimeId,
     b64_encode: RuntimeId,
     b64_decode: RuntimeId,
     compress: RuntimeId,
@@ -965,7 +966,8 @@ impl Runtime {
             )?,
             os_args: declare("wang_os_args", &[], &[ptr])?,
             read_line: declare("wang_read_line", &[], &[ptr])?,
-            read_all_stdin: declare("wang_read_all_stdin", &[], &[ptr])?,            b64_encode: declare("wang_b64_encode", &[ptr], &[ptr])?,
+            read_all_stdin: declare("wang_read_all_stdin", &[], &[ptr])?,
+            read_stdin_chunk: declare("wang_read_stdin_chunk", &[types::I64], &[types::I64])?,            b64_encode: declare("wang_b64_encode", &[ptr], &[ptr])?,
             b64_decode: declare("wang_b64_decode", &[ptr], &[ptr])?,
             compress: declare("wang_compress", &[types::I64, ptr], &[ptr])?,
             uuid_new: declare("wang_uuid_new", &[], &[ptr])?,
@@ -6489,6 +6491,12 @@ fn map_method(
             return self
                 .call_runtime(builder, self.runtime.read_all_stdin, &[])
                 .ok_or_else(|| "AOT `io.read_all_stdin` returned no value".to_string());
+        }
+        if name == "Io.ReadChunk" {
+            let m = self.expr(builder, state, &args[0])?;
+            return self
+                .call_runtime(builder, self.runtime.read_stdin_chunk, &[m])
+                .ok_or_else(|| "AOT `io.read_chunk` returned no value".to_string());
         }
         if name == "Http.Response" {
             let status = self.expr(builder, state, &args[0])?;

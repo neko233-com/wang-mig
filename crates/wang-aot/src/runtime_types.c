@@ -4780,6 +4780,44 @@ TWangStr *wang_read_all_stdin(void) {
     return out;
 }
 
+/* Io.ReadChunk: read up to max bytes from raw stdin once (pipe-friendly: returns
+ * immediately with the bytes currently available instead of waiting to fill
+ * max or reach EOF). Returns a mutable byte[] buffer whose length is the count
+ * actually read; EOF/error returns a zero-length byte[]. */
+int64_t wang_read_stdin_chunk(int64_t max) {
+    if (max < 1) max = 1;
+    if (max > 4 * 1024 * 1024) max = 4 * 1024 * 1024;
+    char *buf = (char *)t_alloc((t_u64)max);
+    if (!buf) return (intptr_t)t_wstr_new("", 0);
+    long got = 0;
+#if defined(_WIN32)
+    extern void *LoadLibraryA(const char *name);
+    extern void *GetProcAddress(void *module, const char *name);
+    typedef void *(*t_gsh_fn)(unsigned long);
+    typedef int (*t_rf_fn)(void *, void *, unsigned long, unsigned long *, void *);
+    void *lib = LoadLibraryA("kernel32.dll");
+    if (lib) {
+        t_gsh_fn get_std = (t_gsh_fn)GetProcAddress(lib, "GetStdHandle");
+        t_rf_fn read_file = (t_rf_fn)GetProcAddress(lib, "ReadFile");
+        if (get_std && read_file) {
+            void *hin = get_std((unsigned long)-10);
+            unsigned long nr = 0;
+            int ok = read_file(hin, buf, (unsigned long)max, &nr, 0);
+            if (ok && nr > 0) got = (long)nr;
+        }
+    }
+#else
+    extern long read(int fd, void *b, unsigned long n);
+    got = read(0, buf, (unsigned long)max);
+    if (got < 0) got = 0;
+#endif
+    TWangStr *out = t_wstr_new(buf, (int64_t)got);
+    out->owner = out;
+    out->owner_len = out->len;
+    t_free(buf);
+    return (intptr_t)out;
+}
+
 static const char *t_http_reason(int64_t status) {
     /* if-chain, not a switch: MSVC lowers a dense switch to a .rdata jump
      * table of 32-bit absolute offsets, and the in-tree PE linker only

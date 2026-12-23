@@ -43,6 +43,17 @@ pub trait Host {
             Err(_) => None,
         }
     }
+
+    /// Read one available chunk (up to `max` bytes) from raw stdin without
+    /// waiting for EOF or filling the whole buffer (pipe-friendly).
+    fn read_stdin_chunk(&mut self, max: usize) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut buf = vec![0u8; max.max(1)];
+        match io::stdin().read(&mut buf) {
+            Ok(n) => { buf.truncate(n); Some(buf) },
+            Err(_) => None,
+        }
+    }
     fn args(&self) -> Vec<String> {
         std::env::args().skip(1).collect()
     }

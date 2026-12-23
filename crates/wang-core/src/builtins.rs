@@ -2754,6 +2754,11 @@ pub fn call_builtin<H: Host>(
         }
         "Io.ReadLine" => Ok(Value::str(vm.host().read_line().unwrap_or_default())),
         "Io.ReadAllStdin" => Ok(Value::str(vm.host().read_all_stdin().unwrap_or_default())),
+        "Io.ReadChunk" => {
+            let m = as_i64(&arg(&args, 0, module, span)?, module, span)?;
+            let n = m.clamp(1, 4 * 1024 * 1024) as usize;
+            Ok(Value::bytes(vm.host().read_stdin_chunk(n).unwrap_or_default()))
+        }
         "Io.Flush" => Ok(Value::Void),
         "Io.ReadBytes" => io_read_bytes(vm, &args, module, span),
         "Io.WriteBytes" => io_write_bytes(vm, &args, module, span),
@@ -6103,7 +6108,7 @@ fn ordered_atomic_value(op: OrderedAtomicOp, args: &[Value], module: usize, span
     use OrderedAtomicOp::*;
     let result = (|| -> Result<Value, SysErr> {
         let order = op.access().order(args, op.order_index())?;
-        let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+        let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
         let unknown = || SysErr {
             kind: "InvalidState", message: "unknown atomic handle".into(), path: String::new(),
         };
@@ -6206,7 +6211,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncMutexLock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
@@ -6215,7 +6220,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncMutexUnlock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::Mutex(m)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown mutex handle".into(), path: String::new() });
                 };
@@ -6233,7 +6238,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncRlock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
@@ -6242,7 +6247,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncWlock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
@@ -6251,7 +6256,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Bool(acquired)))
             }
             "Sys.SyncRunlock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
@@ -6259,7 +6264,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncWunlock" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::RwLock(rw)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown rwlock handle".into(), path: String::new() });
                 };
@@ -6269,7 +6274,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
 
             // ---- std.sync: semaphore ---------------------------------------
             "Sys.SyncSemNew" => {
-                let permits = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let permits = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let id = next_sync_id();
                 sync_table().lock().unwrap().insert(
                     id,
@@ -6278,7 +6283,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncSemAcquire" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Sem(sem)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown semaphore handle".into(), path: String::new() });
@@ -6302,7 +6307,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 }
             }
             "Sys.SyncSemRelease" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let n = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Sem(sem)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown semaphore handle".into(), path: String::new() });
@@ -6320,7 +6325,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncCondWait" => {
-                let cond_id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let cond_id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let mutex_id = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 2, module, span)?, module, span)?;
                 let Some(SyncObj::Cond(cv)) = sync_lookup(cond_id) else {
@@ -6333,7 +6338,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Bool(notified)))
             }
             "Sys.SyncCondSignal" | "Sys.SyncCondBroadcast" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::Cond(cv)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown condvar handle".into(), path: String::new() });
                 };
@@ -6351,7 +6356,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncOnceEnter" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::Once(o)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown once handle".into(), path: String::new() });
                 };
@@ -6359,7 +6364,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Bool(should_run)))
             }
             "Sys.SyncOnceDone" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::Once(o)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown once handle".into(), path: String::new() });
                 };
@@ -6380,7 +6385,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncWgAdd" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let delta = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
@@ -6389,7 +6394,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncWgDone" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
                 };
@@ -6399,7 +6404,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.SyncWgWait" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Wg(wg)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown wait group handle".into(), path: String::new() });
@@ -6418,7 +6423,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
 
             // ---- std.sync: barrier -----------------------------------------
             "Sys.SyncBarrierNew" => {
-                let parties = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let parties = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let id = next_sync_id();
                 sync_table().lock().unwrap().insert(
                     id,
@@ -6431,7 +6436,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.SyncBarrierWait" => {
-                let id = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let id = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let timeout = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let Some(SyncObj::Barrier(b)) = sync_lookup(id) else {
                     return Err(SysErr { kind: "InvalidState", message: "unknown barrier handle".into(), path: String::new() });
@@ -6442,7 +6447,7 @@ fn sys_call_sync_values(op: &str, args: &[Value], module: usize, span: Span) -> 
 
             // ---- std.sync: atomic int64 -------------------------------------
             "Sys.SyncAtomI64New" => {
-                let v = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let v = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let id = next_sync_id();
                 sync_atoms_i64().lock().unwrap().insert(id, Arc::new(AtomicI64::new(v)));
                 Ok(sys_ok(JsonValue::from(id)))
@@ -6968,7 +6973,7 @@ fn sys_call_native_values(
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.FsReadChunk" => {
-                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
                     kind: "InvalidPath",
@@ -6996,7 +7001,7 @@ fn sys_call_native_values(
                 ])))
             }
             "Sys.FsWriteChunk" => {
-                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let data = arg_str(1)?;
                 let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
                     kind: "InvalidPath",
@@ -7020,12 +7025,12 @@ fn sys_call_native_values(
                 }
             }
             "Sys.FsClose" => {
-                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 state.streams.remove(&handle);
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.FsSeek" => {
-                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 let offset = as_i64(&arg(args, 1, module, span)?, module, span)?;
                 let whence = as_i64(&arg(args, 2, module, span)?, module, span)?;
                 let slot = state.streams.get_mut(&handle).ok_or_else(|| SysErr {
@@ -7228,7 +7233,7 @@ fn sys_call_native_values(
                 Ok(sys_ok(JsonValue::from(id)))
             }
             "Sys.FsUnlock" => {
-                let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 state.locks.remove(&handle);
                 Ok(sys_ok(JsonValue::Null))
             }
@@ -7281,7 +7286,7 @@ fn sys_call_native_values(
                 Ok(sys_ok(JsonValue::Null))
             }
             "Sys.OsExit" => {
-                let code = as_i64(&arg(args, 0, module, span)?, module, span)?;
+                let code = as_i64(&arg(&args, 0, module, span)?, module, span)?;
                 std::process::exit(code as i32);
             }
             "Sys.OsStdioWrite" => {
@@ -7774,7 +7779,7 @@ fn net_call<H: Host>(
             Ok(Value::Int(vm.net.tcp_listen(&addr).map_err(map_err)?))
         }
         "Net.TcpAccept" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.tcp_accept(handle).map_err(map_err)?))
         }
         "Net.TcpConnect" => {
@@ -7835,7 +7840,7 @@ fn net_call<H: Host>(
         }
         "Net.TryTcpSend" => {
             use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             // Recoverable send on an already-connected stream. A transport
             // failure returns Err(2) instead of crossing the trap boundary.
@@ -7852,7 +7857,7 @@ fn net_call<H: Host>(
         }
         "Net.TryTcpRecv" => {
             use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             // Recoverable receive on an already-connected stream. A transport
             // failure (reset/closed peer) returns Err(3) instead of a trap.
@@ -7865,14 +7870,14 @@ fn net_call<H: Host>(
             }
         }
         "Net.TcpSend" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::Int(
                 vm.net.tcp_send(handle, &data).map_err(map_err)? as i64
             ))
         }
         "Net.TcpSendHex" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let encoded = as_str(&arg(args, 1, module, span)?, module, span)?;
             let data = hex::decode(encoded.trim())
                 .map_err(|e| err(module, span, format!("net.tcp_send_hex: {}", e)))?;
@@ -7881,20 +7886,20 @@ fn net_call<H: Host>(
             ))
         }
         "Net.TcpRecv" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
                 vm.net.tcp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
         "Net.TcpRecvHex" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             let bytes = vm.net.tcp_recv_bytes(handle, max as i32).map_err(map_err)?;
             Ok(Value::str(hex::encode(bytes)))
         }
         "Net.TcpSendBytes" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let buf = &arg(args, 1, module, span)?;
             let (data, off, len) = bytes_window(buf).ok_or_else(|| {
                 err(
@@ -7910,7 +7915,7 @@ fn net_call<H: Host>(
             ))
         }
         "Net.TcpRecvInto" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let buf = &arg(args, 1, module, span)?;
             let off = as_i64(&arg(args, 2, module, span)?, module, span)?;
             let len = as_i64(&arg(args, 3, module, span)?, module, span)?;
@@ -7946,7 +7951,7 @@ fn net_call<H: Host>(
             Ok(Value::Int(vm.net.udp_bind(&addr).map_err(map_err)?))
         }
         "Net.UdpSend" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let addr = as_str(&arg(args, 1, module, span)?, module, span)?;
             let data = as_str(&arg(args, 2, module, span)?, module, span)?;
             Ok(Value::Int(
@@ -7954,14 +7959,14 @@ fn net_call<H: Host>(
             ))
         }
         "Net.UdpRecv" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
                 vm.net.udp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
         "Net.UdpSendBytes" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let addr = as_str(&arg(args, 1, module, span)?, module, span)?;
             let buf = &arg(args, 2, module, span)?;
             let (data, off, len) = bytes_window(buf).ok_or_else(|| {
@@ -7978,7 +7983,7 @@ fn net_call<H: Host>(
             ))
         }
         "Net.UdpRecvInto" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let buf = &arg(args, 1, module, span)?;
             let off = as_i64(&arg(args, 2, module, span)?, module, span)?;
             let len = as_i64(&arg(args, 3, module, span)?, module, span)?;
@@ -8010,22 +8015,22 @@ fn net_call<H: Host>(
             ))
         }
         "Net.Close" | "WebsocketDisconnect" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             vm.net.close(handle).map_err(map_err)?;
             Ok(Value::Void)
         }
         "Net.SetTimeout" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let ms = as_i64(&arg(args, 1, module, span)?, module, span)?;
             vm.net.set_timeout(handle, ms as i32).map_err(map_err)?;
             Ok(Value::Void)
         }
         "Net.LocalAddr" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.local_addr(handle).map_err(map_err)?))
         }
         "Net.PeerAddr" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.peer_addr(handle).map_err(map_err)?))
         }
         "WebsocketConnect" => {
@@ -8037,17 +8042,17 @@ fn net_call<H: Host>(
             Ok(Value::Int(vm.net.ws_listen(&addr).map_err(map_err)?))
         }
         "WebsocketAccept" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::Int(vm.net.ws_accept(handle).map_err(map_err)?))
         }
         "WebsocketSend" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             vm.net.ws_send(handle, &data).map_err(map_err)?;
             Ok(Value::Void)
         }
         "WebsocketRecv" => {
-            let handle = as_i64(&arg(args, 0, module, span)?, module, span)?;
+            let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             Ok(Value::str(vm.net.ws_recv(handle).map_err(map_err)?))
         }
         _ => Err(err(

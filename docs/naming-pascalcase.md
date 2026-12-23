@@ -110,6 +110,7 @@
 | `io.read_bytes` | `Io.ReadBytes` |
 | `io.read_line` | `Io.ReadLine` |
 | `io.read_all_stdin` | `Io.ReadAllStdin` |
+| `io.read_chunk` | `Io.ReadChunk` |
 | `io.write_bytes` | `Io.WriteBytes` |
 | `json.array` | `Json.Array` |
 | `json.as_bool` | `Json.AsBool` |
