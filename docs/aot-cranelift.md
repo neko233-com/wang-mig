@@ -80,7 +80,7 @@ Cranelift 后端把 `CheckedProject` 直接降到 Cranelift IR，发射 COFF / E
 - 控制流：`if` / `else`、`while`、`for i in start..end`、`break`、`continue`、`return`。
 - 表达式：整数、浮点、布尔、字符串字面量、字符串插值 `"{expr}"`、变量、一元 `-` / `!`、算术、比较、`&&` / `||`、cast、函数调用。
 - 字符串：`+`、`==` / `!=`、`<` / `<=` / `>` / `>=`；插值中的 `int` / `uint` / `float` / `bool` / `string` 会转字符串。
-- 内建：`Io.Print`、`Io.Println`，支持 `string` / 整数 / 浮点 / `bool`；`Io.ReadLine` 从宿主 stdin 读一行（剥尾部 `\r`/`\n`，EOF/错误返回空串，与解释器宿主一致），freestanding PE 未绑定 stdin 返回空串；`Io.ReadAllStdin` 读取 stdin 直到 EOF 的完整文本（保留换行与空行，freestanding Win64 PE 通过 Win32 `ReadFile` 读取，其余平台用 `fread`/`read_to_end`）。
+- 内建：`Io.Print`、`Io.Println`，支持 `string` / 整数 / 浮点 / `bool`；`Io.ReadLine` 从宿主 stdin 读一行（剥尾部 `\r`/`\n`，EOF/错误返回空串，与解释器宿主一致），freestanding PE 未绑定 stdin 返回空串；`Io.ReadAllStdin` 读取 stdin 直到 EOF 的完整文本（保留换行与空行，freestanding Win64 PE 通过 Win32 `ReadFile` 读取，其余平台用 `fread`/`read_to_end`）；`Io.ReadChunk(max: int64) -> bytes` 非 EOF 阻塞分片读取（单次系统 `ReadFile`/`read` 至多返回 `max` 字节，适合 LSP/stdio 增量协议，与解释器宿主一致）。
 - 断言：`Assert(cond)`、`AssertEq(a, b)`、`AssertNe(a, b)`，比较支持整数 / 浮点 / `bool` / `string`；失败时记录诊断并标记用例失败（语义见 §4.2）。`panic` 仍未支持。
 - 编码：`Crypto.HexEncode(string) -> string`（小写 hex）、`Crypto.HexDecode(string) -> string`。解码器为切片实现：非法 hex 字符所在字节对跳过；解释器在非法输入上报错，native 不报错（差异见 §4.2 限制）。
 - 内建 `math.*` 浮点函数（`Math.Pi()` 直接发出 float64 常量；整型数学实参按数值转换，不重解释位模式；布尔槽位比较统一宽度）：`Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`；入参按解释器口径转 double，返回浮点。整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax` 亦可用（整数比较/取绝对值代码生成分支）。`Math.Random` 在 native 下仍显式报 unsupported。
