@@ -46,10 +46,15 @@ static slot_t px_rt_platform(void) {
     px_json_set(m, "target", px_string("x86_64-apple-darwin"));
 #endif
 #elif defined(__linux__)
-#if defined(__aarch64__)
-    px_json_set(m, "target", px_string("aarch64-unknown-linux-gnu"));
+#if defined(__GLIBC__)
+#define WANG_LINUX_LIBC "gnu"
 #else
-    px_json_set(m, "target", px_string("x86_64-unknown-linux-gnu"));
+#define WANG_LINUX_LIBC "musl"
+#endif
+#if defined(__aarch64__)
+    px_json_set(m, "target", px_string("aarch64-unknown-linux-" WANG_LINUX_LIBC));
+#else
+    px_json_set(m, "target", px_string("x86_64-unknown-linux-" WANG_LINUX_LIBC));
 #endif
 #else
     px_json_set(m, "target", px_string("unknown"));
