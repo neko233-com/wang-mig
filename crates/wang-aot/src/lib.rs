@@ -637,6 +637,8 @@ struct Runtime {
     test_run: RuntimeId,
     hex_encode: RuntimeId,
     hex_decode: RuntimeId,
+    random_f64: RuntimeId,
+    random_int: RuntimeId,
     math: HashMap<&'static str, RuntimeId>,
     list_join: RuntimeId,
     sha256_text: RuntimeId,
@@ -928,6 +930,8 @@ impl Runtime {
             test_run: declare("wang_test_run", &[ptr, ptr], &[types::I32])?,
             hex_encode: declare("wang_hex_encode", &[ptr], &[ptr])?,
             hex_decode: declare("wang_hex_decode", &[ptr], &[ptr])?,
+            random_f64: declare("wang_math_random", &[], &[types::F64])?,
+            random_int: declare("wang_random_int", &[types::I64, types::I64], &[types::I64])?,
             math: {
                 let mut functions = HashMap::new();
                 for (method, arity) in [
@@ -6618,6 +6622,24 @@ fn map_method(
             return self
                 .call_runtime(builder, self.runtime.json_from_f64, &[v])
                 .ok_or_else(|| "AOT `json.from_f64` returned no value".to_string());
+        }
+        if matches!(name, "Math.Random" | "Random.Float") {
+            if !args.is_empty() {
+                return Err(format!("AOT {name} expects no arguments"));
+            }
+            return self
+                .call_runtime(builder, self.runtime.random_f64, &[])
+                .ok_or_else(|| format!("AOT {name} returned no value"));
+        }
+        if name == "Random.Int" {
+            let [min_arg, max_arg] = args else {
+                return Err("AOT Random.Int expects two arguments".into());
+            };
+            let min = self.expr(builder, state, min_arg)?;
+            let max = self.expr(builder, state, max_arg)?;
+            return self
+                .call_runtime(builder, self.runtime.random_int, &[min, max])
+                .ok_or_else(|| "AOT Random.Int returned no value".to_string());
         }
         if name == "Math.Pi" {
             return Ok(builder.ins().f64const(std::f64::consts::PI));

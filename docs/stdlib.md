@@ -392,9 +392,9 @@ VM 的 `Yaml.Parse` 通过 serde_yaml 转为 JSON 值；Windows x64 自链接程
 | `Math.Cos` | `x: float64` | `float64` | 余弦 | |
 | `Math.Tan` | `x: float64` | `float64` | 正切 | |
 | `Math.Atan2` | `y`, `x: float64` | `float64` | 二象限反正切 | |
-| `Math.Random` | — | `float64` | `[0,1)` 随机浮点 | 与 `Random.Float` 同源；native AOT 显式报 unsupported |
+| `Math.Random` | — | `float64` | `[0,1)` 随机浮点 | 与 `Random.Float` 同源；VM 按显式种子重放，native AOT 每进程首次抽样时用系统时钟播种，经 `wang_math_random` 实现 |
 
-> Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（入参按解释器口径转 double、返回浮点；[极值的 NaN 与零符号规则](numeric-failure-edges.md)），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random` 在 native AOT 仍显式报 unsupported。
+> Cranelift native AOT 已支持 `Math.Abs` / `Math.Sqrt` / `Math.Floor` / `Math.Ceil` / `Math.Round` / `Math.Sin` / `Math.Cos` / `Math.Tan` / `Math.Exp` / `Math.Log` / `Math.Atan2` / `Math.Pow` / `Math.Min` / `Math.Max`（入参按解释器口径转 double、返回浮点；[极值的 NaN 与零符号规则](numeric-failure-edges.md)），以及整数内建 `Math.Iabs` / `Math.Imin` / `Math.Imax`；`Math.Random`、`Random.Float`、`Random.Int` 也已进入 native AOT（共享每进程 xorshift64 流，`Random.Int` 在 `max <= min` 时返回 `min` 且不消耗抽样）。
 
 两个 binary32 转换在 VM 和 Cranelift 上只计算一次参数，不调用 C 浮点库。保留有限值、次正规数、无穷和符号零；如需保留任意 NaN 的原始位型，请始终使用 uint32 与 [SoA 原始列](soa.md)，不要进入数值域。转换受 Math 模块策略约束。
 

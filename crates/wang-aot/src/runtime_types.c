@@ -4572,6 +4572,74 @@ double wang_math_round(double a) {
     return whole == 0.0 && a < 0.0 ? -0.0 : whole;
 }
 
+/* Shared Random.Int / Random.Float / Math.Random stream: xorshift64 with
+ * shifts 13, 7, 17, matching the interpreter's explicit seed contract. The
+ * native process seeds once from the wall clock on the first draw. A small
+ * spin lock keeps concurrent AOT workers from repeating or tearing draws. */
+static volatile int64_t t_random_lock = 0;
+static uint64_t t_random_state = 0;
+
+static void t_random_enter(void) {
+#if defined(_WIN32)
+    extern int64_t _InterlockedCompareExchange64(volatile int64_t *, int64_t, int64_t);
+#pragma intrinsic(_InterlockedCompareExchange64)
+    while (_InterlockedCompareExchange64(&t_random_lock, 1, 0) != 0) {}
+#else
+    while (__sync_lock_test_and_set(&t_random_lock, 1) != 0) {}
+#endif
+}
+
+static void t_random_leave(void) {
+#if defined(_WIN32)
+    extern int64_t _InterlockedExchange64(volatile int64_t *, int64_t);
+#pragma intrinsic(_InterlockedExchange64)
+    _InterlockedExchange64(&t_random_lock, 0);
+#else
+    __sync_lock_release(&t_random_lock);
+#endif
+}
+
+static uint64_t t_random_seed_clock(void) {
+#if defined(_WIN32)
+    unsigned long long ft[2] = {0, 0};
+    extern void GetSystemTimeAsFileTime(void *ft);
+    GetSystemTimeAsFileTime(ft);
+    return (uint64_t)ft[0];
+#elif defined(WANG_FREESTANDING)
+    return 0x9e3779b97f4a7c15ULL;
+#else
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
+static uint64_t t_random_draw(void) {
+    t_random_enter();
+    if (t_random_state == 0) {
+        t_random_state = (t_random_seed_clock() ^ 0x9e3779b97f4a7c15ULL) | 1ULL;
+    }
+    uint64_t x = t_random_state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    t_random_state = x;
+    t_random_leave();
+    return x;
+}
+
+double wang_math_random(void) {
+    return (double)(t_random_draw() >> 11) / 9007199254740992.0;
+}
+
+int64_t wang_random_int(int64_t min, int64_t max) {
+    if (max <= min) return min;
+    uint64_t range = (uint64_t)max - (uint64_t)min;
+    return (int64_t)((uint64_t)min + t_random_draw() % range);
+}
+
 #if defined(_WIN64) && defined(WANG_FREESTANDING)
 static int64_t t_sys_now_ms(void);
 extern void *LoadLibraryExW(const unsigned short *, void *, unsigned long);
