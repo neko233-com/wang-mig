@@ -21,6 +21,10 @@ fn RejectInvalidRequestBeforeTransport() {
 @Test
 fn BinaryFileIsBounded() {
     if (os.platform() == "windows") { return; }
+    if (os.platform() == "linux") {
+        let target = Json.AsString(Json.Get(Runtime.Platform(), "target"));
+        if (target.Contains("musl")) { return; }
+    }
     var lib = "libc.so.6";
     if (os.platform() == "macos") { lib = "libSystem.B.dylib"; }
     let buffer = Ptr.Alloc(6);

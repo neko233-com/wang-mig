@@ -54,21 +54,87 @@ fn Upload(body:bytes)->ptr {
     return p;
 }
 
-// Check a literal with the OS parser, without DNS, credentials or a zone identifier.
+// Static musl executables have no dynamic loader; Ptr.Resolve would abort
+// before OpenCurl can report libcurl_unavailable. Only glibc Linux and macOS
+// can load the dynamic libraries used by the POSIX transport.
+fn DynamicAvailable()->bool {
+    if(os.platform()!="linux"){return true;}
+    let target=Json.AsString(Json.Get(Runtime.Platform(),"target"));
+    return !target.Contains("musl");
+}
+
+fn FindByte(data:bytes,start:int32,end:int32,value:int32)->int32 {
+    var i:int32=start;
+    while(i<end){
+        if((data[i] as int32)==value){return i;}
+        i+=1;
+    }
+    return end;
+}
+
+fn IPv4Valid(data:bytes,start:int32,end:int32)->bool {
+    var pos:int32=start;
+    var fields:int32=0;
+    while(pos<end){
+        let stop=FindByte(data,pos,end,46);
+        if(stop==pos || stop-pos>3){return false;}
+        if(stop-pos>1 && (data[pos] as int32)==48){return false;}
+        var value:int32=0;
+        while(pos<stop){
+            let c=data[pos] as int32;
+            if(c<48 || c>57){return false;}
+            value=value*10+c-48;
+            pos+=1;
+        }
+        if(value>255){return false;}
+        fields+=1;
+        if(stop==end){return fields==4;}
+        pos+=1;
+    }
+    return false;
+}
+
+// Check a literal without loading libc: static musl builds cannot dlopen, and
+// the request validator must remain usable there. Percent signs are rejected
+// by the caller before this runs.
 fn IPv6(text:string)->bool {
-    if(text.Len()<2 || text.Len()>45 || text.Contains("%")){return false;}
-    var library="libc.so.6";
-    var symbol="inet_pton";
-    var af:int64=10;
-    if(os.platform()=="macos"){library="libSystem.B.dylib";af=30;}
-    else if(os.platform()=="windows"){library="ws2_32.dll";symbol="InetPtonA";af=23;}
-    else if(os.platform()!="linux"){return false;}
-    let address=Ptr.ToCstr(text);
-    let buffer=Ptr.Alloc(16);
-    let valid=Ptr.CallI32(Ptr.Resolve(library,symbol),af,address,buffer)==1;
-    Ptr.Free(address);
-    Ptr.Free(buffer);
-    return valid;
+    let data=text.AsBytes();
+    let end:int32=data.Len();
+    if(end<2 || end>45){return false;}
+    var pos:int32=0;
+    var groups:int32=0;
+    var compressed:bool=false;
+    if((data[pos] as int32)==58){
+        if((data[pos+1] as int32)!=58){return false;}
+        compressed=true;
+        pos+=2;
+    }
+    while(pos<end){
+        let stop=FindByte(data,pos,end,58);
+        if(stop==pos){return false;}
+        if(stop==end && FindByte(data,pos,end,46)<end){
+            if(!IPv4Valid(data,pos,end)){return false;}
+            groups+=2;
+            break;
+        }
+        if(stop-pos>4){return false;}
+        while(pos<stop){
+            let c=data[pos] as int32;
+            if(!((c>=48 && c<=57) || (c>=65 && c<=70) || (c>=97 && c<=102))){return false;}
+            pos+=1;
+        }
+        groups+=1;
+        if(pos==end){break;}
+        pos+=1;
+        if(pos==end){return false;}
+        if((data[pos] as int32)==58){
+            if(compressed){return false;}
+            compressed=true;
+            pos+=1;
+        }
+    }
+    if(compressed){return groups<8;}
+    return groups==8;
 }
 
 pub fn Send(method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
@@ -242,6 +308,7 @@ fn Dynamic()->string {
     return "libdl.so.2";
 }
 fn OpenCurl()->ptr {
+    if(!DynamicAvailable()){return Ptr.Null();}
     var library="libcurl.so.4";
     // RTLD_NOW | RTLD_NODELETE: resolver threads can outlive global cleanup.
     var flags:int64=4098;
