@@ -464,7 +464,7 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 - 官网：[wang.neko233.com](https://wang.neko233.com)，Cloudflare Workers 静态资产。
 - 部署只允许 `cf` CLI；本仓库禁用 `wrangler`。
 - 下载区自动选择 GitHub 直连或镜像（`ghfast.top`、`gh-proxy.com`），旧版本可选。
-- 安装器保留 `versions/v<version>/` 与 `current` 切换，支持 `--list` / `--use` 回滚。
+- 安装器保留 `versions/v<version>/` 与 `current` 切换，支持 `--list` / `--use` / `--rollback` 回滚；`wang update` 可在托管安装上更新、切换或回滚版本。Windows 同时支持 PowerShell 7（`pwsh`）与 Windows PowerShell（`powershell`）；`install.cmd` 优先 `pwsh.exe`，否则回退 `powershell.exe`。
 - Linux 发布产物为静态自包含（`x86_64`、`aarch64`；musl 仅为内部实现细节，不是用户可选变体）；Windows 为 MSVC x64/ARM64；macOS 为 arm64/x64。所有门禁通过前不发布。
 - 资产命名固定为 `wang-<version>-<target>.msi`（Windows）或 `.tar.gz`（Unix），安装器依赖该命名。
 

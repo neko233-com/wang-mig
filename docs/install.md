@@ -1,7 +1,44 @@
 # 安装、升级与回滚
 
 > 官网：`https://wang.neko233.com`。Release：`https://github.com/neko233-com/wang/releases`。
-> 脚本：`scripts/install.ps1`、`scripts/install.sh`；站点根目录同文件由 `scripts/build-site.ps1` 复制。
+> 脚本：`scripts/install.ps1`、`scripts/install.sh`、`install.cmd`；站点根目录同文件由 `scripts/build-site.ps1` 复制。
+
+## 0. 一键安装、更新与回滚
+
+Unix（macOS / Linux，POSIX `sh`）：
+
+```sh
+curl -fsSL https://wang.neko233.com/install.sh | sh
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.0
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --rollback v1.0.0
+```
+
+Windows 同时支持 PowerShell 7（`pwsh`）与 Windows PowerShell 5.1（`powershell`）；`install.cmd` 会优先使用 `pwsh.exe`，不存在时回退 `powershell.exe`：
+
+```powershell
+# 双击或 CMD 中运行（自动选择 pwsh / powershell）
+.\install.cmd -Version v1.0.0
+
+# PowerShell 7
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.0
+# Windows PowerShell 5.1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.0
+# 切换到已安装版本（回滚，不联网）
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Rollback v1.0.0
+```
+
+已安装后的语言自更新/回滚命令：
+
+```powershell
+wang update                         # 更新到最新 Release（校验 SHA256SUMS 后原子切换）
+wang update --version v1.1.0        # 安装或切换到指定版本
+wang update --rollback v1.0.0       # 回滚到已安装的指定版本（不联网）
+wang update --rollback              # 回滚到上一个已安装版本
+wang update --list                  # 列出已安装版本与当前 * 版本
+wang update --source-dir DIR        # 从受信本机 Release 镜像安装（vX/资产 + SHA256SUMS + latest）
+```
+
+`wang update` 由当前托管安装布局（`<prefix>/versions/vX.Y.Z/` 与 `<prefix>/current` 链接/联接）定位前缀；也可设置 `WANG_PREFIX` 或 `--prefix DIR`。`--rollback` 只操作本地已安装版本，永不联网、绝不覆盖非链接的 `current` 目录；失败时保留原当前版本。网络更新支持 `GITHUB_TOKEN`（只读 Release API）与 `WANG_MIRROR=auto|github|ghfast|ghproxy`。
 
 ## 1. 公开版本
 

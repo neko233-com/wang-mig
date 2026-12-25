@@ -2079,12 +2079,14 @@ name = "wang-cli"
 version = "1.0.0"
 dependencies = [
  "clap",
+ "flate2",
  "object",
  "serde",
  "serde_json",
  "sha2",
  "toml",
  "toml_edit",
+ "ureq",
  "wang-aot",
  "wang-core",
  "windows-sys 0.101.0",

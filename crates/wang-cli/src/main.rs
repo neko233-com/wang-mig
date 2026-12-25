@@ -62,6 +62,7 @@ mod test_result;
 mod diagnostic_explain;
 mod layout_diff;
 mod schema_diff;
+mod update;
 mod retention;
 mod script;
 mod workspace_output;
@@ -362,7 +363,7 @@ enum Command {
         /// (macOS/Linux/Windows) without a Windows SDK.
         #[arg(long)]
         target: Option<String>,
-        /// Select native (default, no fallback) or vm (WBC bytecode bundle; host-only, requires complete WBC lowering).
+        /// Select native (default, no fallback) or vm (interpreter bundle).
         #[arg(long)]
         backend: Option<String>,
         /// Disable Cranelift optimizations for faster compilation (slower runtime).
@@ -606,6 +607,25 @@ enum Command {
     },
     /// Print version information.
     Version,
+    /// Update the managed Wang installation or roll back to an installed version.
+    Update {
+        /// Install or switch to this version (default latest).
+        #[arg(long, value_name = "VERSION", conflicts_with_all = ["rollback", "list"])]
+        version: Option<String>,
+        /// Switch to an installed version (no value: previous installed version).
+        #[arg(long, value_name = "VERSION", num_args = 0..=1, default_missing_value = "previous",
+               conflicts_with_all = ["version", "list"])]
+        rollback: Option<String>,
+        /// List installed versions and the active one.
+        #[arg(long, conflicts_with_all = ["version", "rollback"])]
+        list: bool,
+        /// Managed installation prefix (default: detected layout or WANG_PREFIX).
+        #[arg(long, value_name = "DIR")]
+        prefix: Option<PathBuf>,
+        /// Trusted local release mirror (vX.Y.Z/asset + SHA256SUMS + latest).
+        #[arg(long, value_name = "DIR", conflicts_with = "rollback")]
+        source_dir: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -934,6 +954,15 @@ fn main() {
         Command::Version => {
             println!("wang {}", env!("CARGO_PKG_VERSION"));
             Ok(())
+        }
+        Command::Update { version, rollback, list, prefix, source_dir } => {
+            update::run(update::UpdateOptions {
+                version,
+                rollback,
+                list,
+                prefix,
+                source_dir,
+            })
         }
     };
     if let Err(message) = result {
@@ -2515,7 +2544,7 @@ fn cmd_build_bin_inner(
                     return Err(format!("E_DERIVE_NATIVE: native AOT backend failed: {error}"));
                 }
                 return Err(format!(
-                    "native AOT backend failed: {error}\n  hint: for full interpreter semantics run with `wang run <entry> -- ...`; `--backend vm` builds a WBC bundle and only supports programs with complete WBC lowering"
+                    "native AOT backend failed: {error}\n  hint: use `--backend vm` only if you want an interpreter bundle"
                 ));
             }
         }

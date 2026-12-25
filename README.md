@@ -489,7 +489,7 @@ Platform compliance is a hard design constraint:
 - Website: [wang.neko233.com](https://wang.neko233.com), static assets on Cloudflare Workers.
 - Deployment uses the `cf` CLI only; `wrangler` is forbidden in this repository.
 - Downloads auto-select GitHub direct or mirrors (`ghfast.top`, `gh-proxy.com`) and keep old versions selectable.
-- Installers keep `versions/v<version>/` and a `current` link, with `--list` / `--use` rollback.
+- Installers keep `versions/v<version>/` and a `current` link, with `--list` / `--use` / `--rollback` rollback; `wang update` updates, switches or rolls back a managed installation. Windows supports both PowerShell 7 (`pwsh`) and Windows PowerShell (`powershell`); `install.cmd` prefers `pwsh.exe` and falls back to `powershell.exe`.
 - Linux release binaries are static and self-contained (`x86_64` and `aarch64`; musl is an implementation detail, not a user-facing variant); Windows is MSVC x64/ARM64; macOS is arm64/x64. A release is not published until every gate passes.
 - Release assets are named `wang-<version>-<target>.msi` (Windows) or `.tar.gz` (Unix). Installers depend on this naming.
 

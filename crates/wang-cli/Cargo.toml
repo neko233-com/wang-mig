@@ -26,6 +26,8 @@ sha2 = "0.10"
 toml.workspace = true
 toml_edit.workspace = true
 clap.workspace = true
+ureq = { version = "2.10", default-features = false, features = ["tls"] }
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.101.0", features = [
