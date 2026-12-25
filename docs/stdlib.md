@@ -420,9 +420,9 @@ VM 的 `Yaml.Parse` 通过 serde_yaml 转为 JSON 值；Windows x64 自链接程
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|
 | `Time.NowMs` | — | `int64` | 当前毫秒时间戳 | |
-| `Time.NowUs` | — | `int64` | 以本进程第一次读取为基准的单调微秒数，不是时间戳。Windows x64 默认原生用 QPC/QPF，原生 VM 默认用同一进程时钟 `Instant`；Rust 宿主可通过 `Host::monotonic_elapsed()` 为此项及 `Sys.OsMonotonicMs` 注入相同的经过时间。它不控制睡眠、任务期限或独立原生程序；wasm32 仍为毫秒×1000 的旧行为。 | Windows 自链 PE 与原生 VM；宿主链接覆盖和其他 AOT 目标目前拒绝 |
+| `Time.NowUs` | — | `int64` | 以本进程第一次读取为基准的单调微秒数，不是时间戳。Windows 原生用 QPC/QPF，POSIX hosted 用 `CLOCK_MONOTONIC`；原生 VM 默认用同一进程时钟 `Instant`；Rust 宿主可通过 `Host::monotonic_elapsed()` 为此项及 `Sys.OsMonotonicMs` 注入相同的经过时间。它不控制睡眠、任务期限或程序启动时机；wasm32 仍为毫秒×1000 的旧行为。 | Windows 自链 PE、VM 与 hosted AOT（macOS/Linux/Windows） |
 | `Time.SleepMs` | `ms: int32` | `void` | 阻塞睡眠；负值按 0 处理 | native 真睡眠；wasm32 只作协作让出点，不保证时长 |
-| `Random.Int` | `min`, `max: int32` | `int64` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
+| `Random.Int` | `min`, `max: int32` | `int32` | `[min, max)` 随机整数；`max <= min` 返回 `min` | |
 | `Random.Float` | — | `float64` | `[0,1)` 随机浮点 | |
 
 ### 8.1 `thread` 线程探测

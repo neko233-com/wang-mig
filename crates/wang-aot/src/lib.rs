@@ -6801,9 +6801,6 @@ fn map_method(
                 .ok_or_else(|| "AOT `time.now_ms` returned no value".to_string());
         }
         if name == "Time.NowUs" {
-            if !self.self_link_win64 {
-                return Err("Time.NowUs requires the default Windows x64 MSVC native backend".into());
-            }
             return self
                 .call_runtime(builder, self.runtime.now_us, &[])
                 .ok_or_else(|| "AOT Time.NowUs returned no value".to_string());

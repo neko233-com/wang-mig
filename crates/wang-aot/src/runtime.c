@@ -4916,6 +4916,39 @@ int64_t wang_now_ms(void) {
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 #endif
 }
+
+/* Process-local monotonic microseconds from the first read, matching the
+ * interpreter's Host::monotonic_elapsed contract for hosted AOT programs. */
+int64_t wang_now_us(void) {
+#if defined(_WIN32)
+    LARGE_INTEGER now, frequency;
+    static volatile LONG64 origin = -1;
+    if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0 ||
+        !QueryPerformanceCounter(&now) || now.QuadPart < 0) {
+        return 0;
+    }
+    int64_t at = (int64_t)now.QuadPart;
+    LONG64 previous = InterlockedCompareExchange64(&origin, (LONG64)at, (LONG64)-1);
+    int64_t base = previous == -1 ? at : (int64_t)previous;
+    if (at < base) {
+        if (!QueryPerformanceCounter(&now) || now.QuadPart < base) return 0;
+        at = (int64_t)now.QuadPart;
+    }
+    uint64_t delta = (uint64_t)(at - base);
+    uint64_t ticks = (uint64_t)frequency.QuadPart;
+    return (int64_t)((delta / ticks) * 1000000ULL + (delta % ticks) * 1000000ULL / ticks);
+#else
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    int64_t now = (int64_t)ts.tv_sec * 1000000LL + (int64_t)ts.tv_nsec / 1000LL;
+    static _Atomic int64_t origin = -1;
+    int64_t expected = -1;
+    if (atomic_compare_exchange_strong(&origin, &expected, now)) {
+        return 0;
+    }
+    return now > expected ? now - expected : 0;
+#endif
+}
 #endif /* !defined(WANG_FREESTANDING) */
 
 /* Private native-test hooks, shared by hosted and freestanding images.
