@@ -749,13 +749,12 @@ impl Lower<'_> {
         match store.destination() {
             Place::Local(name) => {
                 let dst = self.local(name)?;
+                let dst_kind = self.kinds[dst.index()];
                 let kind = Kind::of(&store.ty)?;
-                if self.kinds[dst.index()] != kind {
-                    return None;
-                }
                 match store.value_plan() {
                     StoreValue::Set(rhs) => {
                         let src = self.expr(rhs)?;
+                        let src = self.coerce_kind(src, dst_kind)?;
                         self.emit(Op::Copy(dst, src))?;
                     }
                     StoreValue::Compound {
@@ -767,16 +766,25 @@ impl Lower<'_> {
                         let right = self.expr(rhs)?;
                         let left = self.coerce_kind(left, kind)?;
                         let right = self.coerce_kind(right, kind)?;
+                        // An unannotated integer binding settles to a narrow
+                        // type while its initializer register may stay wide.
+                        // Compute in the binding's declared type, then widen
+                        // the stored slot so later reads keep the same value.
+                        let target = if dst_kind == kind {
+                            dst
+                        } else {
+                            self.reg(kind)?
+                        };
                         if kind == Kind::Str && operator == BinOp::Add {
                             self.emit(Op::Builtin {
-                                dst,
+                                dst: target,
                                 builtin: BUILTIN_STRING_CONCAT,
                                 args: vec![left, right].into_boxed_slice(),
                                 span,
                             })?;
                         } else {
                             self.emit(Op::Binary {
-                                dst,
+                                dst: target,
                                 operator,
                                 left,
                                 right,
@@ -785,6 +793,10 @@ impl Lower<'_> {
                                 width: kind.integer(),
                                 span,
                             })?;
+                        }
+                        if target != dst {
+                            let widened = self.coerce_kind(target, dst_kind)?;
+                            self.emit(Op::Copy(dst, widened))?;
                         }
                     }
                 }

@@ -3210,6 +3210,36 @@ fn main() {}\n";
     }
 
     #[test]
+    fn lowers_unannotated_mutable_integer_locals_and_compound_assignments() {
+        let source = "pub fn mutable_local() -> int32 {\n\
+    var i = 0;\n\
+    i = i + 1;\n\
+    var total = 0;\n\
+    while (i < 5) {\n\
+        total += i;\n\
+        i += 1;\n\
+    }\n\
+    return total;\n\
+}\n\
+fn main() {}\n";
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let (_lib, bytes, report) = build_lib2_project(project, "demo").unwrap();
+        assert!(
+            report.lowered.contains(&"m0::mutable_local".to_string()),
+            "missing mutable_local; aot_only={:?}",
+            report.aot_only
+        );
+        let mut registry = crate::hybrid::vm::HybridRegistry::new();
+        registry.load(&bytes).unwrap();
+        let name = registry
+            .export_names()
+            .into_iter()
+            .find(|n| n.ends_with(".mutable_local"))
+            .unwrap();
+        assert_eq!(registry.call_export(&name, &[]).unwrap(), Value::I32(10));
+    }
+
+    #[test]
     fn lowers_assertions_host_stdlib_and_void_functions() {
         let source = "fn stop(n: int32) { if (n > 0) { return; } }\n\
 pub fn stdlib() -> int {\n\
