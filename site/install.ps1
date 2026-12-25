@@ -5,8 +5,12 @@
 # Entrypoints:
 #   - install.cmd (next to this script in a release/site package): double-click
 #     or run from CMD; it launches this script with -ExecutionPolicy Bypass.
-#   - PowerShell one-liner that bypasses the default Restricted policy:
+#   - PowerShell 7 (`pwsh`) or Windows PowerShell 5.1 one-liner that bypasses
+#     the default Restricted policy:
+#       pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
 #       powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+#   - `-Use vX.Y.Z` or its alias `-Rollback vX.Y.Z` switches to an installed
+#     version without downloading; `-List` lists installed versions.
 #
 # A Restricted/AllSigned policy blocks the script at load time, before any line
 # below runs; that block cannot be undone from inside this script.
@@ -17,6 +21,7 @@ param(
     [string]$Mirror = "auto",
     [string]$Prefix = (Join-Path $env:SystemDrive "Languages\wang"),
     [switch]$List,
+    [Alias("Rollback")]
     [string]$Use,
     [switch]$Force,
     [string]$OfflineReleaseRoot

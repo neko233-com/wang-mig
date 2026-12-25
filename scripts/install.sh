@@ -21,12 +21,14 @@ Usage: install.sh [options]
   --prefix DIR       Install root (default: ~/.local/share/wang)
   --list             List installed versions
   --use vX.Y.Z       Switch to an already installed version
+  --rollback vX.Y.Z  Alias of --use for rolling back
+  --update           Install/switch to the latest release (default)
   -h, --help         Show this help
 
 Examples:
   curl -fsSL https://wang.neko233.com/install.sh | sh
   curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.0
-  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --use v1.0.0
+  curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --rollback v1.0.0
 EOF
 }
 
@@ -35,7 +37,8 @@ while [ $# -gt 0 ]; do
     --version) VERSION="${2:-}"; shift 2 ;;
     --mirror) MIRROR="${2:-}"; shift 2 ;;
     --prefix) PREFIX="${2:-}"; shift 2 ;;
-    --use) ACTION="use"; USE_VERSION="${2:-}"; shift 2 ;;
+    --use|--rollback) ACTION="use"; USE_VERSION="${2:-}"; shift 2 ;;
+    --update) VERSION="latest"; shift ;;
     --list) ACTION="list"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage; exit 2 ;;
@@ -65,7 +68,7 @@ list_versions() {
     if [ "$v" = "$cur" ]; then printf '* v%s\n' "$v"; else printf '  v%s\n' "$v"; fi
   done
   echo ""
-  echo "使用 --use vX.Y.Z 切换版本。"
+  echo "使用 --use / --rollback vX.Y.Z 切换版本。"
 }
 
 switch_current() {
