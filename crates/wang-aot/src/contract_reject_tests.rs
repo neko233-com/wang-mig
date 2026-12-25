@@ -135,63 +135,38 @@ fn simd_ordered_compare_in_fallible_worker_is_rejected() {
 
 #[cfg(not(windows))]
 #[test]
-fn win64_only_simd_reduction_is_structurally_rejected_on_hosted_backend() {
-    let build = crate::tests::in_memory_build(
+fn hosted_backend_accepts_simd_reductions_and_packed_lists() {
+    for source in [
         r#"
 fn reduce(v: int32x4) -> int64 { return Simd.SumWideInt32(v); }
 fn main() { let v = Simd.Int32x4(1, 2, 3, 4); reduce(v); }
 "#,
-    );
-    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
-        .expect("checked source must construct a compiler");
-    let err = compiler
-        .compile()
-        .expect_err("Win64-only reduction must not lower on the hosted backend");
-    assert!(
-        err.contains("requires the ordinary default Win64 backend"),
-        "unexpected rejection: {err}"
-    );
-}
-
-#[cfg(not(windows))]
-#[test]
-fn win64_only_float32_reduction_is_structurally_rejected_on_hosted_backend() {
-    let build = crate::tests::in_memory_build(
         r#"
 fn reduce(v: float32x4) -> float32 { return Simd.SumFloat32(v); }
 fn main() { let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }
 "#,
-    );
-    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
-        .expect("checked source must construct a compiler");
-    let err = compiler
-        .compile()
-        .expect_err("Win64-only float32 reduction must not lower on the hosted backend");
-    assert!(
-        err.contains("requires the ordinary default Win64 backend"),
-        "unexpected rejection: {err}"
-    );
+        r#"
+fn reduce(v: float32x4) -> float32 { return Simd.MinFloat32(v); }
+fn main() { let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }
+"#,
+        r#"
+fn reduce(v: float32x4) -> float32 { return Simd.MaxFloat32(v); }
+fn main() { let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }
+"#,
+        r#"
+fn exercise() {
+    let samples: PackedList<float32> = List.NewPackedFloat32(1);
+    Assert(samples.TryPush(1.5));
 }
-
-#[cfg(not(windows))]
-#[test]
-fn win64_only_float32_extreme_is_structurally_rejected_on_hosted_backend() {
-    for op in ["Simd.MinFloat32", "Simd.MaxFloat32"] {
-        let build = crate::tests::in_memory_build(
-            &format!(r#"
-fn reduce(v: float32x4) -> float32 {{ return {op}(v); }}
-fn main() {{ let v = Simd.Float32x4(1.0, 2.0, 3.0, 4.0); reduce(v); }}
-"#),
-        );
+fn main() { exercise(); }
+"#,
+    ] {
+        let build = crate::tests::in_memory_build(source);
         let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
             .expect("checked source must construct a compiler");
-        let err = compiler
+        compiler
             .compile()
-            .expect_err("Win64-only float32 extreme must not lower on the hosted backend");
-        assert!(
-            err.contains("requires the ordinary default Win64 backend"),
-            "unexpected rejection: {err}"
-        );
+            .unwrap_or_else(|err| panic!("expected hosted native support: {err}"));
     }
 }
 
@@ -216,29 +191,6 @@ fn main() {
         .expect_err("canonical float math must not lower on the hosted backend");
     assert!(
         err.contains("requires the ordinary default Win64 backend"),
-        "unexpected rejection: {err}"
-    );
-}
-
-#[cfg(not(windows))]
-#[test]
-fn win64_only_packed_list_is_rejected_on_hosted_backend() {
-    let build = crate::tests::in_memory_build(
-        r#"
-fn exercise() {
-    let samples: PackedList<float32> = List.NewPackedFloat32(1);
-    Assert(samples.TryPush(1.5));
-}
-fn main() { exercise(); }
-"#,
-    );
-    let compiler = crate::AotCompiler::new(&build, false, None, Vec::new(), false)
-        .expect("checked source must construct a compiler");
-    let err = compiler
-        .compile()
-        .expect_err("packed list must not lower on the hosted backend");
-    assert!(
-        err.contains("checked synchronous Win64 frame"),
         "unexpected rejection: {err}"
     );
 }

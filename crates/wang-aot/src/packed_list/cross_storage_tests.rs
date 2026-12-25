@@ -1,15 +1,14 @@
 //! Cross-target structural evidence for the checked `PackedList<float32>`
 //! storage contract, runnable on any host that compiles a Win64 COFF object.
 //!
-//! The PackedList AOT path is gated to the checked synchronous Win64 frame.
-//! On a non-Windows host that gate must refuse explicitly rather than fall
-//! back to the interpreter. Compiling for `x86_64-pc-windows-msvc` from this
-//! host still emits a relocatable COFF object; these tests inspect that
-//! object and the lowered CLIF for the header/body separation, bounds guards
-//! and consecutive 4-byte lane slots. Real Win64 allocation, growth and
-//! in-process values are still re-verified on a Windows x64 machine (see the
-//! packed-list validation change); this object-level evidence does not prove
-//! the PE runtime behavior off Windows.
+//! The PackedList AOT path is available on hosted targets and lowers for the
+//! Windows x64 COFF object from any host. Compiling for
+//! `x86_64-pc-windows-msvc` from this host still emits a relocatable COFF
+//! object; these tests inspect that object and the lowered CLIF for the
+//! header/body separation, bounds guards and consecutive 4-byte lane slots.
+//! Real Win64 allocation, growth and in-process values are still re-verified
+//! on a Windows x64 machine (see the packed-list validation change); this
+//! object-level evidence does not prove the PE runtime behavior off Windows.
 
 use super::*;
 use cranelift_codegen::ir::{Function, InstructionData, Opcode};

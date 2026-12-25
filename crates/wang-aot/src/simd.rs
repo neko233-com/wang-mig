@@ -198,8 +198,8 @@ impl AotCompiler<'_> {
             }
         }
         if op == SimdOp::SumWideInt32 {
-            if !self.self_link_win64 || state.fallible_task_frame {
-                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            if state.fallible_task_frame {
+                return Err(format!("AOT {} requires an ordinary synchronous frame", op.name()));
             }
             if self.expr_type(args[0].id)? != Type::Int32x4 {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));
@@ -208,8 +208,8 @@ impl AotCompiler<'_> {
         if op == SimdOp::SumFloat32
             || op == SimdOp::MinFloat32 || op == SimdOp::MaxFloat32
         {
-            if !self.self_link_win64 || state.fallible_task_frame {
-                return Err(format!("AOT {} requires the ordinary default Win64 backend", op.name()));
+            if state.fallible_task_frame {
+                return Err(format!("AOT {} requires an ordinary synchronous frame", op.name()));
             }
             if self.expr_type(args[0].id)? != Type::Float32x4 {
                 return Err(format!("AOT {} requires the exact checked vector operand", op.name()));

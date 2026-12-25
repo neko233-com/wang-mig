@@ -176,14 +176,14 @@ impl AotCompiler<'_> {
     pub(super) fn bind_packed_list(
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState, plan: PackedBinding<'_>,
     ) -> Result<(), String> {
-        if state.fallible_task_frame || !targets::is_win64_msvc(self.module.isa().triple()) {
+        if state.fallible_task_frame {
             let element = match &plan {
                 PackedBinding::Allocate { owner, .. } | PackedBinding::Alias { owner } => owner.element(),
             };
             let reason = match element {
-                PackedElement::F32 => "packed float32 lists require a checked synchronous Win64 frame",
+                PackedElement::F32 => "packed float32 lists require an ordinary synchronous frame",
                 PackedElement::I32 | PackedElement::U32 =>
-                    "packed integer lists require a checked synchronous Win64 frame",
+                    "packed integer lists require an ordinary synchronous frame",
             };
             return Err(reason.into());
         }
@@ -392,8 +392,8 @@ impl AotCompiler<'_> {
         &mut self, builder: &mut FunctionBuilder, state: &mut FnState,
         loan: PackedLoan, packet: PackedFloatPacket<'_>,
     ) -> Result<Value, String> {
-        if state.fallible_task_frame || !targets::is_win64_msvc(self.module.isa().triple()) {
-            return Err("packed SIMD packets require a checked synchronous Win64 frame".into());
+        if state.fallible_task_frame {
+            return Err("packed SIMD packets require an ordinary synchronous frame".into());
         }
         let (name, expected, offset_expr, value_expr) = match packet {
             PackedFloatPacket::Load { offset } => ("Load4", PackedLoanMode::Read, offset, None),
