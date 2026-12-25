@@ -8957,6 +8957,15 @@ fn linux_link_flags_default_static_unless_dlopen() {
 }
 
 #[test]
+fn zig_glibc_cross_disables_relro_only_for_zig_gnu() {
+    let gnu = parse_target("x86_64-unknown-linux-gnu").unwrap();
+    let musl = parse_target("x86_64-unknown-linux-musl").unwrap();
+    assert!(zig_glibc_cross("/tmp/tools/zig/zig cc -target x86_64-linux-gnu.2.39", &gnu));
+    assert!(!zig_glibc_cross("/usr/bin/gcc", &gnu));
+    assert!(!zig_glibc_cross("/usr/bin/zig cc -target x86_64-linux-musl", &musl));
+}
+
+#[test]
 fn program_needs_dynamic_linux_detects_loader_symbols() {
     let path = std::env::temp_dir().join(format!("wang-dyn-link-test-{}.o", std::process::id()));
     fs::write(&path, b"plain-object-symbols-without-resolver").unwrap();
@@ -9002,6 +9011,12 @@ fn cross_cc_command(target: &Triple) -> Result<(Command, String), AotError> {
     Ok((command, cc))
 }
 
+fn zig_glibc_cross(cc: &str, target: &Triple) -> bool {
+    target.operating_system == OperatingSystem::Linux
+        && target.environment == Environment::Gnu
+        && cc.to_ascii_lowercase().contains("zig")
+}
+
 fn cross_link(
     obj: &Path,
     exe: &Path,
@@ -9025,6 +9040,12 @@ fn cross_link(
     match target.operating_system {
         OperatingSystem::Linux => {
             linux_link_flags(&mut command, target, dynamic_linux);
+            // Zig's COFF/ELF linker can put .bss after RELRO in a separate
+            // zero-filesz PT_LOAD; Rosetta rejects that with
+            // `bss_size overflow`. Keep the RW segment contiguous instead.
+            if zig_glibc_cross(&cc, target) {
+                command.arg("-Wl,-z,norelro");
+            }
         }
         OperatingSystem::Windows => {
             // The hosted Windows runtime imports Winsock for networking and

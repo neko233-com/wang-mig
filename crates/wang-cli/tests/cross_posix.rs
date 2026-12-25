@@ -102,8 +102,13 @@ fn linux_host_builds_runs_default_and_explicit_gnu_executables() {
     );
     let gnu_exe = gnu.join("Hello");
     parse_executable(&gnu_exe, BinaryFormat::Elf, Architecture::X86_64);
-    let gnu_run = Command::new(&gnu_exe).output().unwrap();
-    assert!(gnu_run.status.success(), "{gnu_run:?}");
+    // The Alpine/musl gate image has no glibc loader; a glibc host (or Kiri
+    // Ubuntu) runs the dynamic binary, while musl-only hosts still verify
+    // the ELF container and GNU interpreter header above.
+    if Path::new("/lib64/ld-linux-x86-64.so.2").is_file() {
+        let gnu_run = Command::new(&gnu_exe).output().unwrap();
+        assert!(gnu_run.status.success(), "{gnu_run:?}");
+    }
 }
 
 #[cfg(target_os = "linux")]
