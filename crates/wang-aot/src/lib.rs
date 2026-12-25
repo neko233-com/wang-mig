@@ -643,6 +643,7 @@ struct Runtime {
     list_join: RuntimeId,
     sha256_text: RuntimeId,
     sha1_text: RuntimeId,
+    sha512_text: RuntimeId,
     sha256_bytes: RuntimeId,
     sha1_bytes: RuntimeId,
     hmac_sha256: RuntimeId,
@@ -948,6 +949,7 @@ impl Runtime {
             list_join: declare("wang_list_join", &[ptr, ptr], &[ptr])?,
             sha256_text: declare("wang_sha256_hex", &[ptr], &[ptr])?,
             sha1_text: declare("wang_sha1_hex", &[ptr], &[ptr])?,
+            sha512_text: declare("wang_sha512_hex", &[ptr], &[ptr])?,
             sha256_bytes: declare("wang_sha256_hex_bytes", &[ptr], &[ptr])?,
             sha1_bytes: declare("wang_sha1_hex_bytes", &[ptr], &[ptr])?,
             hmac_sha256: declare("wang_hmac_sha256_hex", &[ptr, ptr], &[ptr])?,
@@ -6940,6 +6942,7 @@ fn map_method(
         if matches!(
             name,
             "Crypto.Sha256"
+                | "Crypto.Sha512"
                 | "Crypto.Sha1"
                 | "Crypto.Sha256Hex"
                 | "Crypto.Sha1Hex"
@@ -6952,6 +6955,7 @@ fn map_method(
             let value = self.expr(builder, state, arg)?;
             let id = match name {
                 "Crypto.Sha256" => self.runtime.sha256_text,
+                "Crypto.Sha512" => self.runtime.sha512_text,
                 "Crypto.Sha1" => self.runtime.sha1_text,
                 "Crypto.Sha256Hex" => self.runtime.sha256_bytes,
                 "Crypto.Sha1Hex" => self.runtime.sha1_bytes,
