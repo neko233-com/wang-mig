@@ -54,7 +54,7 @@ fn BoundedFinalBufferGrowth() {
 fn V3TypesAndEmpty() {
     Assert(pack.Decode(sample.Seal(sample.Start(0))).ok);
     let body = "5041434b0000000300000004" + sample.Entry(1, Bytes.FromString("test")) +
-        sample.Entry(2, Bytes.New(0)) + sample.Entry(3, Bytes.New(0)) + sample.Entry(4, Bytes.FromString("tag"));
+    sample.Entry(2, Bytes.New(0)) + sample.Entry(3, Bytes.New(0)) + sample.Entry(4, Bytes.FromString("tag"));
     let result = pack.Decode(sample.Seal(body));
     Assert(result.ok);
     AssertEq(result.items.Len(), 4);

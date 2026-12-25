@@ -9,7 +9,7 @@ fn Input(subdir: string, mirror: string) -> batch.Repo {
 @Test
 fn DuplicateInputPreservesOrderAndMirrorPolicy() {
     let list: List<batch.Repo> = [Input("", ""), Input("库/src", ""), Input("", ""),
-        Input("库/src", "https://mirror.invalid/lib"), Input("库/src", "")];
+    Input("库/src", "https://mirror.invalid/lib"), Input("库/src", "")];
     let plan = batch.Plan(list, 3);
     Assert(plan.ok);
     AssertEq(plan.keys.Len(), 3);

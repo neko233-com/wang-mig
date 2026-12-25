@@ -22,7 +22,7 @@ pub fn ValidCommit(id:string)->bool{
 
 fn Key(text:string,ref:bool)->bool{
     if(text=="" || text=="." || text==".." || (ref &&
-       (text.StartsWith(".") || text.EndsWith(".") || text.EndsWith(".lock") || text.Contains("..")))){
+    (text.StartsWith(".") || text.EndsWith(".") || text.EndsWith(".lock") || text.Contains("..")))){
         return false;
     }
     let data=text.AsBytes();
@@ -31,7 +31,7 @@ fn Key(text:string,ref:bool)->bool{
     while(i<data.Len()){
         let b=data[i];
         if(!((b>=48 && b<=57) || (b>=65 && b<=90) || (b>=97 && b<=122) ||
-            b==45 || b==46 || b==95 || b==43)){return false;}
+        b==45 || b==46 || b==95 || b==43)){return false;}
         i+=1;
     }
     return true;
@@ -75,7 +75,7 @@ fn Host(value:string)->bool{
     if(parts.Len()<1 || parts.Len()>2 || (parts.Len()==2 && !Port(parts.Get(1)))){return false;}
     let host=parts.Get(0);
     return Key(host,false) && !host.StartsWith(".") && !host.EndsWith(".") &&
-           !host.Contains("..") && !host.Contains("+") && !host.Contains("_");
+    !host.Contains("..") && !host.Contains("+") && !host.Contains("_");
 }
 pub fn ValidRepo(url:string)->bool{
     if(url.Len()>2048 || (!url.StartsWith("https://") && !url.StartsWith("http://"))){return false;}

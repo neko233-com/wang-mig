@@ -61,7 +61,7 @@ pub fn Read(text:string)->Queue{
     let doc=Json.Parse(text);
     let rows=Json.Get(doc,"packages");
     if(Field(doc,"format")!="wang-fetch/1" || Json.Keys(doc).Len()!=2 || Json.Type(rows)!="array" ||
-        Json.Len(rows)<1 || Json.Len(rows)>64){return out;}
+    Json.Len(rows)<1 || Json.Len(rows)>64){return out;}
     var i:int32=0;
     while(i<Json.Len(rows)){
         out.error="invalid package at index "+ToString(i);

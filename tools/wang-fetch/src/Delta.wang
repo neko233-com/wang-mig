@@ -70,7 +70,7 @@ pub fn Apply(source: bytes, patch: bytes, limit: int32) -> Result {
             var size = input.Operand((op % 128) / 16);
             if (size == 0) { size = 65536; }
             if (offset < 0 || offset > source.Len() as int64 || size < 0 ||
-                !binary.copy(result, used, source, offset as int32, size as int32)) {
+            !binary.copy(result, used, source, offset as int32, size as int32)) {
                 return Failure("delta copy");
             }
             used += size as int32;

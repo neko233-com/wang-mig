@@ -204,7 +204,7 @@ pub fn WindowsCase(link: bool) {
         let made = fs.symlink_result(child, alias);
         if (!Json.AsBool(Json.Get(made, "ok"))) {
             Panic("Windows directory link unverified: " + Json.AsString(Json.Get(made, "kind")) +
-                " " + Json.AsString(Json.Get(made, "message")));
+            " " + Json.AsString(Json.Get(made, "message")));
         }
         Assert(Json.AsBool(Json.Get(fs.lstat(alias), "is_symlink")));
         // Windows VM and native disagree on is_dir for an unfollowed link.

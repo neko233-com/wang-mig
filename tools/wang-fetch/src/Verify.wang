@@ -96,10 +96,10 @@ fn ValidEncoding(data: bytes) -> bool {
 
 fn Identity(obj: json, repo: batch.Repo) -> bool {
     if (Json.Keys(obj).Len() != 12 || Field(obj, "format") != "wang-fetch/package-1" ||
-        Field(obj, "url") != repo.url || Field(obj, "ref") != repo.refName ||
-        Field(obj, "commit") != repo.commit || Field(obj, "subdir") != repo.subdir ||
-        Field(obj, "mirror") != repo.mirror || Json.Type(Json.Get(obj, "subdir")) != "string" ||
-        Json.Type(Json.Get(obj, "mirror")) != "string") { return false; }
+    Field(obj, "url") != repo.url || Field(obj, "ref") != repo.refName ||
+    Field(obj, "commit") != repo.commit || Field(obj, "subdir") != repo.subdir ||
+    Field(obj, "mirror") != repo.mirror || Json.Type(Json.Get(obj, "subdir")) != "string" ||
+    Json.Type(Json.Get(obj, "mirror")) != "string") { return false; }
     let want = Field(obj, "want");
     if (!wire.ValidCommit(want) || (want != repo.commit && !repo.refName.StartsWith("refs/tags/"))) { return false; }
     let size = Json.Get(obj, "packBytes");
@@ -130,7 +130,7 @@ class Files {
         let path = Field(row, "path");
         let size = Json.Get(row, "size");
         if (path == "" || !tree.ValidRoot(path) || Json.Type(size) != "int" ||
-            !wire.ValidCommit(Field(row, "oid")) || Field(row, "sha256").Len() != 64) { return false; }
+        !wire.ValidCommit(Field(row, "oid")) || Field(row, "sha256").Len() != 64) { return false; }
         let n = Json.AsI64(size);
         if (n < 0 || n > project.FileLimit(path) || n > self.remaining) { return false; }
         if (path.StartsWith("src/")) {
@@ -214,7 +214,7 @@ pub fn Check(dir: string, repo: batch.Repo) -> string {
     }
     let p = project.Plan(archive, view);
     if (!p.ok || p.name != Field(doc, "name") || p.version != Field(doc, "version") ||
-        p.entry != Field(doc, "entry") || p.files.Len() != view.items.Len()) { return "invalid package graph"; }
+    p.entry != Field(doc, "entry") || p.files.Len() != view.items.Len()) { return "invalid package graph"; }
     i = 0;
     while (i < p.files.Len()) {
         if (p.files.Get(i) != view.items.Get(i).path) { return "package file order mismatch"; }

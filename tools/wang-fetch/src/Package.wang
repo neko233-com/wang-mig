@@ -33,7 +33,7 @@ pub class Projection {
             if(section!="[package]" || at<1){return self.Error("expected a standalone package without external dependencies");}
             let key=line.Substr(0,at).Trim();
             if(seen.Has(key) || (key!="name" && key!="version" && key!="entry" &&
-                key!="description" && key!="license" && key!="repository" && key!="homepage")){
+            key!="description" && key!="license" && key!="repository" && key!="homepage")){
                 return self.Error("unknown or repeated package key");
             }
             seen.Set(key,true);
@@ -109,15 +109,15 @@ fn Annotation(data:bytes)->bool{
         while(i<data.Len() && data[i]<=32){i+=1;}
         if(i>=data.Len() || data[i]==47 || data[i]>=128){return true;}
         if(i<=data.Len()-4 && (data[i]==84 || data[i]==116) &&
-            (data[i+1]==69 || data[i+1]==101) && (data[i+2]==83 || data[i+2]==115) &&
-            (data[i+3]==84 || data[i+3]==116)){return true;}
+        (data[i+1]==69 || data[i+1]==101) && (data[i+2]==83 || data[i+2]==115) &&
+        (data[i+3]==84 || data[i+3]==116)){return true;}
     }
     return false;
 }
 
 fn Notice(s:string)->bool{
     return s=="LICENSE" || s=="LICENSE.md" || s=="LICENSE.txt" ||
-        s=="NOTICE" || s=="NOTICE.md" || s=="NOTICE.txt";
+    s=="NOTICE" || s=="NOTICE.md" || s=="NOTICE.txt";
 }
 
 // The offline receipt must not introduce a file the projection would

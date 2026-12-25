@@ -73,8 +73,8 @@ fn IPv6(text:string)->bool {
 
 pub fn Send(method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
     if((method!="POST" && method!="GET") || (method=="GET" && body.Len()!=0) ||
-       body.Len()>33554432 || limit<1 || limit>33554432 ||
-       !ValidText(media,255,true) || !ValidText(accept,255,true)){
+    body.Len()>33554432 || limit<1 || limit>33554432 ||
+    !ValidText(media,255,true) || !ValidText(accept,255,true)){
         return Failed("invalid_request");
     }
     let secure=url.StartsWith("https://");
@@ -169,8 +169,8 @@ class Curl {
 
     fn Run(lib:string,method:string,url:string,media:string,accept:string,body:bytes,limit:int32)->Response {
         if(Ptr.IsNull(self.init) || Ptr.IsNull(self.release) || Ptr.IsNull(self.setopt) ||
-           Ptr.IsNull(self.perform) || Ptr.IsNull(self.info) || Ptr.IsNull(self.append) ||
-           Ptr.IsNull(self.clear)){return Failed("libcurl_unavailable");}
+        Ptr.IsNull(self.perform) || Ptr.IsNull(self.info) || Ptr.IsNull(self.append) ||
+        Ptr.IsNull(self.clear)){return Failed("libcurl_unavailable");}
         let easy=Ptr.CallPtr(self.init);
         if(Ptr.IsNull(easy)){return Failed("curl_init");}
         let capacity=(limit as int64)+1;
@@ -189,16 +189,16 @@ class Curl {
         let post=Upload(body);
         let set=self.setopt;
         var ready=OptionP(set,easy,10001,fp) && OptionP(set,easy,10002,address) &&
-            OptionP(set,easy,10004,none) && OptionP(set,easy,10018,agent) &&
-            OptionI(set,easy,52,0) && OptionI(set,easy,64,1) && OptionI(set,easy,81,2) &&
-            OptionI(set,easy,99,1) && OptionI(set,easy,155,45000) && OptionI(set,easy,156,10000) &&
-            OptionI(set,easy,30117,limit as int64);
+        OptionP(set,easy,10004,none) && OptionP(set,easy,10018,agent) &&
+        OptionI(set,easy,52,0) && OptionI(set,easy,64,1) && OptionI(set,easy,81,2) &&
+        OptionI(set,easy,99,1) && OptionI(set,easy,155,45000) && OptionI(set,easy,156,10000) &&
+        OptionI(set,easy,30117,limit as int64);
         if(accept!=""){ready=ready && self.Header("Accept: "+accept);}
         if(media!=""){ready=ready && self.Header("Content-Type: "+media);}
         if(method=="POST"){
             let length=body.Len() as int64;
             ready=ready && self.Header("Expect:") &&
-                OptionI(set,easy,60,length) && OptionP(set,easy,10015,post);
+            OptionI(set,easy,60,length) && OptionP(set,easy,10015,post);
         }
         if(!Ptr.IsNull(self.headers)){ready=ready && OptionP(set,easy,10023,self.headers);}
         var response=Failed("curl_options");
