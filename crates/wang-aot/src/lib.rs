@@ -1003,7 +1003,7 @@ impl Runtime {
             list_push: declare("wang_list_push", &[ptr, types::I64], &[])?,
             list_pop: declare("wang_list_pop", &[ptr], &[types::I64])?,
             list_get: declare("wang_list_get", &[ptr, types::I64], &[types::I64])?,
-            list_set: declare("wang_list_set", &[ptr, types::I64, types::I64], &[])?,
+            list_set: declare("wang_list_set", &[ptr, types::I64, types::I64], &[types::I64])?,
             fail_loc: declare("wang_set_loc", &[ptr, types::I64], &[])?,
             list_len: declare("wang_list_len", &[ptr], &[types::I64])?,
             list_insert: declare("wang_list_insert", &[ptr, types::I64, types::I64], &[])?,
@@ -3212,10 +3212,16 @@ impl<'a> AotCompiler<'a> {
                 let base_ty = self.expr_type(base.id)?;
                 if matches!(base_ty, Type::Bytes | Type::MemView) {
                     self.bytes_call(builder, state, 3, &[base_value, index_value, value])?;
-                } else if matches!(base_ty, Type::Array(_) | Type::List(_)) {
+                } else if let Type::Array(element) | Type::List(element) = &base_ty {
                     let slot = self.slot_from_value(builder, value, &store.ty);
                     self.emit_fail_loc(builder, state)?;
-                    self.call_runtime(builder, self.runtime.list_set, &[base_value, index_value, slot]);
+                    let previous =
+                        self.call_runtime(builder, self.runtime.list_set, &[base_value, index_value, slot]);
+                    if let Some(drop) = drop_op(element) {
+                        let previous = previous
+                            .ok_or_else(|| "AOT list_set returned no previous slot".to_string())?;
+                        self.own(builder, drop, previous, None);
+                    }
                 } else {
                     return Err(format!("AOT index write on non-list/array `{base_ty}`"));
                 }
@@ -5621,7 +5627,14 @@ impl<'a> AotCompiler<'a> {
             "Set" => {
                 let ty = self.expr_type(args[1].id)?;
                 let slot = self.slot_from_value(builder, vals[1], &ty);
-                self.call_runtime(builder, self.runtime.list_set, &[receiver, vals[0], slot]);
+                let previous = self.call_runtime(builder, self.runtime.list_set, &[receiver, vals[0], slot]);
+                if let Type::Array(element) | Type::List(element) = recv_ty {
+                    if let Some(drop) = drop_op(element) {
+                        let previous = previous
+                            .ok_or_else(|| "AOT list_set returned no previous slot".to_string())?;
+                        self.own(builder, drop, previous, None);
+                    }
+                }
                 Ok(zero)
             }
             "Insert" => {

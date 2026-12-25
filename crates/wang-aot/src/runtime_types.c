@@ -429,13 +429,15 @@ slot_t wang_list_get(int64_t h, int64_t i) {
     return s->items[i];
 }
 
-void wang_list_set(int64_t h, int64_t i, slot_t slot) {
+slot_t wang_list_set(int64_t h, int64_t i, slot_t slot) {
     WangSeq *s = (WangSeq *)(intptr_t)h;
     if (s == 0 || s->items == 0 || i < 0 || i >= s->len) {
         wang_fail("[E_TRAP_BOUNDS] set index out of bounds", sizeof("[E_TRAP_BOUNDS] set index out of bounds") - 1);
-        return;
+        return 0;
     }
+    slot_t previous = s->items[i];
     s->items[i] = slot;
+    return previous;
 }
 
 int64_t wang_list_len(int64_t h) {
