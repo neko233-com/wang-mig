@@ -8,7 +8,11 @@
 #undef _WIN32
 
 typedef uint64_t t_u64;
-typedef struct TWangStr { char *data; uint64_t len, cap; } TWangStr;
+typedef struct TWangStr {
+    char *data;
+    uint64_t len, cap, owner_len;
+    struct TWangStr *owner;
+} TWangStr;
 static unsigned allocations, releases, failures;
 
 static void *t_alloc(size_t n) { ++allocations; return malloc(n); }
@@ -23,6 +27,8 @@ static TWangStr *t_wstr_new(const char *s, int64_t n) {
     if (s && n) t_copy(out->data, s, (size_t)n);
     out->data[n] = 0;
     out->len = out->cap = (uint64_t)n;
+    out->owner_len = 0;
+    out->owner = 0;
     return out;
 }
 static TWangStr *t_decode_crypto_hex(const TWangStr *s) {
@@ -33,8 +39,8 @@ static void wang_fail(const char *msg, size_t n) { (void)msg; (void)n; ++failure
 
 int main(void) {
     char marker[] = "abcd";
-    TWangStr owner = { marker, 4, 4 };
-    TWangStr view = { NULL, 0, 0 };
+    TWangStr owner = { marker, 4, 4, 0, 0 };
+    TWangStr view = { 0, 0, 0, 0, 0 };
     int64_t owner_ptr = (intptr_t)&owner, view_ptr = (intptr_t)&view;
     assert(wang_bytes_op(12, owner_ptr, 1, 3, view_ptr) == view_ptr);
     assert(view.data == marker + 1 && view.len == 2 && view.cap == 2);
@@ -54,7 +60,7 @@ int main(void) {
     assert(wang_bytes_op(13, owner_ptr, INT64_MIN, some_u8, 0) == 0);
     assert(wang_bytes_op(13, owner_ptr, INT64_MAX, some_u8, 0) == 0);
     assert(wang_bytes_op(13, owner_ptr, 4, some_u8, 0) == 0);
-    TWangStr empty = { NULL, 0, 0 };
+    TWangStr empty = { 0, 0, 0, 0, 0 };
     assert(wang_bytes_op(13, (intptr_t)&empty, 0, some_u8, 0) == 0);
     assert(failures == 2 && allocations == 0);
     /* Independent op0 allocation, not the stack owner or view above. */
