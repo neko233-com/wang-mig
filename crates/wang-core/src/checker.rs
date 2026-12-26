@@ -4247,7 +4247,7 @@ impl Checker {
             }
             _ => {}
         }
-        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod)
             && self.scalar_specialization.checking_symbolic_integer_arithmetic()
         {
             // Only the closed, non-executable template passed declaration proof.

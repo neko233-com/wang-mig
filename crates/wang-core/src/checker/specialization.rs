@@ -263,7 +263,7 @@ fn is_closed_integer_arithmetic(f: &FnDef, slots: &TemplateSlots, body: &Block) 
     let [Stmt::Return { value: Some(value), .. }] = body.stmts.as_slice() else {
         return false;
     };
-    let ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } = &value.kind else {
+    let ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod, left, right } = &value.kind else {
         return false;
     };
     matches!((&left.kind, &right.kind), (ExprKind::Ident(l), ExprKind::Ident(r))

@@ -385,8 +385,8 @@ fn integer_add_refuses_unproven_shapes_and_unchecked_callers() {
     ] {
         rejects(declaration, "E_GENERIC_DECL");
     }
-    for op in ["+", "-", "*"] {
-        let declaration = format!("@Specialize fn merge<T>(a:T,b:T)->T {{ return a{op}b; }} fn main() {{ AssertEq(merge(3,4), {}); }}", match op { "+" => 7, "-" => -1, _ => 12 });
+    for (op, expected) in [("+", 7), ("-", -1), ("*", 12), ("/", 0), ("%", 3)] {
+        let declaration = format!("@Specialize fn merge<T>(a:T,b:T)->T {{ return a{op}b; }} fn main() {{ AssertEq(merge(3,4), {expected}); }}");
         assert!(check(&declaration).is_ok(), "{op}");
     }
     assert!(check("fn merge<T>(a:T,b:T)->T { return a+b; } fn main() { AssertEq(merge(3,4),7); }").is_ok());
@@ -689,17 +689,21 @@ fn closed_integer_sub_and_mul_specialize_within_closed_domain() {
     let project = check(r#"
 @Specialize fn sub<T>(a: T, b: T) -> T { return a - b; }
 @Specialize fn mul<T>(a: T, b: T) -> T { return a * b; }
+@Specialize fn div<T>(a: T, b: T) -> T { return a / b; }
+@Specialize fn rem<T>(a: T, b: T) -> T { return a % b; }
 fn main() {
     Io.Println(sub(10, 3));
     Io.Println(mul(6, 7));
     Io.Println(sub(0, 5));
     Io.Println(sub(mul(4, 5), 2));
+    Io.Println(div(7, 2));
+    Io.Println(rem(7, 3));
 }
 "#).unwrap();
     let mut vm = Vm::new(BufferHost::new());
     vm.load(project, false).unwrap();
     assert_eq!(vm.run().unwrap(), 0);
-    assert_eq!(vm.host().take_out(), "7\n42\n-5\n18\n");
+    assert_eq!(vm.host().take_out(), "7\n42\n-5\n18\n3\n1\n");
     let err = check(r#"
 @Specialize fn sub<T>(a: T, b: T) -> T { return a - b; }
 fn main() { sub(2.5, 1.0); }
