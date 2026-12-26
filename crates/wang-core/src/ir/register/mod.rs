@@ -718,6 +718,17 @@ mod tests {
     }
 
     #[test]
+    fn wbc_annotation_graph_does_not_publish_into_ordinary_cache() {
+        let source = "@Deterministic fn step(x:int32)->int32 { return x + 1; } fn main() {}";
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let step = &project.functions["m0::step"];
+        assert!(crate::ir::checked_scalar_register_graph(&project, step).is_none());
+        assert!(crate::ir::checked_scalar_register_graph_wbc(&project, step).is_some());
+        assert!(crate::ir::checked_scalar_register_graph(&project, step).is_none());
+    }
+
+    #[test]
     fn native_scalar_cfg_view_requires_this_checked_body_instance() {
         let source = "fn scalar(a: int) -> int { return a; } fn main() {}";
         let inputs = [("main.wang".into(), source.into())];
