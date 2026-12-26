@@ -1179,7 +1179,7 @@ impl Program {
                     return None;
                 }
                 let def = project.structs.get(key.as_ref())?;
-                if !def.type_params.is_empty() || def.generic_instance.is_some() {
+                if !def.type_params.is_empty() {
                     return None;
                 }
                 if def.is_value
@@ -1248,7 +1248,7 @@ impl Program {
                     return None;
                 }
                 let def = project.structs.get(owner.as_ref())?;
-                if !def.type_params.is_empty() || def.generic_instance.is_some() {
+                if !def.type_params.is_empty() {
                     return None;
                 }
                 if def.is_value
@@ -1277,7 +1277,7 @@ impl Program {
                     return None;
                 }
                 let def = project.structs.get(owner.as_ref())?;
-                if !def.type_params.is_empty() || def.generic_instance.is_some() {
+                if !def.type_params.is_empty() {
                     return None;
                 }
                 if def.is_value

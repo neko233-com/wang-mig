@@ -2180,7 +2180,7 @@ impl Lower<'_> {
                     let owner = match project.types.get(base.id as usize)? {
                         Type::Struct(key) => {
                             let def = project.structs.get(key)?;
-                            if !def.type_params.is_empty() || def.generic_instance.is_some() {
+                            if !def.type_params.is_empty() {
                                 return None;
                             }
                             if def.is_value {
@@ -2307,7 +2307,6 @@ impl Lower<'_> {
             Res::StructCtor { key } => {
                 let def = project.structs.get(key)?;
                 if !def.type_params.is_empty()
-                    || def.generic_instance.is_some()
                     || kind != Kind::Ref
                 {
                     return None;

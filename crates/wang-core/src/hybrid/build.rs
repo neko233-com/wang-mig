@@ -443,9 +443,7 @@ fn build_lib2_inner(
     let mut class_keys: Vec<String> = project
         .structs
         .iter()
-        .filter(|(_, def)| {
-            !def.is_value && def.type_params.is_empty() && def.generic_instance.is_none()
-        })
+        .filter(|(_, def)| !def.is_value && def.type_params.is_empty())
         .map(|(key, _)| key.clone())
         .collect();
     class_keys.sort();
@@ -3207,6 +3205,39 @@ fn main() {}\n";
             .find(|n| n.ends_with(".simd"))
             .unwrap();
         assert_eq!(registry.call_export(&name, &[]).unwrap(), Value::I64(63));
+    }
+
+    #[test]
+    fn lowers_generic_class_instances_in_wbc() {
+        let source = "class Box<T> {\n\
+    readonly value: T;\n\
+    fn get() -> T { return self.value; }\n\
+}\n\
+pub fn generic_class_run() -> int32 {\n\
+    let number = new Box { value: 7 };\n\
+    let number_copy = number;\n\
+    let text = new Box { value: \"hi\" };\n\
+    let flag = new Box { value: true };\n\
+    AssertEq(text.get(), \"hi\");\n\
+    Assert(flag.get());\n\
+    return number_copy.get();\n\
+}\n\
+fn main() {}\n";
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let (_lib, bytes, report) = build_lib2_project(project, "demo").unwrap();
+        assert!(
+            report.lowered.contains(&"m0::generic_class_run".to_string()),
+            "missing generic_class_run; aot_only={:?}",
+            report.aot_only
+        );
+        let mut registry = crate::hybrid::vm::HybridRegistry::new();
+        registry.load(&bytes).unwrap();
+        let name = registry
+            .export_names()
+            .into_iter()
+            .find(|n| n.ends_with(".generic_class_run"))
+            .unwrap();
+        assert_eq!(registry.call_export(&name, &[]).unwrap(), Value::I32(7));
     }
 
     #[test]
