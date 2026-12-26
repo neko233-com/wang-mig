@@ -52,14 +52,16 @@ pub(super) fn refresh_to_tip(
     owner: Option<&str>,
 ) -> Result<String, String> {
     let named = dep.tag.is_some() || dep.branch.is_some();
+    let origin = dep.git.as_deref().ok_or("missing Git origin")?;
+    let protocol = super::admitted_git_protocol(origin)?;
     if named {
-        check_named_origin(repo, name, dep.git.as_deref().ok_or("missing named Git origin")?)?;
+        check_named_origin(repo, name, origin)?;
     }
     let run = |args: &[&str], step: &str| -> Result<Vec<u8>, String> {
         let mut git = Command::new("git");
         git.arg("-C").arg(repo);
+        super::configure_transport_git(&mut git, protocol);
         if named {
-            super::configure_named_git(&mut git);
             bind_checkout(&mut git);
         }
         if named && matches!(args.first().copied(), Some("fetch" | "checkout")) {

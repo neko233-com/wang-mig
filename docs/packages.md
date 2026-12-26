@@ -233,7 +233,8 @@ commit = "..."
 
 ### 4.2 克隆行为
 
-- 旧根包获取流程可能执行浅克隆：`git clone --depth 1`，旧命名缓存带 tag/branch 时追加 `--branch <ref>`。浅克隆限制历史深度，不限制下载或磁盘用量；显式子包首装见 §1.4。
+- 旧根包获取流程执行浅克隆：`git clone --depth 1 --template= --no-recurse-submodules`，带 tag/branch 时追加 `--branch <ref>`。浅克隆限制历史深度，不限制下载或磁盘用量；显式子包首装见 §1.4。
+- 获取、显式更新与锁定提交补齐统一隔离 Git 全局/系统配置与仓库定位变量，禁用 hooks/fsmonitor、终端提示、重定向与 lazy fetch，并清除 `GIT_SSL_NO_VERIFY`/askpass 环境。传输策略显式设置 `GIT_ALLOW_PROTOCOL`：`https://` 默认允许，`file://` 仅在进程策略显式允许 `file` 时允许；其他协议、策略排除的 HTTPS 或未获准的本地 `file://` 在启动 Git 前以 `E_GIT_TRANSPORT` 拒绝。缓存已存在的离线复用不受该准入影响。
 - 普通解析优先复用已有 `.git` 缓存；缺少指定提交时可能需要获取。显式 `--update` 总是要求来源可读。
 - `path` 依赖不进缓存，直接 canonicalize 本地路径。
 

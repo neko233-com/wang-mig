@@ -275,7 +275,7 @@ impl Selections {
                 } else if named {
                     update::ensure_named_pin(&path, name, origin, pin)?;
                 } else {
-                    ensure_commit(&path, pin)?;
+                    ensure_commit(&path, pin, origin)?;
                 }
                 if let Some(reference) = reference.filter(|_| !self.installed_only) {
                     if ref_tip(&path, reference).is_some_and(|tip| tip != pin) {
@@ -773,6 +773,37 @@ mod root_lock_tests {
         std::fs::remove_file(&lock).unwrap();
         write_root_lock(&dir, None, "version = 2\n").unwrap();
         assert_eq!(std::fs::read(&lock).unwrap(), b"version = 2\n");
+        assert!(!std::fs::read_dir(&dir)
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".wang-lock-stage-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn member_lock_publish_preserves_concurrent_and_manifest_guards() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wang-member-lock-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let manifest = b"[package]\nname='app'\nentry='main.wang'\n";
+        std::fs::write(dir.join("wang.toml"), manifest).unwrap();
+        let lock = dir.join("wang.lock");
+        std::fs::write(&lock, b"old").unwrap();
+        write_member_lock(&dir, Some(b"old"), "new", Some(manifest)).unwrap();
+        assert_eq!(std::fs::read(&lock).unwrap(), b"new");
+        let manifest_changed = write_member_lock(&dir, Some(b"new"), "next", Some(b"other")).unwrap_err();
+        assert!(manifest_changed.contains("E_GIT_INSTALL_LOCK"), "{manifest_changed}");
+        assert_eq!(std::fs::read(&lock).unwrap(), b"new");
+        std::fs::write(&lock, b"mutated").unwrap();
+        let concurrent = write_member_lock(&dir, Some(b"new"), "next", Some(manifest)).unwrap_err();
+        assert!(concurrent.contains("E_GIT_PACKAGE_LOCK"), "{concurrent}");
+        assert_eq!(std::fs::read(&lock).unwrap(), b"mutated");
         assert!(!std::fs::read_dir(&dir)
             .unwrap()
             .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".wang-lock-stage-")));

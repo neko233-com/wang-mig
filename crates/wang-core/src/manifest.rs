@@ -597,6 +597,68 @@ fn configure_named_git(command: &mut Command) {
     command.args(["-c", "core.longpaths=true"]);
 }
 
+/// Admit an origin and return the exact Git transport protocol to authorize.
+/// HTTPS is allowed unless the process policy excludes it; local file origins
+/// require an explicit `file` allowance, matching package install admission.
+pub(super) fn admit_git_protocol(origin: &str, policy: Option<&str>) -> Result<&'static str, String> {
+    let allows = |protocol: &str| {
+        policy.is_none_or(|value| value.split(':').any(|entry| entry == protocol))
+    };
+    if origin.starts_with("https://") {
+        return if allows("https") {
+            Ok("https")
+        } else {
+            Err("E_GIT_TRANSPORT: HTTPS Git origin is not admitted by GIT_ALLOW_PROTOCOL".into())
+        };
+    }
+    if origin.starts_with("file://") {
+        return if policy.is_some_and(|value| value.split(':').any(|entry| entry == "file")) {
+            Ok("file")
+        } else {
+            Err("E_GIT_TRANSPORT: local file Git origin requires GIT_ALLOW_PROTOCOL to allow file".into())
+        };
+    }
+    Err("E_GIT_TRANSPORT: unsupported Git origin; use an admitted HTTPS origin or an explicitly allowed file URL".into())
+}
+
+pub(super) fn admitted_git_protocol(origin: &str) -> Result<&'static str, String> {
+    admit_git_protocol(origin, std::env::var("GIT_ALLOW_PROTOCOL").ok().as_deref())
+}
+
+/// Isolated Git execution with an explicit transport allowlist, no prompts,
+/// no redirects, no lazy promisor fetches and bounded network stalls.
+pub(super) fn configure_transport_git(command: &mut Command, protocol: &str) {
+    configure_named_git(command);
+    command
+        .env("GIT_ALLOW_PROTOCOL", protocol)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("GIT_SSL_NO_VERIFY")
+        .args([
+            "-c",
+            "http.followRedirects=false",
+            "-c",
+            "http.lowSpeedLimit=1",
+            "-c",
+            "http.lowSpeedTime=15",
+        ]);
+}
+
+fn local_git_output(repo: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(repo);
+    configure_named_git(&mut command);
+    command
+        .env("GIT_ALLOW_PROTOCOL", "")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run git: {}", e))
+}
+
 /// Resolve one dependency to a package root, cloning public git tags into the
 /// local Wang package cache the same way `go get` does.
 pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, String> {
@@ -618,14 +680,17 @@ pub fn resolve_dependency(root: &Path, dep: &Dependency) -> Result<PathBuf, Stri
     if target.join(".git").exists() {
         return Ok(target);
     }
+    let protocol = admitted_git_protocol(git)?;
     std::fs::create_dir_all(target.parent().unwrap())
         .map_err(|e| format!("cannot create package cache: {}", e))?;
     let mut command = Command::new("git");
+    configure_transport_git(&mut command, protocol);
     let reference = dep.tag.as_ref().or(dep.branch.as_ref());
-    if reference.is_some() { configure_named_git(&mut command); }
     command.arg("clone").arg("--depth").arg("1");
     if let Some(reference) = reference {
         command.args(["--template=", "--no-recurse-submodules", "--branch"]).arg(reference);
+    } else {
+        command.args(["--template=", "--no-recurse-submodules"]);
     }
     command.arg("--").arg(git).arg(&target);
     let output = command
@@ -696,12 +761,7 @@ pub(crate) fn parse_lock(path: &Path, text: &str) -> Result<LockFile, String> {
 }
 
 fn git_head(repo: &Path) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["rev-parse", "--verify", "HEAD^{commit}"])
-        .output()
-        .map_err(|e| format!("cannot run git: {}", e))?;
+    let output = local_git_output(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
     if !output.status.success() {
         return Err(format!(
             "git rev-parse failed in {}: {}",
@@ -722,24 +782,23 @@ fn is_commit_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn ensure_commit(repo: &Path, commit: &str) -> Result<(), String> {
+fn ensure_commit(repo: &Path, commit: &str, origin: &str) -> Result<(), String> {
     let head = git_head(repo)?;
     if head == commit {
         return Ok(());
     }
-
-    let exists = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["cat-file", "-e", &format!("{}^{{commit}}", commit)])
-        .status()
-        .map_err(|e| format!("cannot run git: {}", e))?
-        .success();
-    if !exists {
-        let fetch = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["fetch", "--tags", "origin"])
+    let object = format!("{commit}^{{commit}}");
+    let present = |repo: &Path| -> Result<bool, String> {
+        let out = local_git_output(repo, &["cat-file", "-e", &object])?;
+        Ok(out.status.success())
+    };
+    if !present(repo)? {
+        let protocol = admitted_git_protocol(origin)?;
+        let mut fetch = Command::new("git");
+        fetch.arg("-C").arg(repo);
+        configure_transport_git(&mut fetch, protocol);
+        let fetch = fetch
+            .args(["fetch", "--no-recurse-submodules", "--tags", "origin"])
             .output()
             .map_err(|e| format!("cannot run git: {}", e))?;
         if !fetch.status.success() {
@@ -750,20 +809,14 @@ fn ensure_commit(repo: &Path, commit: &str) -> Result<(), String> {
                 String::from_utf8_lossy(&fetch.stderr).trim()
             ));
         }
-        let still_missing = !Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["cat-file", "-e", &format!("{}^{{commit}}", commit)])
-            .status()
-            .map_err(|e| format!("cannot run git: {}", e))?
-            .success();
-        if still_missing {
+        if !present(repo)? {
             // A shallow clone may not contain an older pinned commit. Unshallow
             // once, then require the exact object to exist.
-            let unshallow = Command::new("git")
-                .arg("-C")
-                .arg(repo)
-                .args(["fetch", "--unshallow", "origin"])
+            let mut unshallow = Command::new("git");
+            unshallow.arg("-C").arg(repo);
+            configure_transport_git(&mut unshallow, protocol);
+            let unshallow = unshallow
+                .args(["fetch", "--no-recurse-submodules", "--unshallow", "origin"])
                 .output()
                 .map_err(|e| format!("cannot run git: {}", e))?;
             if !unshallow.status.success() {
@@ -776,13 +829,10 @@ fn ensure_commit(repo: &Path, commit: &str) -> Result<(), String> {
             }
         }
     }
-
-    let checkout = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["checkout", "--detach", commit])
-        .output()
-        .map_err(|e| format!("cannot run git: {}", e))?;
+    let checkout = local_git_output(
+        repo,
+        &["-c", "core.hooksPath=", "checkout", "--no-recurse-submodules", "--detach", commit],
+    )?;
     if !checkout.status.success() {
         return Err(format!(
             "cannot checkout pinned commit {} in {}: {}",
@@ -925,6 +975,49 @@ pub fn install_git_member_source(
 #[cfg(test)]
 mod git_isolation_tests {
     use super::*;
+
+    #[test]
+    fn git_transport_admission_matches_policy() {
+        assert_eq!(admit_git_protocol("https://example.test/a/b", None), Ok("https"));
+        assert_eq!(admit_git_protocol("https://example.test/a/b", Some("https:file")), Ok("https"));
+        assert!(admit_git_protocol("https://example.test/a/b", Some("file")).is_err());
+        assert!(admit_git_protocol("file:///tmp/repo", None).is_err());
+        assert!(admit_git_protocol("file:///tmp/repo", Some("none")).is_err());
+        assert_eq!(admit_git_protocol("file:///tmp/repo", Some("file")), Ok("file"));
+        assert!(admit_git_protocol("http://example.test/a", None).is_err());
+        assert!(admit_git_protocol("ssh://git@example.test/a", None).is_err());
+        assert!(admit_git_protocol("git://example.test/a", None).is_err());
+    }
+
+    #[test]
+    fn transport_git_hardens_env_and_args() {
+        let home = std::env::temp_dir().join(format!("wang-git-transport-{}", std::process::id()));
+        let old_home = std::env::var_os("WANG_HOME");
+        std::env::set_var("WANG_HOME", &home);
+        let mut cmd = Command::new("git");
+        configure_transport_git(&mut cmd, "https");
+        let env: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_os_string())))
+            .collect();
+        assert_eq!(env.get("GIT_ALLOW_PROTOCOL").and_then(|v| v.to_str()), Some("https"));
+        assert_eq!(env.get("GIT_TERMINAL_PROMPT").and_then(|v| v.to_str()), Some("0"));
+        assert_eq!(env.get("GIT_NO_LAZY_FETCH").and_then(|v| v.to_str()), Some("1"));
+        assert_eq!(env.get("GIT_NO_REPLACE_OBJECTS").and_then(|v| v.to_str()), Some("1"));
+        let removed: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for key in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_SSL_NO_VERIFY"] {
+            assert!(removed.iter().any(|k| k == key), "missing scrub for {key}");
+        }
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "http.followRedirects=false"));
+        assert!(args.windows(2).any(|w| w[0] == "-c" && w[1] == "http.lowSpeedTime=15"));
+        match old_home { Some(v) => std::env::set_var("WANG_HOME", v), None => std::env::remove_var("WANG_HOME") }
+        let _ = std::fs::remove_dir_all(&home);
+    }
 
     #[test]
     fn named_git_uses_regular_global_config_and_empty_hooks_path() {
