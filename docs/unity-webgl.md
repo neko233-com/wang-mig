@@ -37,8 +37,11 @@ Unity 工程把 `bundle.json` 与 `wang_wasm.wasm` 放到 `Assets/StreamingAsset
 |---|---|
 | `wang_alloc(len) -> ptr` | 在线性内存分配 bundle 缓冲区 |
 | `wang_run_bundle(ptr, len) -> i32` | 执行 bundle，返回退出码 |
+| `wang_load_bundle(ptr, len) -> i32` | 一次检查并装载 bundle，不运行入口 |
+| `wang_run_loaded() -> i32` | 执行已装载入口并保留 VM 全局状态 |
+| `wang_unload()` | 释放当前 Wasm 实例中的 VM |
 | `wang_free(ptr, len)` | 释放缓冲区 |
-| `wang_abi_version() -> u32` | ABI 版本，当前 `1` |
+| `wang_abi_version() -> u32` | ABI 版本，当前 `2` |
 | `wang_run(ptr, len)` | 直接执行 UTF-8 源码，适合热重载调试 |
 
 宿主导入：
@@ -53,9 +56,10 @@ Unity 工程把 `bundle.json` 与 `wang_wasm.wasm` 放到 `Assets/StreamingAsset
 1. `WebAssembly.instantiateStreaming` 加载 `wang_wasm.wasm`，提供 `env.wang_host_print` 与 `env.wang_host_now_ms`。
 2. 下载 `bundle.json` 字节。
 3. `wang_alloc(bytes.length)`，把字节写入 `memory.buffer`。
-4. `wang_run_bundle(ptr, len)`。
-5. `wang_free(ptr, len)`。
-6. 把输出缓冲转发给 Unity C#（`SendMessage` 或 `.jslib` 回调）。
+4. 初始化时调用一次 `wang_load_bundle(ptr, len)`，然后释放输入缓冲。
+5. 每帧设置 Host 输入并调用 `wang_run_loaded()`；全局状态保留在同一个 VM 中。
+6. 关闭工程时调用 `wang_unload()`。
+7. 把输出缓冲转发给 Unity C#（`SendMessage` 或 `.jslib` 回调）。
 
 `wang_run_bundle` 是同步调用；一次调用内会跑完 `main` 与排空的 `go` 队列。Unity 不要在主线程上运行超长脚本。
 
@@ -72,7 +76,7 @@ Unity 的 `.jslib` 负责：
 
 ## 5. 与热更的关系
 
-- 浏览器内重新调用 `wang_run_bundle` 会重新装载源码并重建 VM 状态；当前 wasm 入口使用 `load(program, false)`，不保留 hot global，文件 watcher 也未接入。需要保留状态的业务应把状态放在 JS / C# 侧，或实现上层快照。
+- `wang_run_bundle` 是一次性入口，每次调用都会重建 VM 状态。实时玩法使用 `wang_load_bundle` + `wang_run_loaded`，VM 在整个会话中保留 Wang 全局状态；换包时重新装载，结束时显式 `wang_unload`。
 - WebGL 不能加载 native `.so` / `.dll`；Unity 侧热更路径是重下 `bundle.json` 并重新执行。`.wanglib` 的装载逻辑在 native 宿主中，浏览器侧尚未提供 `.wanglib` 装载器。
 - 生产环境应给 bundle 做版本号与哈希校验；当前 ABI 没有签名层。
 

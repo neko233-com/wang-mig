@@ -40,7 +40,14 @@
 
 ## 4. 变更记录
 
-### 4.1 `1.0.4`（2026-12-26，补丁候选）
+### 4.1 `1.0.5`（2026-12-26，候选）
+
+| ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
+|---|---|---|---|---|---|
+| CR-1.0.5-01 | Feature/Fix | Wasm 嵌入 ABI | 增加 `wang_load_bundle`、`wang_run_loaded`、`wang_unload`；持久 VM 跨入口调用保留 Wang 全局状态；一次性 `wang_run_bundle` 继续冷加载 | 实时宿主需检查 ABI v2，并按 load → repeated run → unload 管理状态；一次性旧入口不变 | `cargo test -p wang-wasm` 3/3；Wasm Release runtime SHA-256 `156a3fe104d6f4dfcb12f85d9de30961e5d297e7a3bc80c8ec4b31127d4f5738`；Release CLI SHA-256 `02bd71a0430d740db2648cd5e524f0dd949a48137929dc9087f861cea0811ab6`；BlackEngine synthetic session 1120 frames / 0.239497 ms per 1000-frame average; FlyPet session 1120 frames / 0.287 ms per 1000-frame average; BlueStacks Air APK render + Back/pause/resume report |
+
+
+### 4.2 `1.0.4`（2026-12-26，补丁候选）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -49,7 +56,7 @@
 | CR-1.0.4-04 | Fix | WBC/VM/AOT 求值顺序 | `Result.UnwrapOr`/`Result.ErrorOr`/`Option.UnwrapOr` 的 fallback 参数在 WBC 寄存器 lowering 中 eager 求值（receiver 后 fallback），与 AST VM/AOT 一致；`Option.OrElse` 仍是仅 `None` 调用回调 | 修复此前 WBC 在 Some/Ok 时跳过 fallback 副作用/求值的可观察分歧；OrElse 惰性API保持 | 新增 `unwrap_or_evaluates_fallback_eagerly_in_argument_order`（VM/WBC/native 6/6）；`wbc_option_combinators` 1/1；`crates/wang-core/src/ir/register/lower.rs` |
 | CR-1.0.4-03 | Release/Docs | 版本同步 | Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo`、README/README-cn/i18n/install/OpenIDEA 指引、语言参考与 WBC 文档同步到 `1.0.4`；重建 Win64 `runtime-types-x64-windows.obj` | 仅版本标识与文档；无运行时行为变更 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/{posix_os.inc,runtime_types.c}`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang` |
 
-### 4.2 `1.0.3`（2026-12-26，补丁）
+### 4.3 `1.0.3`（2026-12-26，补丁）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -57,7 +64,7 @@
 | CR-1.0.3-02 | Feature | 持久身份/WBC | `wang stable-symbols --json` 新增 `schemas`（`wsch1:`/`wfld1:`，包 namespace + 契约域 + 显式 schema id + 数字字段 id；跨版本/改名/重排稳定，墓碑不复用）；WBC 可选 section 13 嵌入同源身份并在 `Lib2Image::decode` 校验后暴露 `schema_identities` | 既有 `symbols` 输出与旧归档无需改动；无 `stable_id` 不写 section 13；不自动执行迁移链 | `crates/wang-cli/tests/stable_symbols.rs` 5/5、`crates/wang-core/tests/wbc_schema_identity.rs` 2/2、`hybrid::container::tests::identity_section_roundtrips_and_rejects_invalid_entries` 1/1、`f4_stable_field_ids` 4/4、`docs/stable-symbols.md` |
 | CR-1.0.3-03 | Release/Docs | 版本同步 | Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README/README-cn/i18n/install/OpenIDEA 指引与语言参考版本标记更新到 `1.0.3`；重建 Win64 `runtime-types-x64-windows.obj` | 仅版本标识；运行时行为不变 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/{posix_os.inc,runtime_types.c}`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang` |
 
-### 4.3 `1.0.2`（2026-12-26，补丁）
+### 4.4 `1.0.2`（2026-12-26，补丁）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -70,9 +77,9 @@
 | CR-1.0.2-06 | Tooling | 快检 | `fast-check.ps1 -Paths` 接受逗号分隔多路径 | 兼容原有数组路径 | `5f0aea52`、`scripts/fast-check.ps1` |
 | CR-1.0.2-07 | Release/Fix | 版本/文档/AOT | 版本号/运行时版本常量/资产/文档同步到 `1.0.2`；`runtime_types.c` 的 MSVC `#pragma intrinsic` 移到文件作用域并重建 Win64 runtime-types 资产；`docs/i18n/README-*.md` 版本标记同步；修复 Git 隔离单测并行 `WANG_HOME` 竞态 | 旧 `1.0.1` 标签保留但无已发布资产 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/posix_os.inc`、`crates/wang-aot/src/runtime_types.c`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang`、`docs/install.md`、`crates/wang-core/src/manifest.rs` |
 
-### 4.4 `1.0.1`（2026-12-26，标签 `adba18a3`，未发布资产）
+### 4.5 `1.0.1`（2026-12-26，标签 `adba18a3`，未发布资产）
 
-> 以下为 `v1.0.0..adba18a3` 的主题汇总；完整提交哈希清单见 §4.2.1。
+> 以下为 `v1.0.0..adba18a3` 的主题汇总；完整提交哈希清单见 §4.5.1。
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 证据 |
 |---|---|---|---|---|---|
@@ -86,7 +93,7 @@
 | CR-1.0.1-08 | Test/Tooling | Kiri/跨平台 | 固定 Zig 0.14.1、补 bash/perl、glibc BSS 单 RW 装载、SHA-512 padding 测试、Windows MSVC cfg / git NUL 修复、gitconfig 夹具修复 | 测试/打包基础设施 | `13a71366`、`32a0e628`、`5c77d195`、`9bac2ed1`、`03f80f76`、`f87ff3da`、`af72d59e`、`c36ea77a` |
 | CR-1.0.1-09 | Feature/Process | 标准库/规划/发布 | 内置包审计与覆盖补齐；PLAN 重新审核；fast-check 与批量/分阶段规则；版本 `1.0.1` 同步；Arc 计数测试去竞态；格式清理 | 流程与测试；1.0.1 发布失败记录 | `7fb401a1`、`9bc998df`、`898e4cb8`、`cdb37437`、`75730739`、`2f775642`、`277ad10a`、`4e599bec`、`5d3ad6d2`、`3d09cdbc`、`14fc9b46`、`23040ba5`、`e8ca337b` |
 
-#### 4.4.1 `v1.0.0..adba18a3` 全量提交索引（71）
+#### 4.5.1 `v1.0.0..adba18a3` 全量提交索引（71）
 
 ```text
 e8ca337b docs(release): record Wang 1.0.0 publication and local macOS packaging
@@ -162,7 +169,7 @@ cdb37437 docs(workflow): require batch issue sweeps and incremental fast validat
 adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine parity
 ```
 
-### 4.5 `1.0.0` 与 `0.1.0`
+### 4.6 `1.0.0` 与 `0.1.0`
 
 - `1.0.0`（2026-12-22，提交 `da040ccd`）：`v0.1.0..v1.0.0` 共 3723 个提交完成语言基座重构与正式发行；逐项历史、规格和验证证据保留在 Git、`EVIDENCE.md`、`openspec/changes/*/verification.md` 与 `docs/foundation.md`。核心改革见 §3 R-01..R-06。
 - `0.1.0`（2026-12-06，提交 `3d66672d`）：初始公开版本与发行站点。

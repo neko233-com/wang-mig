@@ -25,6 +25,19 @@
 - `cargo test -p wang-core --lib hybrid::` 170/170；WBC CLI 套件（dynamic_channel/examples_corpus/mock/net/ownership/sys_dominance/sys_server/view_generation/option_combinators）全绿。
 - `tests/OptionCombinators.test.wang` VM 6/6、`--strict --native` 6/6；`option_combinators` 2/2；`wbc_option_combinators` 1/1；native 可执行文件运行通过。
 
+## [Unreleased] - 2026-12-26
+
+### Candidate 1.0.5
+- Wang Wasm C ABI v2 增加 `wang_load_bundle`、`wang_run_loaded` 与 `wang_unload`，让同一个 Wasm 实例只编译/检查 bundle 一次，并在多次入口调用间保留 VM 全局状态。
+
+### Compatibility
+- `wang_run_bundle` 继续保持一次性语义，每次调用都会冷初始化 VM。实时宿主应检查 ABI v2，装载一次后逐帧运行，并在关闭时显式卸载。
+
+### Audits
+- `cargo test -p wang-wasm`（3/3）；`rustfmt --check crates/wang-wasm/src/lib.rs`。
+- wasm32 Release runtime rebuilt (`156a3fe104d6f4dfcb12f85d9de30961e5d297e7a3bc80c8ec4b31127d4f5738`); the Release CLI was rebuilt with this candidate log.
+- BlackEngine Web ABI test passed 1120 frames (1000-frame fixture average 0.239497 ms/frame); FlyPet gameplay passed 1120 frames (1000-frame average 0.287 ms/frame). Offline Android APK rendered on BlueStacks Air and passed Back/pause/resume validation.
+
 ## [1.0.3] - 2026-12-26
 
 ### Release

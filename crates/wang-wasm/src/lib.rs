@@ -100,7 +100,7 @@ fn report(text: &str) {
     }
 }
 
-fn execute(program: std::sync::Arc<wang_core::checker::CheckedProject>) -> i32 {
+fn load_program(program: std::sync::Arc<wang_core::checker::CheckedProject>) -> i32 {
     VM.with(|slot| {
         let mut slot = slot.borrow_mut();
         let vm = slot.get_or_insert_with(|| Vm::new(WasmHost::new()));
@@ -108,6 +108,17 @@ fn execute(program: std::sync::Arc<wang_core::checker::CheckedProject>) -> i32 {
             report(&render_diagnostics(&diagnostics));
             return 65;
         }
+        0
+    })
+}
+
+fn run_loaded() -> i32 {
+    VM.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(vm) = slot.as_mut() else {
+            report("no Wang bundle is loaded");
+            return 1;
+        };
         match vm.run() {
             Ok(code) => code,
             Err(diagnostics) => {
@@ -116,6 +127,14 @@ fn execute(program: std::sync::Arc<wang_core::checker::CheckedProject>) -> i32 {
             }
         }
     })
+}
+
+fn execute(program: std::sync::Arc<wang_core::checker::CheckedProject>) -> i32 {
+    let status = load_program(program);
+    if status != 0 {
+        return status;
+    }
+    run_loaded()
 }
 
 fn run_source(source: &str) -> i32 {
@@ -129,12 +148,12 @@ fn run_source(source: &str) -> i32 {
     }
 }
 
-fn run_bundle(json: &str) -> i32 {
+fn build_bundle(json: &str) -> Result<std::sync::Arc<wang_core::checker::CheckedProject>, i32> {
     let bundle: Bundle = match serde_json::from_str(json) {
         Ok(bundle) => bundle,
         Err(error) => {
             report(&format!("invalid Wang wasm bundle: {}", error));
-            return 65;
+            return Err(65);
         }
     };
     let files: Vec<(String, String)> = bundle
@@ -143,11 +162,25 @@ fn run_bundle(json: &str) -> i32 {
         .map(|file| (file.name, file.source))
         .collect();
     match build_sources(&bundle.entry, &files) {
-        Ok(program) => execute(program),
+        Ok(program) => Ok(program),
         Err(diagnostics) => {
             report(&render_diagnostics(&diagnostics));
-            65
+            Err(65)
         }
+    }
+}
+
+fn run_bundle(json: &str) -> i32 {
+    match build_bundle(json) {
+        Ok(program) => execute(program),
+        Err(status) => status,
+    }
+}
+
+fn load_bundle(json: &str) -> i32 {
+    match build_bundle(json) {
+        Ok(program) => load_program(program),
+        Err(status) => status,
     }
 }
 
@@ -203,9 +236,40 @@ pub extern "C" fn wang_run_bundle(pointer: *const u8, len: usize) -> i32 {
     run_bundle(json)
 }
 
+/// Check and install one bundle in the instance VM without running its entry.
+/// Follow with `wang_run_loaded` for each host-driven frame.
+#[no_mangle]
+pub extern "C" fn wang_load_bundle(pointer: *const u8, len: usize) -> i32 {
+    if pointer.is_null() {
+        report("wang_load_bundle received a null pointer");
+        return 70;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(pointer, len) };
+    let json = match std::str::from_utf8(bytes) {
+        Ok(json) => json,
+        Err(error) => {
+            report(&format!("bundle is not UTF-8: {}", error));
+            return 65;
+        }
+    };
+    load_bundle(json)
+}
+
+/// Run the already installed bundle entry while retaining its VM globals.
+#[no_mangle]
+pub extern "C" fn wang_run_loaded() -> i32 {
+    run_loaded()
+}
+
+/// Release the loaded VM and all Wang-owned state for the current Wasm instance.
+#[no_mangle]
+pub extern "C" fn wang_unload() {
+    VM.with(|slot| *slot.borrow_mut() = None);
+}
+
 #[no_mangle]
 pub extern "C" fn wang_abi_version() -> u32 {
-    1
+    2
 }
 
 /// Size in bytes of a file produced by Wang code in the in-memory wasm FS.
@@ -271,5 +335,59 @@ mod tests {
             ]
         }"#;
         assert_eq!(run_bundle(bundle), 0);
+    }
+
+    #[test]
+    fn loaded_bundle_keeps_vm_state_between_frame_calls() {
+        let bundle = r#"{
+            "entry": "main.wang",
+            "files": [{"name": "main.wang", "source": "var frames: int64 = 0; fn main() { frames += 1; }"}]
+        }"#;
+        wang_unload();
+        assert_eq!(wang_abi_version(), 2);
+        assert_eq!(wang_load_bundle(std::ptr::null(), 0), 70);
+        assert_eq!(wang_run_loaded(), 1);
+        assert_eq!(wang_load_bundle(bundle.as_ptr(), bundle.len()), 0);
+        assert_eq!(run_loaded(), 0);
+        assert!(VM.with(|slot| matches!(
+            slot.borrow()
+                .as_ref()
+                .and_then(|vm| vm.globals().get("m0::frames")),
+            Some(wang_core::Value::Int(1))
+        )));
+        assert_eq!(run_loaded(), 0);
+        assert!(VM.with(|slot| matches!(
+            slot.borrow()
+                .as_ref()
+                .and_then(|vm| vm.globals().get("m0::frames")),
+            Some(wang_core::Value::Int(2))
+        )));
+        let invalid = b"not a bundle";
+        assert_eq!(wang_load_bundle(invalid.as_ptr(), invalid.len()), 65);
+        assert_eq!(wang_load_bundle(std::ptr::null(), 0), 70);
+        assert_eq!(wang_run_loaded(), 0);
+        assert!(VM.with(|slot| matches!(
+            slot.borrow()
+                .as_ref()
+                .and_then(|vm| vm.globals().get("m0::frames")),
+            Some(wang_core::Value::Int(3))
+        )));
+        assert_eq!(wang_load_bundle(bundle.as_ptr(), bundle.len()), 0);
+        assert_eq!(wang_run_loaded(), 0);
+        assert!(VM.with(|slot| matches!(
+            slot.borrow()
+                .as_ref()
+                .and_then(|vm| vm.globals().get("m0::frames")),
+            Some(wang_core::Value::Int(1))
+        )));
+        assert_eq!(run_bundle(bundle), 0);
+        assert!(VM.with(|slot| matches!(
+            slot.borrow()
+                .as_ref()
+                .and_then(|vm| vm.globals().get("m0::frames")),
+            Some(wang_core::Value::Int(1))
+        )));
+        wang_unload();
+        assert_eq!(wang_run_loaded(), 1);
     }
 }

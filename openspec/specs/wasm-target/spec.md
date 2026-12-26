@@ -42,17 +42,19 @@
 - 模块键归一化：`files[].name` 与 `entry` MUST 是相对项目根（或本地模块最长公共父目录）的 posix 逻辑路径，**不得**含盘符、不得含 `\\?\` 设备前缀；UNC 路径 `\\server\share` 保留其语义；`<wang-stdlib>/...` 内置包标签原样保留；落在 root 之外的依赖回退为文件名。反序列化后运行时按同一相对键可取回对应模块。
 - 未链接包：深导入图引用了未注册/未链接的包（如 wasm 图里 `import fs`）时，loader/checker 阶段 MUST 立即干净报错并退出码 `65`，不得进入执行期重试或 CPU 挂起。
 
-### Requirement: R2-cabi-exports — C ABI 导出函数与退出码 [implemented]（截至 2026-12-06 22:10 构建实测）
+### Requirement: R2-cabi-exports — C ABI 导出函数与退出码 [implemented]
 
-wang-wasm 运行时 MUST 导出五个 C ABI 符号：`wang_alloc(len) -> *mut u8`、`wang_free(ptr, len)`、`wang_run(ptr, len) -> i32`（单文件源码）、`wang_run_bundle(ptr, len) -> i32`（bundle JSON）、`wang_abi_version() -> u32`（当前 `1`）。
+wang-wasm 运行时 MUST 导出 `wang_alloc(len) -> *mut u8`、`wang_free(ptr, len)`、`wang_run(ptr, len) -> i32`（单文件源码）、`wang_run_bundle(ptr, len) -> i32`（一次性 bundle）、`wang_load_bundle(ptr, len) -> i32`（装载且不运行）、`wang_run_loaded() -> i32`（运行已装载 bundle）、`wang_unload()`（释放当前 VM）与 `wang_abi_version() -> u32`（当前 `2`）。
 
 #### Scenario: R2-cabi-exports 场景
 - **Given** 页面 JS 经 `wang_alloc` 写入 bundle JSON、调用 `wang_run_bundle`，**When** 执行成功，**Then** 返回 `0`；bundle 非法时返回 `65` 并经 stderr 导入打印诊断。
+- **Given** 宿主调用 `wang_load_bundle` 一次，**When** 随后多次调用 `wang_run_loaded`，**Then** 每次入口调用共享同一个 VM 的 Wang 全局状态；加载另一个 bundle 会冷初始化并替换旧项目。
+- **Given** 当前 VM 尚未装载 bundle，**When** 调用 `wang_run_loaded`，**Then** 返回运行错误并报告 `no Wang bundle is loaded`；调用 `wang_unload` 后同样进入未装载状态。
 
 **R2-cabi-exports 约束与验证依据**
 
-- 依据：`crates/wang-wasm/src/lib.rs`（五个 `#[no_mangle] pub extern "C"` 函数；`wang_abi_version` 返回常量 `1`）
-- 探测命令：`Select-String crates\wang-wasm\src\lib.rs -Pattern "no_mangle"` 列出全部导出符号。
+- 依据：`crates/wang-wasm/src/lib.rs`（一次性与持久会话 C ABI；`wang_abi_version` 返回常量 `2`）
+- 探测命令：`cargo test -p wang-wasm loaded_bundle_keeps_vm_state_between_frame_calls`。
 - 约束：退出码 `0` 运行成功；`65` 为源码/ bundle 解析或类型检查失败；`1` 为运行期诊断；`70` 为空指针入参。`wang_run` 接收 UTF-8 源码，`wang_run_bundle` 接收 bundle JSON 字符串。
 
 ### Requirement: R3-runtime-embed — 内嵌运行时与编译路线 [implemented]（截至 2026-12-06 22:10 构建实测）

@@ -39,16 +39,21 @@ wang wasm: serve it with `python -m http.server -d <dir>` and open http://localh
 | `wang_alloc(len: usize) -> *mut u8` | 在线性内存中分配字节段，供宿主写入源码/JSON |
 | `wang_free(ptr, len)` | 释放 `wang_alloc` 分配的段 |
 | `wang_run(ptr: *const u8, len: usize) -> i32` | 接收 UTF-8 源码字节段，检查并运行，返回退出码（诊断经回调输出） |
-| `wang_run_bundle(ptr: *const u8, len: usize) -> i32` | 接收 bundle JSON 字节段，按多文件工程运行 |
-| `wang_abi_version() -> u32` | ABI 版本号，当前为 1 |
+| `wang_run_bundle(ptr: *const u8, len: usize) -> i32` | 一次性装载并运行 bundle；每次调用都重新初始化 VM |
+| `wang_load_bundle(ptr: *const u8, len: usize) -> i32` | 检查并装载 bundle，不运行入口；同一实例再次装载会清空旧项目状态 |
+| `wang_run_loaded() -> i32` | 运行已装载项目入口并保留 Wang 全局状态，供宿主逐帧调用 |
+| `wang_unload()` | 显式释放当前 Wasm 实例中的 VM 与项目状态 |
+| `wang_abi_version() -> u32` | ABI 版本号，当前为 2 |
 | `wang_fs_len(path_ptr, path_len) -> usize` | 查询 wasm 内存中虚拟文件系统里生成文件的字节数 |
 | `wang_fs_take(path_ptr, path_len, dst, dst_len) -> usize` | 把生成文件拷进宿主缓冲区，返回实际字节数；每个文件只能取一次 |
+
+宿主驱动的逐帧调用应在创建项目时调用一次 `wang_load_bundle`，随后每帧调用 `wang_run_loaded`；关闭项目时调用 `wang_unload`。需要独立、无状态的一次性运行时仍可调用 `wang_run_bundle`。
 
 ### 1.2 仍属 `[planned]` 的部分
 
 - 稳定的公共 JS 封装层（`WangRuntime.init/run/call`）与值映射双向桥接；页面内已有一次性加载/运行脚本，但不是版本化 API；
 - 多目标优化（体积裁剪、未引用元数据剔除、分包加载）；
-- 单函数调用 `wang_call` 与编译/运行分离的句柄复用 `wang_compile`。
+- 单函数调用 `wang_call` 与多实例句柄 API；当前单个 Wasm 实例持有一个 VM。
 
 ## 2. 编译路线 [experimental]
 
