@@ -184,4 +184,13 @@ fn default_head_dependency_clones_offline_and_rejects_unadmitted_protocol() {
     let refused = wang(&bad, &home, "file", &["get", ".", "--update"]);
     assert!(!refused.status.success(), "{refused:?}");
     assert!(String::from_utf8_lossy(&refused.stderr).contains("E_GIT_TRANSPORT"));
+
+    // HTTPS is admitted by default but must be refused before Git runs when
+    // the process transport policy excludes it.
+    let https = scratch.0.join("https-policy");
+    write_app(&https, "https://example.invalid/wang/lib.git", "");
+    let excluded = wang(&https, &home, "file", &["get", "."]);
+    assert!(!excluded.status.success(), "{excluded:?}");
+    assert!(String::from_utf8_lossy(&excluded.stderr).contains("E_GIT_TRANSPORT"));
+    assert!(!https.join("wang.lock").exists());
 }
