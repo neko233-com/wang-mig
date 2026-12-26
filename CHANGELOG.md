@@ -7,7 +7,7 @@
 ## [1.0.5] - 2026-12-26
 
 ### Release
-- 补丁候选：本地 `fast-check -Batch` 与 Kiri Stable 通过后按发布流程打 `v1.0.5` 标签；六平台资产与发布结果在发布后回填本节。
+- Kiri Stable 在 `9c17f21f` 通过：VM 串行/并行 `56878 passed, 2 skipped, 0 failed`；native `56878 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/9c17f21fb00745c8672bd9e3549f8a83bf6f335f/.../result.json`）。六平台资产与发布结果待 Release 工作流后回填。
 
 ### Added
 - 命名载荷枚举新增 `int8` / `int16` / `uint8` / `uint16` 标量载荷（与既有 `bool`/`int32`/`uint32` 并列）：构造按精确类型与位宽检查，匹配绑定恢复有符号/无符号值；VM、WBC 与 native AOT 结果一致，`int64`/`uint64`/浮点/字符串仍检查期拒绝。

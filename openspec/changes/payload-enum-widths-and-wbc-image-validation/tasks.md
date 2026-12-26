@@ -1,4 +1,5 @@
 - [x] Extend named payload enum lanes to int8/int16/uint8/uint16 with range validation, encode/decode and register verification.
 - [x] Normalize narrow payload extraction in WBC lowering; add VM/WBC/native parity fixture.
 - [x] Reject duplicate exports, duplicate fields and missing interface handles in WBC image validation.
-- [x] Sync version/docs/evidence; fast-check 6/6 passed; Kiri/release pending.
+- [x] Sync version/docs/evidence; fast-check 6/6 passed; Kiri Stable `9c17f21f` passed (56878/2 skipped/native 56878).
+- [ ] Final release publication evidence.
