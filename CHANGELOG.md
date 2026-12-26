@@ -4,6 +4,26 @@
 
 机器读取请使用 `wang changelog --json`（`wang-changelog/1`）。破坏性变化会明确标注迁移方式；未完成的计划项不会写成已发布能力。
 
+## [1.0.4] - 2026-12-26
+
+### Release
+- 补丁候选：本地 `fast-check -Batch` 与 Kiri Stable 通过后按发布流程打 `v1.0.4` 标签；六平台资产、SHA256SUMS 与发布结果在发布后回填本节。
+
+### Added
+- 新增标量 `Option.Filter(value, predicate)`：仅 `Some` 调用具名同步 `bool` 谓词，真保留原 `Some`、假返回 `None`，`None` 不调用回调；VM/WBC/native AOT 结果一致，错误操作数/回调返回类型在检查期拒绝。
+
+### Fixed
+- WBC 加载期验证收紧：`LoadedLib::from_image` 现要求实际 safepoint 集合（跨边界调用/抛出/任务启动/异常处理器入口与清理 PC）与栈图完全一致，缺失、多余、重复与非 safepoint 条目均在安装前拒绝；并校验异常处理器 catch 类型存在于镜像类型表。
+- WBC program 异常表/resume 表现在按真实方法代码校验 try/handler/cleanup/await PC 边界、resume 寄存器槽位与 exception_table 下标，越界/悬空引用在安装前返回 `BadImage`。
+
+### Changed
+- 版本号同步为 `1.0.4`（Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README/安装文档/i18n/OpenIDEA 指引），重建 Win64 `runtime-types-x64-windows.obj`。
+- 更新 `docs/language-reference.md`（`Option.Filter`）、`docs/wbc-full-runtime-target.md`（加载期校验）、`docs/foundation.md`/capability 摘要与 `openspec/changes/wbc-load-verification-and-option-filter/`。
+
+### Audits
+- `cargo test -p wang-core --lib hybrid::` 170/170；WBC CLI 套件（dynamic_channel/examples_corpus/mock/net/ownership/sys_dominance/sys_server/view_generation/option_combinators）全绿。
+- `tests/OptionCombinators.test.wang` VM 5/5、`--strict --native` 5/5；`option_combinators` 2/2；`wbc_option_combinators` 1/1；native 可执行文件运行通过。
+
 ## [1.0.3] - 2026-12-26
 
 ### Release

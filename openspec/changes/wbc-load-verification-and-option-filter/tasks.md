@@ -1,0 +1,4 @@
+- [x] Enforce exact required safepoint coverage and image type catches at `LoadedLib::from_image`.
+- [x] Validate WBC program exception/resume tables against actual method code lengths/registers.
+- [x] Add scalar `Option.Filter` across checker, VM, WBC register IR and AOT with rejection tests.
+- [ ] Final candidate version/docs/evidence and release gate sync.

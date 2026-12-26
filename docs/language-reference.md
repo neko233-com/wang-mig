@@ -1,6 +1,6 @@
 # Wang 语言参考手册
 
-> **语言版本：1.0.3**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对；发布变化见 [CHANGELOG.md](../CHANGELOG.md) 与 `wang changelog`。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
+> **语言版本：1.0.4**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对；发布变化见 [CHANGELOG.md](../CHANGELOG.md) 与 `wang changelog`。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
 >
 > 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
 > 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
@@ -907,6 +907,7 @@ let fallback = Option.OrElse(Option.None(), default_option); // fn default_optio
 - `Option.Map(value, callback)` 仅在 `Some` 时调用一个具名同步函数引用，把标量载荷映射为另一种受支持标量并返回同输出载荷的 `Option`；`None` 不调用回调。
 - `Option.AndThen(value, callback)` 仅在 `Some` 时调用一个具名函数引用，回调返回新的标量 `Option`，`None` 原样短路。
 - `Option.OrElse(value, callback)` 在 `Some` 时原样返回可选值；`None` 时才调用无参具名函数引用以产生同布局 `Option`。
+- `Option.Filter(value, callback)` 仅在 `Some` 时调用一个接收标量载荷、返回 `bool` 的具名函数引用；谓词为真保留原 `Some`（同一载荷），为假返回 `None`，输入为 `None` 时不调用回调。
 
 回调只接受具名同步函数引用，不接受匿名闭包或动态函数值；载荷仍限制为受支持标量，不接受 `string`、`bytes`、容器、引用、泛型或任务载荷。组合子在 VM、WBC 与 native AOT 走同一份受检 IR，不增加堆包装；非法操作数、错误参数个数、非 `Option` 回调返回或布局不一致在检查期拒绝。见[组合子回归](../tests/OptionCombinators.test.wang)与[检查期正反例](../crates/wang-core/tests/option_combinators.rs)。
 

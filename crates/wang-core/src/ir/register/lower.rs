@@ -1708,6 +1708,58 @@ impl Lower<'_> {
             target: usize::MAX,
         })?;
 
+        if name == "Option.Filter" {
+            let payload = self.inline_extract(subject, input, InlineVariant::Some, expr.span)?;
+            let keep = self.call_named_callback(
+                callback_module,
+                callback_name,
+                &[payload],
+                expr.span,
+            )?;
+            let keep = self.coerce_kind(keep, Kind::Bool)?;
+            let reject_jump = self.emit(Op::If {
+                input: keep,
+                equals: false,
+                target: usize::MAX,
+            })?;
+            let keep_result = self.reg(Kind::InlineSum)?;
+            self.emit(Op::InlineSumPack {
+                dst: keep_result,
+                variant: InlineVariant::Some,
+                layout: output,
+                input: Some(payload),
+                span: expr.span,
+            })?;
+            self.emit(Op::Copy(dst, keep_result))?;
+            let keep_join = self.emit(Op::Jump(usize::MAX))?;
+
+            self.patch(reject_jump);
+            let reject_result = self.reg(Kind::InlineSum)?;
+            self.emit(Op::InlineSumPack {
+                dst: reject_result,
+                variant: InlineVariant::None,
+                layout: output,
+                input: None,
+                span: expr.span,
+            })?;
+            self.emit(Op::Copy(dst, reject_result))?;
+            let reject_join = self.emit(Op::Jump(usize::MAX))?;
+
+            self.patch(none_jump);
+            let none_result = self.reg(Kind::InlineSum)?;
+            self.emit(Op::InlineSumPack {
+                dst: none_result,
+                variant: InlineVariant::None,
+                layout: output,
+                input: None,
+                span: expr.span,
+            })?;
+            self.emit(Op::Copy(dst, none_result))?;
+            self.patch(keep_join);
+            self.patch(reject_join);
+            return Some(dst);
+        }
+
         let some_result = match name {
             "Option.Map" => {
                 let payload = self.inline_extract(subject, input, InlineVariant::Some, expr.span)?;

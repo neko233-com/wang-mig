@@ -7226,7 +7226,7 @@ impl Checker {
                         let ft = self.check_expr(fallback, Some(&payload.ty()));
                         if ft.is_error() { Type::Error } else { payload.ty() }
                     }
-                    "Option.Map" | "Option.AndThen" | "Option.OrElse" => {
+                    "Option.Map" | "Option.AndThen" | "Option.OrElse" | "Option.Filter" => {
                         let [o, callback] = args else {
                             self.error(module, span, format!("`{name}` expects two arguments"));
                             for arg in args { self.check_expr(arg, None); }
@@ -7287,6 +7287,15 @@ impl Checker {
                                     return Some(Type::Error);
                                 };
                                 output
+                            }
+                            "Option.Filter" => {
+                                if *cret != Type::Bool {
+                                    self.error(module, callback.span, format!(
+                                        "`{name}` callback must return bool, found `{cret}`"
+                                    ));
+                                    return Some(Type::Error);
+                                }
+                                input
                             }
                             _ => {
                                 if *cret != Type::InlineSum(input) {

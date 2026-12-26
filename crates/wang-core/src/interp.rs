@@ -4048,6 +4048,24 @@ impl<H: Host> Vm<H> {
                         }
                         Ok(mapped)
                     }
+                    "Option.Filter" => {
+                        if variant != crate::types::InlineVariant::Some {
+                            return Value::sum_value(output, crate::types::InlineVariant::None, None)
+                                .ok_or_else(|| RuntimeError::new(module, span, "Option.Filter output layout mismatch"));
+                        }
+                        let Some(payload) = payload else {
+                            return Err(RuntimeError::new(module, span, "Option.Filter payload missing"));
+                        };
+                        let keep = invoke(self, vec![payload.clone()])?;
+                        match keep {
+                            Value::Bool(true) => Ok(value),
+                            Value::Bool(false) => {
+                                Value::sum_value(output, crate::types::InlineVariant::None, None)
+                                    .ok_or_else(|| RuntimeError::new(module, span, "Option.Filter output layout mismatch"))
+                            }
+                            _ => Err(RuntimeError::new(module, span, "Option.Filter callback must return bool")),
+                        }
+                    }
                     _ => Err(RuntimeError::new(module, span, "unknown Option combinator")),
                 }
             }

@@ -16,6 +16,7 @@ fn half(value: int32) -> Option<int32> {
     return Option.None();
 }
 fn none_ok() -> Option<int32> { calls += 10; return Option.Some(77); }
+fn is_even(value: int32) -> bool { calls += 1; return value % 2 == 0; }
 fn main() {
     let a: Option<int32> = Option.Some(8);
     let b: Option<int32> = Option.None();
@@ -40,6 +41,14 @@ fn main() {
     let fill = Option.OrElse(b, none_ok);
     AssertEq(Option.UnwrapOr(fill, 0), 77);
     AssertEq(calls, 11);
+    calls = 0;
+    let kept = Option.Filter(a, is_even);
+    AssertEq(Option.UnwrapOr(kept, 0), 8);
+    AssertEq(calls, 1);
+    let dropped = Option.Filter(Option.Some(7), is_even);
+    Assert(Option.IsNone(dropped));
+    let filtered_none: Option<int32> = Option.None();
+    Assert(Option.IsNone(Option.Filter(filtered_none, is_even)));
 }
 "#;
     let checked = check(source).unwrap();
@@ -68,6 +77,14 @@ fn invalid_option_operands_and_callbacks_are_rejected_at_check_time() {
         (
             "fn inc(v: int32) -> int32 { return v + 1; } fn main() { let x = Option.AndThen(Option.Some(1), inc); }",
             "must return a scalar Option",
+        ),
+        (
+            "fn inc(v: int32) -> int32 { return v + 1; } fn main() { let x = Option.Filter(Option.Some(1), inc); }",
+            "must return bool",
+        ),
+        (
+            "fn flag() -> bool { return true; } fn main() { let x = Option.Filter(Option.Some(1), flag); }",
+            "one payload value",
         ),
         (
             "fn other() -> Option<int32> { return Option.Some(1); } fn main() { let src: Option<int8> = Option.Some(1); let x = Option.OrElse(src, other); }",

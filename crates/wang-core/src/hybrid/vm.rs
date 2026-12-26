@@ -1406,8 +1406,9 @@ pub struct LoadedLib {
     exports: HashMap<String, (MethodHandle, ExportKind)>,
 }
 
-/// 加载期栈图验证：每个 safepoint 必须落在有效指令边界、帧宽等于方法寄存器数，
-/// 且 Ref 槽与类型格一致（引用只能在静态 Ref 槽中存活）。
+/// 加载期栈图验证：每个实际 safepoint（跨边界调用/抛出/任务启动）以及
+/// 异常处理器入口/清理 PC 都必须有精确栈图，且只能出现这些 PC；每个
+/// safepoint 必须落在有效指令边界、帧宽等于方法寄存器数，且 Ref 槽与类型格一致。
 fn validate_stackmaps(
     lib: &Lib2Image,
     ctx: &crate::hybrid::bytecode::VerifyContext<'_>,
@@ -1418,6 +1419,46 @@ fn validate_stackmaps(
             return Err(bad(format!("method {index} has version {}", map.version)));
         }
         map.validate().map_err(|e| bad(format!("method {index}: {e}")))?;
+        let mut required = std::collections::BTreeSet::new();
+        for (pc, instruction) in mc.code.iter().enumerate() {
+            if instruction.op.is_safepoint() {
+                required.insert(pc as u32);
+            }
+        }
+        for handler in &mc.handlers {
+            if handler.catch_type != u32::MAX
+                && !lib.image.types.iter().any(|t| t.id.0 == handler.catch_type)
+            {
+                return Err(bad(format!(
+                    "method {index} exception catch type {} is not in the image",
+                    handler.catch_type
+                )));
+            }
+            required.insert(handler.handler_pc);
+            if handler.cleanup_pc != u32::MAX {
+                required.insert(handler.cleanup_pc);
+            }
+        }
+        let mut present = std::collections::BTreeSet::new();
+        for sp in &map.safepoints {
+            if !present.insert(sp.pc) {
+                return Err(bad(format!(
+                    "method {index} duplicate safepoint pc {}",
+                    sp.pc
+                )));
+            }
+            if !required.contains(&sp.pc) {
+                return Err(bad(format!(
+                    "method {index} stackmap names non-safepoint pc {}",
+                    sp.pc
+                )));
+            }
+        }
+        if let Some(missing) = required.iter().find(|pc| !present.contains(pc)) {
+            return Err(bad(format!(
+                "method {index} missing required safepoint pc {missing}"
+            )));
+        }
         if map.safepoints.is_empty() {
             continue;
         }
@@ -1458,6 +1499,110 @@ fn validate_stackmaps(
                     )));
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+/// Validate WBC program exception and async resume tables against the actual
+/// method bytecode lengths/registers/image type handles before installation.
+fn validate_program_tables(lib: &Lib2Image) -> Result<(), VmModuleError> {
+    let Some(program) = &lib.program else {
+        return Ok(());
+    };
+    let bad = |detail: String| VmModuleError::BadImage(format!("program: {detail}"));
+    for entry in &program.functions {
+        if entry.exception_table != u32::MAX
+            && entry.exception_table as usize >= program.exceptions.len()
+        {
+            return Err(bad(format!(
+                "function {} exception table {} out of {}",
+                entry.id, entry.exception_table, program.exceptions.len()
+            )));
+        }
+    }
+    let method_for = |function: u32| -> Result<&crate::hybrid::bytecode::MethodCode, VmModuleError> {
+        let entry = program
+            .functions
+            .get(function as usize)
+            .ok_or_else(|| bad(format!("unknown function {function}")))?;
+        if entry.id != function {
+            return Err(bad(format!(
+                "function table index {function} carries id {}",
+                entry.id
+            )));
+        }
+        if entry.exception_table != u32::MAX
+            && entry.exception_table as usize >= program.exceptions.len()
+        {
+            return Err(bad(format!(
+                "function {function} exception table {} out of {}",
+                entry.exception_table,
+                program.exceptions.len()
+            )));
+        }
+        if entry.code_index == u32::MAX {
+            return Err(bad(format!("function {function} has no code for table entry")));
+        }
+        lib.code
+            .methods
+            .get(entry.code_index as usize)
+            .ok_or_else(|| bad(format!(
+                "function {function} code index {} out of {}",
+                entry.code_index,
+                lib.code.methods.len()
+            )))
+    };
+    for table in &program.exceptions {
+        let mc = method_for(table.function)?;
+        let len = mc.code.len();
+        for h in &table.handlers {
+            if h.try_start as usize >= len
+                || h.try_end as usize > len
+                || h.try_start >= h.try_end
+                || h.handler_pc as usize >= len
+                || (h.cleanup_pc != u32::MAX && h.cleanup_pc as usize >= len)
+            {
+                return Err(bad(format!(
+                    "function {} exception handler pc {} outside {len} instructions",
+                    table.function, h.handler_pc
+                )));
+            }
+            if h.catch_type != u32::MAX
+                && !lib.image.types.iter().any(|t| t.id.0 == h.catch_type)
+            {
+                return Err(bad(format!(
+                    "function {} exception catch type {} is not in the image",
+                    table.function, h.catch_type
+                )));
+            }
+        }
+    }
+    for resume in &program.resumes {
+        let mc = method_for(resume.function)?;
+        if resume.await_pc as usize >= mc.code.len() {
+            return Err(bad(format!(
+                "function {} resume await pc {} outside {} instructions",
+                resume.function,
+                resume.await_pc,
+                mc.code.len()
+            )));
+        }
+        if resume.result_slot != u8::MAX && resume.result_slot as usize >= mc.num_regs as usize {
+            return Err(bad(format!(
+                "function {} resume result reg {} outside frame {}",
+                resume.function, resume.result_slot, mc.num_regs
+            )));
+        }
+        if resume
+            .live_slots
+            .iter()
+            .any(|slot| *slot as usize >= mc.num_regs as usize)
+        {
+            return Err(bad(format!(
+                "function {} resume live slot outside frame {}",
+                resume.function, mc.num_regs
+            )));
         }
     }
     Ok(())
@@ -1545,6 +1690,7 @@ impl LoadedLib {
         };
         crate::hybrid::bytecode::verify_unit(&lib.code.methods, &verify)?;
         validate_stackmaps(&lib, &verify)?;
+        validate_program_tables(&lib)?;
         let globals = lib
             .program
             .as_ref()
@@ -7061,7 +7207,7 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
 
         let mut good = base.clone();
         good.stackmaps[method_index] = StackMap::new(vec![Safepoint { pc, slots: slots.clone() }]).unwrap();
-        assert!(LoadedLib::from_image(good).is_ok());
+        assert!(LoadedLib::from_image(good.clone()).is_ok());
 
         // 越界 pc 必须拒绝。
         let mut bad_pc = base.clone();
@@ -7098,6 +7244,84 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
         bad_scalar.stackmaps[method_index] =
             StackMap::new(vec![Safepoint { pc, slots: wrong }]).unwrap();
         assert!(matches!(LoadedLib::from_image(bad_scalar), Err(VmModuleError::BadImage(_))));
+
+        // 缺少必需 safepoint 栈图（包括空栈图）必须在加载期拒绝。
+        let mut missing_map = base.clone();
+        missing_map.stackmaps[method_index] = StackMap::new(Vec::new()).unwrap();
+        assert!(matches!(
+            LoadedLib::from_image(missing_map),
+            Err(VmModuleError::BadImage(message)) if message.contains("missing required safepoint")
+        ));
+
+        // 异常处理器入口/清理 PC 也必须由栈图覆盖。
+        let non_safepoint = mc
+            .code
+            .iter()
+            .enumerate()
+            .find(|(_, ins)| !ins.op.is_safepoint() && !matches!(ins.op, Op::Nop))
+            .map(|(index, _)| index as u32)
+            .expect("demo method has a non-safepoint instruction");
+        let mut missing_handler = base.clone();
+        missing_handler.code.methods[method_index]
+            .handlers
+            .push(crate::hybrid::bytecode::ExceptionHandler {
+                catch_type: u32::MAX,
+                try_start: 0,
+                try_end: 1,
+                handler_pc: non_safepoint,
+                cleanup_pc: u32::MAX,
+                exception_reg: 0,
+            });
+        assert!(matches!(
+            LoadedLib::from_image(missing_handler),
+            Err(VmModuleError::BadImage(message))
+                if message.contains("missing required safepoint") && message.contains(&non_safepoint.to_string())
+        ));
+        let mut bad_catch_type = base.clone();
+        bad_catch_type.code.methods[method_index]
+            .handlers
+            .push(crate::hybrid::bytecode::ExceptionHandler {
+                catch_type: 999_999,
+                try_start: 0,
+                try_end: 1,
+                handler_pc: pc,
+                cleanup_pc: u32::MAX,
+                exception_reg: 0,
+            });
+        assert!(matches!(
+            LoadedLib::from_image(bad_catch_type),
+            Err(VmModuleError::BadImage(message)) if message.contains("catch type")
+        ));
+        let mut missing_cleanup = base.clone();
+        missing_cleanup.code.methods[method_index]
+            .handlers
+            .push(crate::hybrid::bytecode::ExceptionHandler {
+                catch_type: u32::MAX,
+                try_start: 0,
+                try_end: 1,
+                handler_pc: pc,
+                cleanup_pc: non_safepoint,
+                exception_reg: 0,
+            });
+        assert!(matches!(
+            LoadedLib::from_image(missing_cleanup),
+            Err(VmModuleError::BadImage(message))
+                if message.contains("missing required safepoint") && message.contains(&non_safepoint.to_string())
+        ));
+
+        // 栈图不能凭空命名非 safepoint 指令。
+        let mut extra_map = base.clone();
+        let mut entries = good.stackmaps[method_index].safepoints.clone();
+        entries.push(Safepoint {
+            pc: non_safepoint,
+            slots: vec![SlotKind::Dead; mc.num_regs as usize],
+        });
+        entries.sort_by_key(|sp| sp.pc);
+        extra_map.stackmaps[method_index] = StackMap::new(entries).unwrap();
+        assert!(matches!(
+            LoadedLib::from_image(extra_map),
+            Err(VmModuleError::BadImage(message)) if message.contains("non-safepoint")
+        ));
     }
 
     #[test]
@@ -7114,6 +7338,52 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
         assert!(matches!(
             LoadedLib::from_image(broken),
             Err(VmModuleError::BadImage(_))
+        ));
+
+        // Program exception/resume tables must point inside real method code.
+        let mut bad_handler = Lib2Image::decode(&bytes).unwrap();
+        bad_handler.program.as_mut().unwrap().exceptions.push(
+            crate::hybrid::program::ExceptionTable {
+                function: 0,
+                handlers: vec![crate::hybrid::program::ExceptionHandler {
+                    catch_type: u32::MAX,
+                    try_start: 0,
+                    try_end: 1,
+                    handler_pc: 999,
+                    cleanup_pc: u32::MAX,
+                }],
+            },
+        );
+        assert!(matches!(
+            LoadedLib::from_image(bad_handler),
+            Err(VmModuleError::BadImage(message)) if message.contains("exception handler")
+        ));
+
+        let mut bad_exception_ref = Lib2Image::decode(&bytes).unwrap();
+        bad_exception_ref
+            .program
+            .as_mut()
+            .unwrap()
+            .functions[0]
+            .exception_table = 0;
+        assert!(matches!(
+            LoadedLib::from_image(bad_exception_ref),
+            Err(VmModuleError::BadImage(message)) if message.contains("exception table")
+        ));
+
+        let mut bad_resume = Lib2Image::decode(&bytes).unwrap();
+        bad_resume.program.as_mut().unwrap().resumes.push(
+            crate::hybrid::program::AsyncResume {
+                function: 0,
+                await_pc: 999,
+                live_slots: vec![],
+                result_slot: u8::MAX,
+                cancelable: false,
+            },
+        );
+        assert!(matches!(
+            LoadedLib::from_image(bad_resume),
+            Err(VmModuleError::BadImage(message)) if message.contains("resume await pc")
         ));
     }
 

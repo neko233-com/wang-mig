@@ -12,7 +12,7 @@ Wang 是一门**为游戏客户端、游戏后端和游戏引擎设计**的编�
 - [编辑器与 TypeScript API](docs/editor-plugins.md)：Rider / IntelliJ IDEA、VS Code、OpenIDEA。使用 `git submodule update --init --recursive` 获取锁定源码。支持单文档跳转和局部重命名，不是项目级 LSP。
 - [变更日志](CHANGELOG.md)、[变更与审核记录](docs/change-records.md)、[OpenIDEA 市场收录指引](docs/openidea-marketplace.md)：发布变化、兼容说明、验证证据与插件分发步骤；Agent 查询入口见 [docs/agent-cli.md](docs/agent-cli.md)。
 
-> 语言与工具链版本：**1.0.3**（补丁发布）。剩余稳定性缺口见[计划](PLAN.md)。解释器、native AOT、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、工作区工程、嵌入 C ABI、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。Wasm bundle 是可选实验目标（`[experimental]`），本轮不作为主推路径维护。标 `[planned]` / `[partial]` / `[blocked]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
+> 语言与工具链版本：**1.0.4**（补丁发布）。剩余稳定性缺口见[计划](PLAN.md)。解释器、native AOT、`.wanglib`、Git 包管理、注解/反射、interface、日志、TCP/UDP/WebSocket、JSON/YAML、泛型容器、并行测试、工作区工程、嵌入 C ABI、任务运行器、Docker 脚手架、`wang pprof`、`wang analysis` 都已落地并实机验证。Wasm bundle 是可选实验目标（`[experimental]`），本轮不作为主推路径维护。标 `[planned]` / `[partial]` / `[blocked]` 的能力尚未生产可用，不要把本文当成“所有平台都已完成”的承诺。
 
 ## 为什么要有 Wang
 
@@ -473,7 +473,7 @@ UI 层刻意不放进 `wang-core`。同级 `../wang-gui` 的控件、事件、�
 
 **公开下载：**看 [GitHub Releases](https://github.com/neko233-com/wang/releases)。已发布的 [v0.1.0](https://github.com/neko233-com/wang/releases/tag/v0.1.0) 使用旧后端，按[该版本的说明](https://github.com/neko233-com/wang/blob/v0.1.0/README.md)使用；先用同一发布的 SHA256SUMS 核对资产。Windows x64 公开包是 ZIP，不是 MSI。
 
-**当前补丁版本：1.0.3**。请[从源码构建](#从源码构建)或使用匹配的发布资产；可以[在本机打包 Windows MSI](docs/install.md#3-msi-本地出包)，无需 GitHub Actions。该指南中的历史 v1.0.0 解包结果不代表 1.0.3 通过安装、升级或回滚验收。
+**当前补丁版本：1.0.4**。请[从源码构建](#从源码构建)或使用匹配的发布资产；可以[在本机打包 Windows MSI](docs/install.md#3-msi-本地出包)，无需 GitHub Actions。该指南中的历史 v1.0.0 解包结果不代表 1.0.4 通过安装、升级或回滚验收。
 
 ## 从源码构建
 
@@ -652,7 +652,7 @@ fn main() {
 
 ## 已知限制（不要忽略）
 
-- `1.0.3` 工作区包含本文所述解释器、AOT 子集、嵌入 ABI 与工具链；它不是生产引擎，下列若干后端面仍是 `[planned]` / `[partial]`。
+- `1.0.4` 工作区包含本文所述解释器、AOT 子集、嵌入 ABI 与工具链；它不是生产引擎，下列若干后端面仍是 `[planned]` / `[partial]`。
 - 原生网络支持仍有限，不能从解释器的结果推断 WebSocket 或 TLS 可用。部署前请按目标平台核对 [AOT 说明](docs/aot-cranelift.md)。
 - Wasm 没有网络，也没有并行调度；`wang func` 是单线程 FIFO 任务队列，`time.sleep_ms` 是协作让出点，不是真实延迟。
 - `.wanglib` 是整模块替换，不是按函数替换；AOT 宿主解释器默认内嵌在可执行文件里，`--no-plugins` 可完全移除。
