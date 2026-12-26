@@ -10,7 +10,11 @@ fn payload_lane(signature: Option<&EnumCaseSignature>) -> Option<PayloadLane> {
             kind: TypeRefKind::Named { module: None, name, args }, ..
         }) if args.is_empty() => match name.as_str() {
             "bool" => Some(PayloadLane::Bool),
+            "int8" => Some(PayloadLane::Int8),
+            "int16" => Some(PayloadLane::Int16),
             "int32" => Some(PayloadLane::Int32),
+            "uint8" => Some(PayloadLane::UInt8),
+            "uint16" => Some(PayloadLane::UInt16),
             "uint32" => Some(PayloadLane::UInt32),
             _ => None,
         },
@@ -98,7 +102,7 @@ impl Checker {
                 Some(PayloadLane::Unit) => {}
                 Some(_) => has_value = true,
                 None => self.error_code(module, variant.span, "E_PAYLOAD_ENUM_DECL",
-                    "use explicit Case(), Case(bool), Case(int32) or Case(uint32); other payload types and integral enum values are unsupported here"),
+                    "use explicit Case(), Case(bool), Case(int8|int16|int32) or Case(uint8|uint16|uint32); other payload types and integral enum values are unsupported here"),
             }
         }
         if !has_value {
@@ -106,7 +110,7 @@ impl Checker {
                 module,
                 decl.span,
                 "E_PAYLOAD_ENUM_DECL",
-                "a named value enum needs a bool, int32 or uint32 payload case",
+                "a named value enum needs a bool, int8/16/32 or uint8/16/32 payload case",
             );
         }
     }

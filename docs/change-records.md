@@ -20,6 +20,7 @@
 | `1.0.2` | 2026-12-26 | `v1.0.2`（`8a05566f`） | 已发布 | Release 工作流 `51935460200` 全绿（6 目标构建 + Draft Release）；15 个资产，SHA256SUMS 校验全部 OK；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.2`/`Hello.wang` 通过；`site/releases.json` 已同步 |
 | `1.0.3` | 2026-12-26 | `v1.0.3`（`f203d059`） | 已发布 | Release 工作流 `51944729907` 全绿（6 目标构建 + Draft Release）；15 个资产，SHA256SUMS 14/14 OK；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.3`/`Hello.wang` 通过；`site/releases.json` 已同步；Kiri Stable 在 `1bed9f49` 56875/2 skipped/native 56875 0 unsupported |
 | `1.0.4` | 2026-12-26 | `v1.0.4`（`91b3d877`） | 已发布 | Release 工作流 `51953233589` 全绿（6 目标构建 + Draft Release）；15 个资产，SHA256SUMS 14/14 OK；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.4`/`Hello.wang` 通过；`site/releases.json` 已同步；Kiri Stable 在 `77c0adf8` 56877/2 skipped/native 56877 0 unsupported |
+| `1.0.5` | 2026-12-26 | `v1.0.5`（待发布） | 门禁待跑 | 命名载荷枚举窄宽度 `int8/int16/uint8/uint16`、WBC narrow payload 归一化与图像重复导出/字段/接口引用校验；待 fast-check/Kiri/Release |
 
 ## 3. 改革记录（不可逆地基）
 
@@ -40,7 +41,15 @@
 
 ## 4. 变更记录
 
-### 4.1 `1.0.4`（2026-12-26，补丁候选）
+### 4.1 `1.0.5`（2026-12-26，补丁候选）
+
+| ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
+|---|---|---|---|---|---|
+| CR-1.0.5-01 | Feature | 命名载荷枚举 | 载荷 lane 扩展到 `int8`/`int16`/`uint8`/`uint16`（保留 bool/int32/uint32），构造与模式绑定检查/恢复精确宽度；64 位、浮点、字符串仍拒绝；VM/WBC/AOT 对拍 | 纯新增可表示类型；既有载荷枚举不变；不扩 ABI/布局 | `tests/PayloadEnumWidths.test.wang` VM/native 1/1、`wbc_payload_enum_widths` 1/1、`crates/wang-core/tests/payload_enums.rs` 5/5、`docs/language-reference.md` §4.7 |
+| CR-1.0.5-02 | Fix | WBC 图像/字节码 | WBC `PayloadExtract` 对窄有符号/无符号 lane 归一化，修复 WBC 读出 `128/32768` 与 VM/AOT `-128/-32768` 不一致；`WangImage::validate` 拒绝重复导出名、重复字段名与缺失 interface TypeHandle | 修复窄载荷错误值；畸形元数据此前可加载，现在显式拒绝；合法旧归档不变 | `crates/wang-core/src/hybrid/lower.rs`、`crates/wang-core/src/hybrid/image.rs`、`cargo test -p wang-core --lib hybrid::image::tests` 7/7、`cargo test -p wang-core --lib` 486 passed |
+| CR-1.0.5-03 | Release/Docs | 版本同步 | Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo`、README/README-cn/i18n/install/OpenIDEA 指引与语言参考同步到 `1.0.5`；重建 Win64 `runtime-types-x64-windows.obj` | 仅版本标识与文档 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/{posix_os.inc,runtime_types.c}`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang` |
+
+### 4.2 `1.0.4`（2026-12-26，补丁）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -49,7 +58,7 @@
 | CR-1.0.4-04 | Fix | WBC/VM/AOT 求值顺序 | `Result.UnwrapOr`/`Result.ErrorOr`/`Option.UnwrapOr` 的 fallback 参数在 WBC 寄存器 lowering 中 eager 求值（receiver 后 fallback），与 AST VM/AOT 一致；`Option.OrElse` 仍是仅 `None` 调用回调 | 修复此前 WBC 在 Some/Ok 时跳过 fallback 副作用/求值的可观察分歧；OrElse 惰性API保持 | 新增 `unwrap_or_evaluates_fallback_eagerly_in_argument_order`（VM/WBC/native 6/6）；`wbc_option_combinators` 1/1；`crates/wang-core/src/ir/register/lower.rs` |
 | CR-1.0.4-03 | Release/Docs | 版本同步 | Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo`、README/README-cn/i18n/install/OpenIDEA 指引、语言参考与 WBC 文档同步到 `1.0.4`；重建 Win64 `runtime-types-x64-windows.obj` | 仅版本标识与文档；无运行时行为变更 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/{posix_os.inc,runtime_types.c}`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang` |
 
-### 4.2 `1.0.3`（2026-12-26，补丁）
+### 4.3 `1.0.3`（2026-12-26，补丁）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -57,7 +66,7 @@
 | CR-1.0.3-02 | Feature | 持久身份/WBC | `wang stable-symbols --json` 新增 `schemas`（`wsch1:`/`wfld1:`，包 namespace + 契约域 + 显式 schema id + 数字字段 id；跨版本/改名/重排稳定，墓碑不复用）；WBC 可选 section 13 嵌入同源身份并在 `Lib2Image::decode` 校验后暴露 `schema_identities` | 既有 `symbols` 输出与旧归档无需改动；无 `stable_id` 不写 section 13；不自动执行迁移链 | `crates/wang-cli/tests/stable_symbols.rs` 5/5、`crates/wang-core/tests/wbc_schema_identity.rs` 2/2、`hybrid::container::tests::identity_section_roundtrips_and_rejects_invalid_entries` 1/1、`f4_stable_field_ids` 4/4、`docs/stable-symbols.md` |
 | CR-1.0.3-03 | Release/Docs | 版本同步 | Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README/README-cn/i18n/install/OpenIDEA 指引与语言参考版本标记更新到 `1.0.3`；重建 Win64 `runtime-types-x64-windows.obj` | 仅版本标识；运行时行为不变 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/{posix_os.inc,runtime_types.c}`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang` |
 
-### 4.3 `1.0.2`（2026-12-26，补丁）
+### 4.4 `1.0.2`（2026-12-26，补丁）
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
@@ -70,7 +79,7 @@
 | CR-1.0.2-06 | Tooling | 快检 | `fast-check.ps1 -Paths` 接受逗号分隔多路径 | 兼容原有数组路径 | `5f0aea52`、`scripts/fast-check.ps1` |
 | CR-1.0.2-07 | Release/Fix | 版本/文档/AOT | 版本号/运行时版本常量/资产/文档同步到 `1.0.2`；`runtime_types.c` 的 MSVC `#pragma intrinsic` 移到文件作用域并重建 Win64 runtime-types 资产；`docs/i18n/README-*.md` 版本标记同步；修复 Git 隔离单测并行 `WANG_HOME` 竞态 | 旧 `1.0.1` 标签保留但无已发布资产 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/posix_os.inc`、`crates/wang-aot/src/runtime_types.c`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang`、`docs/install.md`、`crates/wang-core/src/manifest.rs` |
 
-### 4.4 `1.0.1`（2026-12-26，标签 `adba18a3`，未发布资产）
+### 4.5 `1.0.1`（2026-12-26，标签 `adba18a3`，未发布资产）
 
 > 以下为 `v1.0.0..adba18a3` 的主题汇总；完整提交哈希清单见 §4.2.1。
 
@@ -86,7 +95,7 @@
 | CR-1.0.1-08 | Test/Tooling | Kiri/跨平台 | 固定 Zig 0.14.1、补 bash/perl、glibc BSS 单 RW 装载、SHA-512 padding 测试、Windows MSVC cfg / git NUL 修复、gitconfig 夹具修复 | 测试/打包基础设施 | `13a71366`、`32a0e628`、`5c77d195`、`9bac2ed1`、`03f80f76`、`f87ff3da`、`af72d59e`、`c36ea77a` |
 | CR-1.0.1-09 | Feature/Process | 标准库/规划/发布 | 内置包审计与覆盖补齐；PLAN 重新审核；fast-check 与批量/分阶段规则；版本 `1.0.1` 同步；Arc 计数测试去竞态；格式清理 | 流程与测试；1.0.1 发布失败记录 | `7fb401a1`、`9bc998df`、`898e4cb8`、`cdb37437`、`75730739`、`2f775642`、`277ad10a`、`4e599bec`、`5d3ad6d2`、`3d09cdbc`、`14fc9b46`、`23040ba5`、`e8ca337b` |
 
-#### 4.4.1 `v1.0.0..adba18a3` 全量提交索引（71）
+#### 4.5.1 `v1.0.0..adba18a3` 全量提交索引（71）
 
 ```text
 e8ca337b docs(release): record Wang 1.0.0 publication and local macOS packaging
@@ -162,7 +171,7 @@ cdb37437 docs(workflow): require batch issue sweeps and incremental fast validat
 adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine parity
 ```
 
-### 4.5 `1.0.0` 与 `0.1.0`
+### 4.6 `1.0.0` 与 `0.1.0`
 
 - `1.0.0`（2026-12-22，提交 `da040ccd`）：`v0.1.0..v1.0.0` 共 3723 个提交完成语言基座重构与正式发行；逐项历史、规格和验证证据保留在 Git、`EVIDENCE.md`、`openspec/changes/*/verification.md` 与 `docs/foundation.md`。核心改革见 §3 R-01..R-06。
 - `0.1.0`（2026-12-06，提交 `3d66672d`）：初始公开版本与发行站点。
@@ -188,6 +197,8 @@ adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine pa
 | 2026-12-26 | `1.0.3` 当前候选 | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format；cargo check/test all-targets；stdlib 4326 passed/1 skipped；tests 52427 passed/3 skipped；examples 49 passed/1 skipped） | `build/fast-check/20261226-193016.log` |
 | 2026-12-26 | `1.0.4` 定向 | Option.Filter + WBC 加载期校验 | `cargo test -p wang-core --lib hybrid::`；`cargo test -p wang-core --test option_combinators`；`cargo test -p wang-cli --test wbc_*`；`wang test tests/OptionCombinators.test.wang [--strict --native]` | hybrid 170/170；core option 2/2；WBC 套件全绿；VM 6/6、native 6/6；native 二进制运行通过 | `crates/wang-core/tests/option_combinators.rs`、`crates/wang-cli/tests/wbc_option_combinators.rs`、`tests/OptionCombinators.test.wang` |
 | 2026-12-26 | `77c0adf8`（1.0.4 代码候选） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56877 passed, 2 skipped, 0 failed`；native `56877 passed, 0 failed, 0 unsupported`；`matched: true`（含 Option.Filter、WBC 精确 safepoint/program 表验证与 eager fallback 修复） | `build/local-ci/kiri/77c0adf8f45150ec37d1a0c09a5b5c84a46dc3c8/wang-kiri-ci-c37723d6073a4d46bf2cf1c1598e540f/result.json` |
+| 2026-12-26 | `1.0.5` 定向 | 载荷枚举窄宽度 + WBC 图像校验 | `cargo test -p wang-core --test payload_enums`；`cargo test -p wang-core --lib hybrid::image::tests`；`cargo test -p wang-cli --test wbc_payload_enum_widths`；`wang test tests/PayloadEnumWidths.test.wang [--strict --native]` | payload_enums 5/5；image 7/7；WBC 宽度对拍 1/1；VM 1/1、native 1/1；`build-bin --vm`/native 输出通过 | `tests/PayloadEnumWidths.test.wang`、`crates/wang-cli/tests/wbc_payload_enum_widths.rs`、`crates/wang-core/tests/payload_enums.rs` |
+| 2026-12-26 | `1.0.5` 当前候选 | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format；cargo check/test all-targets；stdlib 4326 passed/1 skipped；tests 52430 passed/3 skipped；examples 49 passed/1 skipped）；`RuntimeInfo` VM+native 2/2；`check-capability-docs.ps1` 通过 | `build/fast-check/20261226-215407.log` |
 | 2026-12-26 | `1.0.4` 当前候选 | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format；cargo check/test all-targets；stdlib 4326 passed/1 skipped；tests 52429 passed/3 skipped；examples 49 passed/1 skipped）；`RuntimeInfo` VM+native 2/2；`check-capability-docs.ps1` 通过 | `build/fast-check/20261226-204449.log` |
 | 2026-12-26 | `v1.0.4`（`91b3d877`） | Release 工作流 | GitHub Actions `v1.0.4 Release` (`51953233589`) | **成功**：version、Release gates、editors/packages、6 平台构建、Draft Release 全部成功；15 个资产；`SHA256SUMS` 14/14 校验通过；macOS/Kiri 资产实跑 `wang 1.0.4` 与 `Hello.wang` 通过 | `gh release view v1.0.4`；`site/releases.json` |
 | 2026-12-26 | `v1.0.3`（`f203d059`） | Release 工作流 | GitHub Actions `v1.0.3 Release` (`51944729907`) | **成功**：version、Release gates、editors/packages、6 平台构建、Draft Release 全部成功；15 个资产；`SHA256SUMS` 14/14 校验通过；macOS/Kiri 资产实跑 `wang 1.0.3` 与 `Hello.wang` 通过 | `gh release view v1.0.3`；`site/releases.json` |

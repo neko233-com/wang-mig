@@ -6,7 +6,7 @@ Wang ist eine Programmiersprache für Spielclients, Serverdienste und Entwicklun
 
 [wang.neko233.com](https://wang.neko233.com/) · [Veröffentlichungen](https://github.com/neko233-com/wang/releases) · [Beispiele](../../examples/) · [MIT](../../LICENSE)
 
-> **1.0.4** — Diese Nummer bezeichnet den Stand des Quellcodes, nicht unbedingt die neueste Veröffentlichung. Ältere Binärdateien enthalten möglicherweise nicht alle hier gezeigten Skriptfunktionen.
+> **1.0.5** — Diese Nummer bezeichnet den Stand des Quellcodes, nicht unbedingt die neueste Veröffentlichung. Ältere Binärdateien enthalten möglicherweise nicht alle hier gezeigten Skriptfunktionen.
 
 ## Aus dem Quellcode bauen
 

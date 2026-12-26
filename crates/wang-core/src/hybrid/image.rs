@@ -26,6 +26,9 @@ pub enum ImageError {
     AbiVersionMismatch { expected: u32, found: u32 },
     DuplicateType(u32),
     DuplicateMethod(u32),
+    DuplicateExport(String),
+    DuplicateField { owner: u32, name: String },
+    InterfaceMissing { owner: u32, interface: u32 },
     InvalidAlignment(u32),
     LayoutOverflow,
     LayoutHashMismatch(u32),
@@ -414,6 +417,15 @@ impl WangImage {
             if seen.insert(t.id, ()).is_some() {
                 return Err(ImageError::DuplicateType(t.id.0));
             }
+            let mut field_names = std::collections::HashSet::with_capacity(t.fields.len());
+            for field in &t.fields {
+                if !field_names.insert(field.name.as_str()) {
+                    return Err(ImageError::DuplicateField {
+                        owner: t.id.0,
+                        name: field.name.clone(),
+                    });
+                }
+            }
             let actual = layout_hash(&t.name, t.kind, &t.layout, &t.fields);
             if actual != t.layout_hash {
                 return Err(ImageError::LayoutHashMismatch(t.id.0));
@@ -426,6 +438,16 @@ impl WangImage {
                 }
             }
         }
+        for t in &self.types {
+            for interface in &t.interfaces {
+                if !seen.contains_key(interface) {
+                    return Err(ImageError::InterfaceMissing {
+                        owner: t.id.0,
+                        interface: interface.0,
+                    });
+                }
+            }
+        }
         let mut seen_methods = HashMap::with_capacity(self.methods.len());
         for m in &self.methods {
             if seen_methods.insert(m.handle, ()).is_some() {
@@ -435,7 +457,11 @@ impl WangImage {
                 return Err(ImageError::OwnerMissing(m.handle.0));
             }
         }
+        let mut export_names = HashMap::with_capacity(self.exports.len());
         for e in &self.exports {
+            if export_names.insert(e.name.as_str(), ()).is_some() {
+                return Err(ImageError::DuplicateExport(e.name.clone()));
+            }
             let exists = match e.kind {
                 ExportKind::Type => self.types.iter().any(|t| t.id.0 == e.handle),
                 ExportKind::Method => self.methods.iter().any(|m| m.handle.0 == e.handle),
@@ -855,6 +881,28 @@ mod tests {
         let last = bytes.len();
         bytes[last - 1] ^= 0; // no-op to keep length; decode validates too
         assert!(WangImage::decode(&bytes).is_err());
+    }
+
+    #[test]
+    fn duplicate_exports_and_missing_interfaces_are_rejected() {
+        let mut duplicate = sample_image();
+        duplicate.exports.push(duplicate.exports[0].clone());
+        assert_eq!(
+            duplicate.validate(),
+            Err(ImageError::DuplicateExport("Hero.Level".into()))
+        );
+        let mut missing = sample_image();
+        missing.types[0].interfaces.push(TypeHandle(99));
+        assert_eq!(
+            missing.validate(),
+            Err(ImageError::InterfaceMissing { owner: 1, interface: 99 })
+        );
+        let mut duplicate_field = sample_image();
+        duplicate_field.types[0].fields[1].name = duplicate_field.types[0].fields[0].name.clone();
+        assert_eq!(
+            duplicate_field.validate(),
+            Err(ImageError::DuplicateField { owner: 1, name: "id".into() })
+        );
     }
 
     #[test]

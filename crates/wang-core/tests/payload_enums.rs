@@ -134,3 +134,34 @@ fn private_named_payload_types_do_not_cross_module_boundaries() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn narrow_payload_enum_widths_check_ranges_and_reject_other_payloads() {
+    for valid in [
+        "enum E { Empty(), A(int8) } fn main() { let v = E.A(-128); let _n = match (v) { E.A(x) => x as int32, E.Empty() => 0 }; }",
+        "enum E { Empty(), A(int16) } fn main() { let v = E.A(32767); let _n = match (v) { E.A(x) => x as int32, E.Empty() => 0 }; }",
+        "enum E { Empty(), A(uint8) } fn main() { let v = E.A(255); let _n = match (v) { E.A(x) => x as int32, E.Empty() => 0 }; }",
+        "enum E { Empty(), A(uint16) } fn main() { let v = E.A(65535); let _n = match (v) { E.A(x) => x as int32, E.Empty() => 0 }; }",
+    ] {
+        build_sources("main.wang", &[("main.wang".into(), valid.into())])
+            .unwrap_or_else(|errors| panic!("{valid}: {errors:?}"));
+    }
+    for invalid in [
+        "enum E { Empty(), A(int8) } fn main() { let v = E.A(128); }",
+        "enum E { Empty(), A(int8) } fn main() { let v = E.A(-129); }",
+        "enum E { Empty(), A(int16) } fn main() { let v = E.A(32768); }",
+        "enum E { Empty(), A(uint8) } fn main() { let v = E.A(256); }",
+        "enum E { Empty(), A(uint16) } fn main() { let v = E.A(65536); }",
+        "enum E { Empty(), A(int64) } fn main() {}",
+        "enum E { Empty(), A(uint64) } fn main() {}",
+        "enum E { Empty(), A(float32) } fn main() {}",
+        "enum E { Empty(), A(string) } fn main() {}",
+    ] {
+        let diagnostics = build_sources("main.wang", &[("main.wang".into(), invalid.into())])
+            .expect_err("invalid narrow payload enum must be rejected");
+        assert!(diagnostics.iter().any(|d| d.code.as_deref() == Some("E_PAYLOAD_ENUM_DECL")
+            || d.code.as_deref() == Some("E_PAYLOAD_ENUM_VALUE")
+            || d.code.as_deref() == Some("E_PAYLOAD_ENUM_CASE")
+            || d.message.contains("does not fit")), "{invalid}: {diagnostics:?}");
+    }
+}

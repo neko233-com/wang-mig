@@ -714,6 +714,12 @@ pub fn lower_scalar_graph_mapped(
                             0,
                             0,
                         );
+                        emit_narrow_normalize(
+                            &mut code,
+                            dst.index() as u8,
+                            kinds[dst.index()],
+                            payload_tmp as u8,
+                        );
                     }
                     _ => return Err(LowerError::UnsupportedOp("payload extract output")),
                 }

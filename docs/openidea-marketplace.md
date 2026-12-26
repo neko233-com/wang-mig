@@ -19,7 +19,7 @@ Wang 插件 id 为 `neko233-com.wang`，主体在 authors 自己的仓库，适�
 
 1. 公开源码仓库（当前 `https://github.com/neko233-com/wang-openidea`，MIT）且包由该源码构建；
 2. README 说明功能与高风险能力用途——本插件**不需要任何 `network:` / `process:` / `fs` / secrets 权限**（仅编辑内存文档）；
-3. `plugin.toml` 使用 `<publisher>.<name>` 作为 id（`neko233-com.wang`），`categories = ["languages", "linters"]`，版本号与主仓一致（当前 `1.0.4`）；
+3. `plugin.toml` 使用 `<publisher>.<name>` 作为 id（`neko233-com.wang`），`categories = ["languages", "linters"]`，版本号与主仓一致（当前 `1.0.5`）；
 4. 发布者公钥与 GitHub 所有者账号：`publishers/neko233-com.toml`；
 5. 已用发布者私钥签名的 `.oiplugin` 包，随插件仓库 GitHub Release 发布，记录 SHA-256；`plugins/neko233-com.wang.toml` 指向该 Release 资产。
 
@@ -47,19 +47,19 @@ Wang 插件 id 为 `neko233-com.wang`，主体在 authors 自己的仓库，适�
    ```powershell
    pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "<OpenIDEA 安装目录>"
    ```
-   将 `build/editors/1.0.4/openidea/` 暂存目录用 `openidea-plugin` 打包并签名（参数以工具 `--help` 为准），验证：
+   将 `build/editors/1.0.5/openidea/` 暂存目录用 `openidea-plugin` 打包并签名（参数以工具 `--help` 为准），验证：
    ```sh
-   openidea-plugin pack build/editors/1.0.4/openidea --key ~/.config/wang/neko233-com.key --publisher neko233-com
-   openidea-plugin check neko233-com.wang-1.0.4.oiplugin
-   shasum -a 256 neko233-com.wang-1.0.4.oiplugin
+   openidea-plugin pack build/editors/1.0.5/openidea --key ~/.config/wang/neko233-com.key --publisher neko233-com
+   openidea-plugin check neko233-com.wang-1.0.5.oiplugin
+   shasum -a 256 neko233-com.wang-1.0.5.oiplugin
    ```
    注意：`openidea-plugin pack` 需要将 `plugin.toml` 中 `@VERSION@` 替换为实际版本（`editors/build.ps1` 已生成）。签名文件与 `.oiplugin` 都放在仓库外或 Release 附件，构建临时文件不入库。
 5. **发布插件仓库 Release**（GitHub 网页或已登录 `gh`）：
    ```sh
-   git -C ../wang-openidea tag -a v1.0.4 -m "Wang OpenIDEA plugin 1.0.4"
-   git -C ../wang-openidea push origin v1.0.4
-   gh release create v1.0.4 -R neko233-com/wang-openidea \
-     neko233-com.wang-1.0.4.oiplugin --title "Wang OpenIDEA plugin 1.0.4" \
+   git -C ../wang-openidea tag -a v1.0.5 -m "Wang OpenIDEA plugin 1.0.5"
+   git -C ../wang-openidea push origin v1.0.5
+   gh release create v1.0.5 -R neko233-com/wang-openidea \
+     neko233-com.wang-1.0.5.oiplugin --title "Wang OpenIDEA plugin 1.0.5" \
      --notes "OpenIDEA 1.21+; parser diagnostics; no network/process capabilities."
    ```
    记下资产的最终 URL 与 SHA-256（必须与第 4 步一致，上传后可用 `shasum -a 256` 重算）。
@@ -83,8 +83,8 @@ Wang 插件 id 为 `neko233-com.wang`，主体在 authors 自己的仓库，适�
    suggest = ["wang.toml"]
 
    [[versions]]
-   version = "1.0.4"
-   package = "https://github.com/neko233-com/wang-openidea/releases/download/v1.0.4/neko233-com.wang-1.0.4.oiplugin"
+   version = "1.0.5"
+   package = "https://github.com/neko233-com/wang-openidea/releases/download/v1.0.5/neko233-com.wang-1.0.5.oiplugin"
    sha256 = "<上传后的 .oiplugin SHA-256，小写十六进制>"
    ```
 7. **运行注册表校验并提 PR**：

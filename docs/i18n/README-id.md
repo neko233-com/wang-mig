@@ -6,7 +6,7 @@ Wang adalah bahasa pemrograman untuk aplikasi klien gim, layanan server, dan ala
 
 [wang.neko233.com](https://wang.neko233.com/) · [Rilis](https://github.com/neko233-com/wang/releases) · [Contoh](../../examples/) · [MIT](../../LICENSE)
 
-> **1.0.4** — Ini versi kode sumber, bukan pengumuman rilis. Berkas biner lama mungkin belum mendukung semua perintah skrip di halaman ini.
+> **1.0.5** — Ini versi kode sumber, bukan pengumuman rilis. Berkas biner lama mungkin belum mendukung semua perintah skrip di halaman ini.
 
 ## Membangun dari kode sumber
 

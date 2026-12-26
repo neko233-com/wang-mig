@@ -30,13 +30,16 @@ fn existing_checked_calls_and_matches_use_one_closed_typed_named_case() {
         };
         assert_eq!(case.owner_module(), owner);
         let (index, ty) = match case.lane() {
-            PayloadLane::Unit => (0, None),
-            PayloadLane::Bool => (1, Some(Type::Bool)),
-            PayloadLane::Int32 => (2, Some(Type::Int(IntTy::I32))),
-            PayloadLane::UInt32 => (3, Some(Type::UInt(UIntTy::U32))),
+            PayloadLane::Unit => (Some(0), None),
+            PayloadLane::Bool => (Some(1), Some(Type::Bool)),
+            PayloadLane::Int32 => (Some(2), Some(Type::Int(IntTy::I32))),
+            PayloadLane::UInt32 => (Some(3), Some(Type::UInt(UIntTy::U32))),
+            other => (None, other.ty()),
         };
         assert_eq!(case.lane().ty(), ty);
-        track[index] = true;
+        if let Some(index) = index {
+            track[index] = true;
+        }
     }
     assert_eq!(constructed, [true; 4]);
     assert_eq!(matched, [true; 4]);
@@ -76,7 +79,7 @@ fn new_lanes_do_not_relax_declarations_nominal_matching_or_unguarded_coverage() 
     for decl in [
         "enum Wider { Pending(), Sample(uint64) }",
         "enum Floating { Pending(), Sample(float32) }",
-        "enum Narrow { Pending(), Sample(uint16) }",
+        "enum Textual { Pending(), Sample(string) }",
         "enum Nested { Pending(), Sample(Option<bool>) }",
         "enum Mixed { Pending = 2, Sample(bool) }",
         "enum NoUnit { Left(bool), Right(uint32) }",

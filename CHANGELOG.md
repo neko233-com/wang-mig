@@ -4,6 +4,26 @@
 
 机器读取请使用 `wang changelog --json`（`wang-changelog/1`）。破坏性变化会明确标注迁移方式；未完成的计划项不会写成已发布能力。
 
+## [1.0.5] - 2026-12-26
+
+### Release
+- 补丁候选：本地 `fast-check -Batch` 与 Kiri Stable 通过后按发布流程打 `v1.0.5` 标签；六平台资产与发布结果在发布后回填本节。
+
+### Added
+- 命名载荷枚举新增 `int8` / `int16` / `uint8` / `uint16` 标量载荷（与既有 `bool`/`int32`/`uint32` 并列）：构造按精确类型与位宽检查，匹配绑定恢复有符号/无符号值；VM、WBC 与 native AOT 结果一致，`int64`/`uint64`/浮点/字符串仍检查期拒绝。
+
+### Fixed
+- 修复 WBC `PayloadExtract` 对窄有符号/无符号载荷未做归一化的问题，窄 lane 在 WBC 与 VM/AOT 现在得到相同的符号/零扩展结果。
+- WBC `WangImage::validate` 拒绝重复导出名、重复类型字段名与指向缺失类型的接口引用，避免后写导出覆盖或悬空元数据。
+
+### Changed
+- 版本号同步为 `1.0.5`（Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README/安装文档/i18n/OpenIDEA 指引与语言参考），重建 Win64 `runtime-types-x64-windows.obj`。
+- 新增 `tests/PayloadEnumWidths.test.wang`、`crates/wang-cli/tests/wbc_payload_enum_widths.rs`、payload enum 窄宽度正反例测试与 OpenSpec `payload-enum-widths-and-wbc-image-validation`。
+
+### Audits
+- `wang test tests/PayloadEnumWidths.test.wang`: VM 1/1；`--strict --native`: 1/1；`wbc_payload_enum_widths`: 1/1；`build-bin --vm` 与 native 可执行文件均输出 `payload enum widths passed`。
+- `cargo test -p wang-core --test payload_enums`: 5/5；`cargo test -p wang-core --lib hybrid::image::tests`: 7/7；`cargo test -p wang-core --lib`: 486 passed, 0 failed, 3 ignored。
+
 ## [1.0.4] - 2026-12-26
 
 ### Release

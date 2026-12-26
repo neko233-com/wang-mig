@@ -143,7 +143,7 @@ use crate::hybrid::bytecode::{
 use crate::checker::Res;
 use crate::ir::{
     Call, CallTarget, ConstructorPlan, DynamicFixedFieldIndex, FixedFieldIndex, Inputs, Jump,
-    LoopId, MatchPlan, PatternIndex, PatternLength, PatternPlan, PayloadLane, Place, RangeBounds,
+    LoopId, MatchPlan, PatternIndex, PatternLength, PatternPlan, Place, RangeBounds,
     ResultSuccess, SequencePlan, Statement, Store, StoreValue, ValueFieldKind,
 };
 use std::collections::HashMap;
@@ -2961,29 +2961,12 @@ impl Lower<'_> {
                 let ExprKind::Call { args, .. } = &expr.kind else {
                     return None;
                 };
-                let input = match (case.lane(), args.as_slice()) {
-                    (PayloadLane::Unit, []) => None,
-                    (PayloadLane::Bool, [arg]) => {
+                let input = match (case.lane().ty(), args.as_slice()) {
+                    (None, []) => None,
+                    (Some(payload_ty), [arg]) => {
+                        let expected = Kind::of(&payload_ty)?;
                         let reg = self.expr(arg)?;
-                        if self.kinds[reg.index()] != Kind::Bool {
-                            return None;
-                        }
-                        Some(reg)
-                    }
-                    (PayloadLane::Int32, [arg]) => {
-                        let reg = self.expr(arg)?;
-                        if self.kinds[reg.index()]
-                            != Kind::Integer(Integer::Signed(IntTy::I32))
-                        {
-                            return None;
-                        }
-                        Some(reg)
-                    }
-                    (PayloadLane::UInt32, [arg]) => {
-                        let reg = self.expr(arg)?;
-                        if self.kinds[reg.index()]
-                            != Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U32))
-                        {
+                        if self.kinds[reg.index()] != expected {
                             return None;
                         }
                         Some(reg)

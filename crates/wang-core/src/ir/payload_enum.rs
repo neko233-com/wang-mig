@@ -10,7 +10,11 @@ use crate::Value;
 pub enum PayloadLane {
     Unit,
     Bool,
+    Int8,
+    Int16,
     Int32,
+    UInt8,
+    UInt16,
     UInt32,
 }
 
@@ -19,7 +23,11 @@ impl PayloadLane {
         match self {
             Self::Unit => None,
             Self::Bool => Some(SumPayload::Bool),
+            Self::Int8 => Some(SumPayload::Signed(SumWidth::W8)),
+            Self::Int16 => Some(SumPayload::Signed(SumWidth::W16)),
             Self::Int32 => Some(SumPayload::Signed(SumWidth::W32)),
+            Self::UInt8 => Some(SumPayload::Unsigned(SumWidth::W8)),
+            Self::UInt16 => Some(SumPayload::Unsigned(SumWidth::W16)),
             Self::UInt32 => Some(SumPayload::Unsigned(SumWidth::W32)),
         }
     }
@@ -92,7 +100,11 @@ impl PayloadCase {
         let lane = match (self.lane, payload) {
             (PayloadLane::Unit, None) => 0,
             (PayloadLane::Bool, Some(Value::Bool(value))) => u64::from(value),
+            (PayloadLane::Int8, Some(Value::Int(value))) => u64::from(i8::try_from(value).ok()? as u8),
+            (PayloadLane::Int16, Some(Value::Int(value))) => u64::from(i16::try_from(value).ok()? as u16),
             (PayloadLane::Int32, Some(Value::Int(value))) => u64::from(i32::try_from(value).ok()? as u32),
+            (PayloadLane::UInt8, Some(Value::UInt(value))) => u64::from(u8::try_from(value).ok()?),
+            (PayloadLane::UInt16, Some(Value::UInt(value))) => u64::from(u16::try_from(value).ok()?),
             (PayloadLane::UInt32, Some(Value::UInt(value))) => u64::from(u32::try_from(value).ok()?),
             _ => return None,
         };
@@ -118,8 +130,10 @@ impl PayloadCase {
         Some(match self.lane {
             PayloadLane::Unit => return None,
             PayloadLane::Bool => Value::Bool(bits != 0),
-            PayloadLane::Int32 => Value::Int(i64::from(bits as i32)),
-            PayloadLane::UInt32 => Value::UInt(bits),
+            PayloadLane::Int8 => Value::Int(i64::from(bits as u8 as i8)),
+            PayloadLane::Int16 => Value::Int(i64::from(bits as u16 as i16)),
+            PayloadLane::Int32 => Value::Int(i64::from(bits as u32 as i32)),
+            PayloadLane::UInt8 | PayloadLane::UInt16 | PayloadLane::UInt32 => Value::UInt(bits),
         })
     }
 }

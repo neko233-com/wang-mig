@@ -707,6 +707,29 @@ fn bit(reg: Reg) -> Mask {
     mask
 }
 
+/// Lane mask for a checked named-enum payload scalar.
+fn payload_lane_bits(kind: Kind) -> Option<u32> {
+    match kind {
+        Kind::Bool => Some(1),
+        Kind::Integer(Integer::Signed(IntTy::I8 | IntTy::I16 | IntTy::I32))
+        | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U8 | crate::types::UIntTy::U16 | crate::types::UIntTy::U32)) => {
+            Some(kind.integer()?.bits())
+        }
+        _ => None,
+    }
+}
+
+fn payload_lane_mask(bits: u32) -> Option<i64> {
+    match bits {
+        1 | 8 | 16 | 32 => Some(((1u64 << bits) - 1) as i64),
+        _ => None,
+    }
+}
+
+fn payload_tag_mask(bits: u32) -> Option<i64> {
+    Some(!payload_lane_mask(bits)?)
+}
+
 fn kind_compatible(actual: Kind, expected: Kind) -> bool {
     actual == expected
         || matches!(
@@ -1012,8 +1035,6 @@ impl Program {
                 ..
             } => {
                 let unit_mask = -1i64;
-                let bool_mask = !1i64;
-                let wide_mask = (!0xffff_ffffu64) as i64;
                 if kind(dst)? != Kind::PayloadEnum
                     || tag_word <= 0
                     || (tag_word & mask) != tag_word
@@ -1026,15 +1047,8 @@ impl Program {
                     None if mask == unit_mask => {}
                     Some(input) => {
                         let lane = read(input)?;
-                        let expected = match lane {
-                            Kind::Bool => bool_mask,
-                            Kind::Integer(Integer::Signed(IntTy::I32))
-                            | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U32)) => {
-                                wide_mask
-                            }
-                            _ => return None,
-                        };
-                        if mask != expected {
+                        let bits = payload_lane_bits(lane)?;
+                        if mask != payload_tag_mask(bits)? {
                             return None;
                         }
                     }
@@ -1050,15 +1064,17 @@ impl Program {
                 ..
             } => {
                 let unit_mask = -1i64;
-                let bool_mask = !1i64;
-                let wide_mask = (!0xffff_ffffu64) as i64;
+                let valid_mask = mask == unit_mask
+                    || [1u32, 8, 16, 32]
+                        .into_iter()
+                        .any(|bits| payload_tag_mask(bits) == Some(mask));
                 if kind(dst)? != Kind::Bool
                     || read(input)? != Kind::PayloadEnum
                     || tag_word <= 0
                     || (tag_word & mask) != tag_word
                     || (tag_word & 0xffff_ffff) != 0
                     || tag_word >> 32 > 16
-                    || !matches!(mask, m if m == unit_mask || m == bool_mask || m == wide_mask)
+                    || !valid_mask
                 {
                     return None;
                 }
@@ -1073,15 +1089,8 @@ impl Program {
                 if read(input)? != Kind::PayloadEnum {
                     return None;
                 }
-                let expected = match kind(dst)? {
-                    Kind::Bool => 1,
-                    Kind::Integer(Integer::Signed(IntTy::I32))
-                    | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U32)) => {
-                        u32::MAX as i64
-                    }
-                    _ => return None,
-                };
-                if mask != expected {
+                let bits = payload_lane_bits(kind(dst)?)?;
+                if mask != payload_lane_mask(bits)? {
                     return None;
                 }
                 Some(dst)

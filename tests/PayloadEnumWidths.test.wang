@@ -1,0 +1,39 @@
+// 命名载荷枚举窄/宽标量载荷：int8/int16/int32 与 uint8/uint16/uint32。
+enum EnumBits {
+    Empty(),
+    Signed8(int8),
+    Signed16(int16),
+    Signed32(int32),
+    Unsigned8(uint8),
+    Unsigned16(uint16),
+    Unsigned32(uint32),
+}
+
+fn s8() -> int32 {
+    return match (EnumBits.Signed8(-128)) {
+        EnumBits.Signed8(v) => v as int32,
+        _ => 1,
+    };
+}
+
+fn read_all() -> int32 {
+    var checks: int32 = 0;
+    if (match (EnumBits.Signed8(-128)) { EnumBits.Signed8(v) => v as int32, _ => 1 } == -128) { checks += 1; }
+    if (match (EnumBits.Signed16(-32768)) { EnumBits.Signed16(v) => v as int32, _ => 1 } == -32768) { checks += 1; }
+    if (match (EnumBits.Signed32(-2147483648)) { EnumBits.Signed32(v) => v, _ => 1 } == -2147483648) { checks += 1; }
+    if (match (EnumBits.Unsigned8(255)) { EnumBits.Unsigned8(v) => v as int32, _ => -1 } == 255) { checks += 1; }
+    if (match (EnumBits.Unsigned16(65535)) { EnumBits.Unsigned16(v) => v as int32, _ => -1 } == 65535) { checks += 1; }
+    if (match (EnumBits.Unsigned32(4294967295)) { EnumBits.Unsigned32(v) => v == 4294967295, _ => false }) { checks += 1; }
+    return checks;
+}
+
+@Test
+fn all_declared_widths_roundtrip() {
+    AssertEq(s8(), -128);
+    AssertEq(read_all(), 6);
+}
+
+fn main() {
+    all_declared_widths_roundtrip();
+    Io.Println("payload enum widths passed");
+}
