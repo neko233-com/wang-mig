@@ -58,7 +58,10 @@ fn ownership_examples_match_vm_and_wbc() {
                     .find_map(|field| field.strip_prefix("main_count="))
                     .and_then(|value| value.parse::<i64>().ok())
                     .expect("arc bench prints numeric main_count");
-                assert!((1..=16).contains(&count), "{backend}: main_count={count}");
+                // Receivers can observe the count before all worker frames
+                // drop their captured/last local Arc clones; the upper bound
+                // covers every in-flight clone (8 * 1000 + 8 captures + base).
+                assert!((1..=8009).contains(&count), "{backend}: main_count={count}");
                 assert!(
                     text.split_whitespace().any(|field| {
                         field

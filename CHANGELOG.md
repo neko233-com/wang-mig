@@ -14,6 +14,7 @@
 
 ### Fixed
 - 修复 WBC `PayloadExtract` 对窄有符号/无符号载荷未做归一化的问题，窄 lane 在 WBC 与 VM/AOT 现在得到相同的符号/零扩展结果。
+- 修复 `wbc_ownership` 对 OwnershipArc 并发读 `main_count` 的过窄上限（1..=16）：调度较慢时未退出 worker 仍持有最多 8016 个在途 clone，现按确定字段与 1..=8009 范围校验，保留非确定性边界的原意。
 - WBC `WangImage::validate` 拒绝重复导出名、重复类型字段名与指向缺失类型的接口引用，避免后写导出覆盖或悬空元数据。
 
 ### Changed
