@@ -3241,6 +3241,43 @@ fn main() {}\n";
     }
 
     #[test]
+    fn lowers_value_struct_float32_fields_and_printing_in_wbc() {
+        let source = "struct Vector3 {\n\
+    x: float32;\n\
+    y: float32;\n\
+    z: float32;\n\
+}\n\
+fn translated(v: Vector3) -> Vector3 {\n\
+    return new Vector3 { x: v.x + 1.0, y: v.y, z: v.z };\n\
+}\n\
+pub fn value_float32_run() -> int32 {\n\
+    let original = new Vector3 { x: 1.0, y: 2.0, z: 3.0 };\n\
+    let moved = translated(original);\n\
+    Io.Println(original.x);\n\
+    Io.Println(moved.x);\n\
+    return 1;\n\
+}\n\
+fn main() {}\n";
+        let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let (_lib, bytes, report) = build_lib2_project(project, "demo").unwrap();
+        for key in ["m0::translated", "m0::value_float32_run"] {
+            assert!(
+                report.lowered.contains(&key.to_string()),
+                "missing {key}; aot_only={:?}",
+                report.aot_only
+            );
+        }
+        let mut registry = crate::hybrid::vm::HybridRegistry::new();
+        registry.load(&bytes).unwrap();
+        let name = registry
+            .export_names()
+            .into_iter()
+            .find(|n| n.ends_with(".value_float32_run"))
+            .unwrap();
+        assert_eq!(registry.call_export(&name, &[]).unwrap(), Value::I32(1));
+    }
+
+    #[test]
     fn lowers_unannotated_mutable_integer_locals_and_compound_assignments() {
         let source = "pub fn mutable_local() -> int32 {\n\
     var i = 0;\n\
