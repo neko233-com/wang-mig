@@ -93,11 +93,13 @@ WBC 不能只覆盖算术循环。达到 Tour 和真实游戏逻辑至少需要�
 
 1. [已实现] `wang build-lib --target ios|android` 生成 WBC `wanglib/1` 容器（`WANGWBC1`），不嵌入源码型 VM 归档；移动目标通过 `ExecutionContract::require_strict_wbc` 拒绝不完整 lowering。
 2. [已实现] `wang_host_run[_watch]`、`wang run`、`WbcArchiveWatch`、`wang-embed`、`wang-host` 会话与 `build-bin --backend vm` 全部从 WBC 容器/程序段加载；旧 `WANGLIB\x01/\x02` 在生产入口安装前拒绝。
-3. [部分] Tour 与 VM 测试语料在 WBC 下有部分夹具/测试覆盖；全量 Tour/VM 语料与输出、异常、堆栈、取消、热更对拍仍受 lowering 覆盖缺口阻塞，不能宣称全量通过。
+3. [部分] `examples/*.wang` 全部 67 个示例通过 `build-bin --backend vm` 完整 lowering（`wbc_examples_corpus` 回归）；Net/Http/WebSocket、`Sys.*` 标量返回、Mock、Rc/Arc/Arena、窄化全局与浮点数组字面量、作用域寄存器回收均由 VM/WBC 差分夹具覆盖；加载期同时校验 safepoint 栈图（帧宽、Ref/标量槽与方法类型格一致）。全量 Tour/VM 语料的输出、异常、堆栈、取消、热更对拍仍在持续补齐，不能宣称全量通过。
 4. [部分] class、集合、字符串、JSON/YAML、async/Task、模块策略已有部分 lowering/运行时用例；WBC 归档已通过 section 9 携带 required capability 元数据、通过 section 10 携带构建 profile 策略快照，并在 VM/Embed 安装前按宿主策略与归档策略校验；WBC extern 回调绑定、`wang-host` 路径式 C ABI `with_modules` 与 C 会话 ABI `wang_host_session_create_with_modules` 模块 allow-list 准入已落地；静态路径清单（section 12）与宿主 manifest `host_policy` 预安装检查已落地（`HostPolicy`、`wang_host_run_with_policy`、`wang_host_session_create_with_policy`；见 `module-gating` M7、`hot-reload-modules` R14）。
 5. [已实现本地验收] iOS Simulator、Android Emulator/APK/JNI、Kiri Linux/Windows 验证已覆盖；物理设备与 Google Play 签名/政策不作为 1.0.0 门禁，具备时仅作额外加固。
 6. [待补] 包体、启动耗时、解释执行吞吐、AOT 命中率和内存占用的改前后基准；内存生命周期/并发硬化仍按 `ownership-memory`/`gc-memory` 跟踪。
 7. [已实现] 旧 `WANGLIB\x01/\x02` 编解码、CLI `--format`/旧分支与旧源码归档测试夹具已物理删除；内部和集成测试夹具直接构造 `WANGWBC1`（并保留旧魔数拒绝用例）。
+
+加载期验证补充：`build.rs` 为每个 lowered 方法生成精确 safepoint 栈图（所有调用/内建/抛出一致性点），`LoadedLib::from_image` 在安装前核对栈图版本、pc、帧宽及 Ref/标量槽类型。
 
 已实现的补充范围：`hybrid::update` 提供签名 WBC 更新 admission（Ed25519 封套、目标/ABI 精确匹配、严格完整 WBC、禁止 native slab、security epoch 防回滚与原子 rollback store；feature `publisher-archives` 夹具）；`TrustProvider` 多 key 受众绑定与轮换、`FileRollbackStore` fsync 持久化、`ProtectedUpdateSession` 原子验证/预检/提交/安装已落地；平台签收以本机/Kiri/模拟器可复现证据为准；物理设备与商店签名非门禁。
 
