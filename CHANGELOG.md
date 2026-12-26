@@ -7,7 +7,8 @@
 ## [1.0.3] - 2026-12-26
 
 ### Release
-- Kiri Stable 在 `1bed9f49` 通过：VM 串行/并行 `56875 passed, 2 skipped, 0 failed`；native `56875 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/1bed9f4918f39b9119c87e495dc7c1679ebcc4b8/.../result.json`）。六平台资产、SHA256SUMS 与发布结果待 Release 工作流后回填。
+- 已发布 `v1.0.3`（提交 `f203d059`）：Release 工作流 `51944729907` 全部成功（version、Release gates、editors/packages、6 平台构建、Draft Release）；15 个资产，`SHA256SUMS` 14/14 校验通过；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.3`/`Hello.wang` 通过；`site/releases.json` 已同步。
+- Kiri Stable 在 `1bed9f49` 通过：VM 串行/并行 `56875 passed, 2 skipped, 0 failed`；native `56875 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/1bed9f4918f39b9119c87e495dc7c1679ebcc4b8/.../result.json`）。
 
 ### Added
 - `Option.IsSome` / `Option.IsNone` / `Option.UnwrapOr` 与命名同步函数回调组合子 `Option.Map` / `Option.AndThen` / `Option.OrElse`：仅支持既有内联标量载荷，`None`/`Some` 路径按语义短路回调，不引入堆包装；VM、WBC 与 native AOT 共享同一受检 IR，非法操作数或回调布局在检查期拒绝。
