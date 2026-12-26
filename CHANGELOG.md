@@ -7,7 +7,7 @@
 ## [1.0.4] - 2026-12-26
 
 ### Release
-- 补丁候选：本地 `fast-check -Batch` 与 Kiri Stable 通过后按发布流程打 `v1.0.4` 标签；六平台资产、SHA256SUMS 与发布结果在发布后回填本节。
+- Kiri Stable 在 `77c0adf8` 通过：VM 串行/并行 `56877 passed, 2 skipped, 0 failed`；native `56877 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/77c0adf8f45150ec37d1a0c09a5b5c84a46dc3c8/.../result.json`）。六平台资产与发布结果待 Release 工作流后回填。
 
 ### Added
 - 新增标量 `Option.Filter(value, predicate)`：仅 `Some` 调用具名同步 `bool` 谓词，真保留原 `Some`、假返回 `None`，`None` 不调用回调；VM/WBC/native AOT 结果一致，错误操作数/回调返回类型在检查期拒绝。
