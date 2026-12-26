@@ -67,7 +67,7 @@ commit = "..."
 git 依赖 MUST 落到本地缓存：根目录取环境变量 `WANG_HOME`，缺省 `%USERPROFILE%\.wang`（回退 `$HOME/.wang`）；子目录 `pkg/<git 名>-<tag|head>`，git 名去除 `.git` 与协议前缀并把 `/ : \ @` 替换为 `-`；克隆命令 MUST 以隔离配置执行 `git clone --depth 1 --template= --no-recurse-submodules [--branch <tag|branch>] <git> <target>`，并关闭提示、重定向与 lazy fetch。获取入口 MUST 在启动 Git 前按进程策略准入传输：`https://` 默认允许，`file://` 需显式允许 `file`，其他协议以 `E_GIT_TRANSPORT` 拒绝；策略排除 HTTPS 或本地来源时同样拒绝。
 
 - 依据：`crates/wang-core/src/manifest.rs`（`wang_home`、`package_cache_dir`、`resolve_dependency` 的 `Command::new("git")`）
-- 约束：缓存目标含 `.git` 时直接复用，不再克隆（离线复用不受传输准入影响）；克隆失败 MUST 报 `git clone <git> failed: <stderr>`；缓存目录名不含 commit，版本固定由 lock 的 `commit` 承担（见 R8）。证据：`manifest::git_isolation_tests::git_transport_admission_matches_policy`、`git_isolation_tests::transport_git_hardens_env_and_args`、`wang-cli/tests/git_package_unix.rs`。
+- 约束：缓存目标含 `.git` 时直接复用，不再克隆（离线复用不受传输准入影响）；克隆失败 MUST 报 `git clone <git> failed: <stderr>`；缓存目录名不含 commit，版本固定由 lock 的 `commit` 承担（见 R8）。证据：`manifest::git_isolation_tests::git_transport_admission_matches_policy`、`git_isolation_tests::transport_git_hardens_env_and_args`、`wang-cli/tests/git_package_unix.rs`、`wang-cli/tests/git_https_fixture.rs`（loopback TLS/smart-HTTP 首装与 `--update`，证书拒绝与 `GIT_SSL_NO_VERIFY` 清除）。
 
 #### Scenario: R4-cache 场景
 - **Given** `mylib = { git = "https://github.com/neko233-com/mylib", tag = "v0.1.0" }`，**When** 首次 `wang get`，**Then** 缓存落在 `$WANG_HOME/pkg/github.com-neko233-com-mylib-v0.1.0`，克隆深度为 1。

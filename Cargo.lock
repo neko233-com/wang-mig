@@ -2081,6 +2081,7 @@ dependencies = [
  "clap",
  "flate2",
  "object",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",

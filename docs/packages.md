@@ -235,6 +235,7 @@ commit = "..."
 
 - 旧根包获取流程执行浅克隆：`git clone --depth 1 --template= --no-recurse-submodules`，带 tag/branch 时追加 `--branch <ref>`。浅克隆限制历史深度，不限制下载或磁盘用量；显式子包首装见 §1.4。
 - 获取、显式更新与锁定提交补齐统一隔离 Git 全局/系统配置与仓库定位变量，禁用 hooks/fsmonitor、终端提示、重定向与 lazy fetch，并清除 `GIT_SSL_NO_VERIFY`/askpass 环境。传输策略显式设置 `GIT_ALLOW_PROTOCOL`：`https://` 默认允许，`file://` 仅在进程策略显式允许 `file` 时允许；其他协议、策略排除的 HTTPS 或未获准的本地 `file://` 在启动 Git 前以 `E_GIT_TRANSPORT` 拒绝。缓存已存在的离线复用不受该准入影响。
+- 真实 TLS 传输本地夹具（`wang-cli/tests/git_https_fixture.rs`）：私有 CA 签发 `127.0.0.1` 服务端证书，经 loopback 上 `git http-backend` 验证空缓存首次 HTTPS 安装、缺少 CA 与继承 `GIT_SSL_NO_VERIFY` 时证书校验拒绝、受信 CA 安装后离线运行以及 `--update` 前进。夹具证明 TLS 准入/证书校验与 smart-HTTP 路径，不代表公网可用性、私有源凭据认证或版本区间求解已关闭。
 - 普通解析优先复用已有 `.git` 缓存；缺少指定提交时可能需要获取。显式 `--update` 总是要求来源可读。
 - `path` 依赖不进缓存，直接 canonicalize 本地路径。
 
