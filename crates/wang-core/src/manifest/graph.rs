@@ -614,8 +614,7 @@ pub(super) fn collect(project: &Project, update: bool) -> Result<Vec<PathBuf>, S
         if installed_only {
             write_member_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &text, None)?;
         } else {
-            std::fs::write(project.root.join("wang.lock"), text)
-                .map_err(|e| format!("cannot write wang.lock: {e}"))?;
+            write_root_lock(root, before.as_ref().map(|(_, text)| text.as_bytes()), &text)?;
         }
     }
     Ok(walk.packages)
@@ -701,6 +700,84 @@ fn verify_install_manifest(root: &Path, prior: &[u8]) -> Result<(), String> {
         return Err("E_GIT_INSTALL_LOCK: application manifest changed while installing".into());
     }
     Ok(())
+}
+
+fn write_root_lock(root: &Path, prior: Option<&[u8]>, contents: &str) -> Result<(), String> {
+    use std::io::{ErrorKind, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    let output = root.join("wang.lock");
+    let unchanged = || -> Result<(), String> {
+        let now = std::fs::read(&output);
+        let matches = match (now, prior) {
+            (Ok(now), Some(before)) => now.as_slice() == before,
+            (Err(error), None) => error.kind() == ErrorKind::NotFound,
+            _ => false,
+        };
+        if !matches {
+            return Err("E_GIT_PACKAGE_LOCK: application lock changed while resolving".into());
+        }
+        Ok(())
+    };
+    unchanged()?;
+    for _ in 0..16 {
+        let leaf = format!(".wang-lock-stage-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let stage = root.join(leaf);
+        let mut file = match std::fs::File::create_new(&stage) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create application lock stage: {error}")),
+        };
+        let written = file.write_all(contents.as_bytes()).and_then(|()| file.sync_all());
+        drop(file);
+        let result = written
+            .map_err(|e| format!("cannot write application lock stage: {e}"))
+            .and_then(|()| unchanged())
+            .and_then(|()| std::fs::rename(&stage, &output).map_err(|e| format!("cannot publish wang.lock: {e}")));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&stage);
+        }
+        result?;
+        #[cfg(unix)]
+        if let Ok(dir) = std::fs::File::open(root) {
+            let _ = dir.sync_all();
+        }
+        return Ok(());
+    }
+    Err("cannot reserve an owned application lock stage".into())
+}
+
+#[cfg(test)]
+mod root_lock_tests {
+    use super::*;
+
+    #[test]
+    fn root_lock_publish_is_atomic_and_preserves_concurrent_bytes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "wang-root-lock-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("wang.lock");
+        std::fs::write(&lock, b"old").unwrap();
+        write_root_lock(&dir, Some(b"old"), "version = 2\n").unwrap();
+        assert_eq!(std::fs::read(&lock).unwrap(), b"version = 2\n");
+        let rejected = write_root_lock(&dir, Some(b"old"), "version = 2\n# stale\n").unwrap_err();
+        assert!(rejected.contains("E_GIT_PACKAGE_LOCK"), "{rejected}");
+        assert_eq!(std::fs::read(&lock).unwrap(), b"version = 2\n");
+        std::fs::remove_file(&lock).unwrap();
+        write_root_lock(&dir, None, "version = 2\n").unwrap();
+        assert_eq!(std::fs::read(&lock).unwrap(), b"version = 2\n");
+        assert!(!std::fs::read_dir(&dir)
+            .unwrap()
+            .any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".wang-lock-stage-")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 fn write_member_lock(
