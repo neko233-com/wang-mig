@@ -810,6 +810,50 @@ fn main() {
 }
 
 #[test]
+fn immutable_named_function_aliases_are_callable_and_passable() {
+    let source = r#"
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn main() {
+    let f = is_even;
+    Io.Println(f(4));
+    let g = f;
+    Io.Println(g(3));
+    let xs: List<int> = List.New();
+    xs.Push(2);
+    xs.Push(4);
+    Io.Println(xs.Where(f).Len());
+}
+"#;
+    let (code, out) = run_source(source);
+    assert_eq!(code, 0);
+    assert_eq!(out, "true\nfalse\n2\n");
+}
+
+#[test]
+fn mutable_or_shadowed_alias_does_not_gain_function_call_provenance() {
+    let source = r#"
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn main() {
+    var f = is_even;
+    Io.Println(f(4));
+}
+"#;
+    let files = vec![("main.wang".to_string(), source.to_string())];
+    let error = build_sources("main.wang", &files).expect_err("mutable alias must not be callable");
+    assert!(
+        error.iter().any(|diagnostic| diagnostic.message.contains("unknown function `f`")
+            || diagnostic.message.contains("not callable")),
+        "{error:?}"
+    );
+}
+
+#[test]
 fn linq_requires_a_function_reference() {
     let source = r#"
 fn main() {

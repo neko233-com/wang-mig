@@ -101,3 +101,46 @@ fn repeated_scoped_bindings_narrow_globals_and_float_literals_match_vm_and_wbc()
     assert!(wbc.status.success(), "{wbc:?}");
     assert_eq!(String::from_utf8_lossy(&wbc.stdout), expected);
 }
+
+#[test]
+fn immutable_function_alias_matches_vm_wbc_and_native() {
+    let scratch = Scratch::new();
+    let source = r#"
+fn is_even(n: int) -> bool {
+    return n % 2 == 0;
+}
+fn main() {
+    let f = is_even;
+    Io.Println(f(4));
+    let g = f;
+    Io.Println(g(3));
+    let xs: List<int> = List.New();
+    xs.Push(2);
+    xs.Push(4);
+    Io.Println(xs.Where(f).Len());
+}
+"#;
+    fs::write(scratch.0.join("main.wang"), source).unwrap();
+    let expected = b"true\nfalse\n2\n";
+    let vm = cli(&scratch.0, &["run", "main.wang"]);
+    assert!(vm.status.success(), "{vm:?}");
+    assert_eq!(vm.stdout, expected);
+    support::wbc_archive(&scratch.0, "main.wang", "alias.wanglib");
+    let wbc = cli(&scratch.0, &["run", "alias.wanglib"]);
+    assert!(wbc.status.success(), "{wbc:?}");
+    assert_eq!(wbc.stdout, expected);
+    if cfg!(all(target_arch = "x86_64", any(windows, all(target_os = "linux", target_env = "musl")))) {
+        let build = cli(
+            &scratch.0,
+            &["build-bin", "main.wang", "--backend", "native", "--no-plugins", "-o", "native"],
+        );
+        assert!(build.status.success(), "{build:?}");
+        let exe = scratch
+            .0
+            .join("native")
+            .join(format!("main{}", std::env::consts::EXE_SUFFIX));
+        let native = Command::new(exe).current_dir(&scratch.0).output().unwrap();
+        assert!(native.status.success(), "{native:?}");
+        assert_eq!(native.stdout, expected);
+    }
+}

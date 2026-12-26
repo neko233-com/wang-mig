@@ -3945,6 +3945,10 @@ impl<'a> AotCompiler<'a> {
                         let ct = cl_type(&ty)?.ok_or("void global")?;
                         Ok(builder.ins().load(ct.ir(), MemFlagsData::trusted(), address, 0))
                     }
+                    // Named function references are compile-time provenance:
+                    // direct calls and query callbacks resolve by name, so an
+                    // immutable alias binding carries a non-dereferenced handle.
+                    Some(Res::FnRef { .. }) => Ok(builder.ins().iconst(types::I64, 0)),
                     _ => Err(format!("AOT cannot resolve variable `{}`", name)),
                 }
             }

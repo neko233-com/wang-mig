@@ -114,6 +114,7 @@ impl Checker {
                 class_constructor: None,
                 async_view_origin: None,
                 view_origin: None,
+                fn_ref: None,
             },
         );
         self.packed_declarations += 1;

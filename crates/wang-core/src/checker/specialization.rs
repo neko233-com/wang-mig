@@ -70,8 +70,8 @@ impl ScalarSpecialization {
         self.checking_template = None;
     }
 
-    pub(super) fn checking_symbolic_integer_add(&self) -> bool {
-        self.checking_template == Some(ScalarDomain::IntegerAdd)
+    pub(super) fn checking_symbolic_integer_arithmetic(&self) -> bool {
+        self.checking_template == Some(ScalarDomain::IntegerArithmetic)
     }
 }
 
@@ -104,7 +104,7 @@ impl TemplateResult {
 enum ScalarDomain {
     Scalar,
     ScalarOrString,
-    IntegerAdd,
+    IntegerArithmetic,
 }
 
 impl ScalarDomain {
@@ -112,7 +112,7 @@ impl ScalarDomain {
         match self {
             Self::Scalar => scalar(ty),
             Self::ScalarOrString => scalar(ty) || *ty == Type::Str,
-            Self::IntegerAdd => matches!(ty, Type::Int(_) | Type::UInt(_)),
+            Self::IntegerArithmetic => matches!(ty, Type::Int(_) | Type::UInt(_)),
         }
     }
 
@@ -120,7 +120,7 @@ impl ScalarDomain {
         match self {
             Self::Scalar => "concrete bool, integer or float type",
             Self::ScalarOrString => "concrete bool, integer, float or string type",
-            Self::IntegerAdd => "concrete signed or unsigned integer type",
+            Self::IntegerArithmetic => "concrete signed or unsigned integer type",
         }
     }
 }
@@ -253,7 +253,7 @@ fn is_closed_equality(body: &Block, a: &str, b: &str) -> bool {
 
 // This is a declaration certificate, not arithmetic lowering. No calls,
 // coercions, literals, or nested operators are admitted in this body.
-fn is_closed_integer_add(f: &FnDef, slots: &TemplateSlots, body: &Block) -> bool {
+fn is_closed_integer_arithmetic(f: &FnDef, slots: &TemplateSlots, body: &Block) -> bool {
     let [(a, _), (b, _)] = f.params.as_slice() else {
         return false;
     };
@@ -263,7 +263,7 @@ fn is_closed_integer_add(f: &FnDef, slots: &TemplateSlots, body: &Block) -> bool
     let [Stmt::Return { value: Some(value), .. }] = body.stmts.as_slice() else {
         return false;
     };
-    let ExprKind::Binary { op: BinOp::Add, left, right } = &value.kind else {
+    let ExprKind::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul, left, right } = &value.kind else {
         return false;
     };
     matches!((&left.kind, &right.kind), (ExprKind::Ident(l), ExprKind::Ident(r))
@@ -543,9 +543,9 @@ impl Checker {
                 graph.insert(f.key.clone(), None);
                 proven_slots.insert(f.key.clone(), slots);
             } else if f.type_params.len() == 1 && method_owner(f).is_none()
-                && f.body.as_ref().is_some_and(|body| is_closed_integer_add(f, &slots, body))
+                && f.body.as_ref().is_some_and(|body| is_closed_integer_arithmetic(f, &slots, body))
             {
-                slots.domain = ScalarDomain::IntegerAdd;
+                slots.domain = ScalarDomain::IntegerArithmetic;
                 integer_only.insert(f.key.clone());
                 graph.insert(f.key.clone(), None);
                 proven_slots.insert(f.key.clone(), slots);

@@ -807,6 +807,8 @@ struct VarInfo {
     async_view_origin: Option<ExprId>,
     // Provenance of a memview held by this binding, for escape rejection.
     view_origin: Option<ViewOrigin>,
+    // Immutable binding holding a direct module function reference.
+    fn_ref: Option<(usize, String)>,
 }
 
 pub fn check(
@@ -2733,7 +2735,7 @@ impl Checker {
             }
             scope.insert(name.to_string(), VarInfo {
                 ty, mutable, packed: None, class_constructor: None, async_view_origin: None,
-                view_origin: None,
+                view_origin: None, fn_ref: None,
             });
         }
     }
@@ -2914,11 +2916,18 @@ impl Checker {
                     && self.async_views.has_operand_origin(init.id)).then_some(init.id);
                 let view_origin = (final_ty == Type::MemView || final_ty == Type::Bytes)
                     .then(|| self.classify_view_origin(init));
+                let fn_ref = (!*mutable && matches!(final_ty, Type::Fn(..)))
+                    .then(|| match self.resolutions.get(init.id as usize) {
+                        Some(Res::FnRef { module, name }) => Some((*module, name.clone())),
+                        _ => None,
+                    })
+                    .flatten();
                 self.declare(name, final_ty, *mutable, *span);
                 if let Some(local) = self.scopes.last_mut().and_then(|scope| scope.get_mut(name)) {
                     local.class_constructor = class_constructor;
                     local.async_view_origin = async_view_origin;
                     local.view_origin = view_origin;
+                    local.fn_ref = fn_ref;
                 }
             }
             Stmt::Assign {
@@ -3479,8 +3488,18 @@ impl Checker {
                         return Type::Error;
                     }
                     let ty = local.ty.clone();
+                    let fn_ref = local.fn_ref.clone();
                     if let Some(origin) = local.class_constructor {
                         self.class_equality_origins.insert(e.id, origin);
+                    }
+                    if let Some((target_module, target_name)) = fn_ref {
+                        self.set_res(
+                            e.id,
+                            Res::FnRef {
+                                module: target_module,
+                                name: target_name,
+                            },
+                        );
                     }
                     return ty;
                 }
@@ -4228,7 +4247,9 @@ impl Checker {
             }
             _ => {}
         }
-        if op == BinOp::Add && self.scalar_specialization.checking_symbolic_integer_add() {
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            && self.scalar_specialization.checking_symbolic_integer_arithmetic()
+        {
             // Only the closed, non-executable template passed declaration proof.
             // Its concrete instances always use the ordinary checked operator below.
             let slot = self.check_expr(left, None);
@@ -4534,6 +4555,36 @@ impl Checker {
             return self.reject_packed_use(callee);
         }
         let module = self.current_module;
+        if let ExprKind::Ident(name) = &callee.kind {
+            if let Some((target_module, target_name)) = self
+                .lookup_local(name)
+                .and_then(|local| local.fn_ref.clone())
+            {
+                let key = format!("m{target_module}::{target_name}");
+                if let Some(f) = self.functions.get(&key).cloned() {
+                    if self.reject_stock_record_call(&f, callee.span) {
+                        return Type::Error;
+                    }
+                    if !self.check_payload_direct_call(&f, None, callee.span) {
+                        return Type::Error;
+                    }
+                    self.check_call_args(&f, args, callee.span);
+                    self.note_async_view_operands(&f, None, args);
+                    self.set_res(
+                        call.id,
+                        Res::Fn {
+                            module: target_module,
+                            name: target_name,
+                            is_extern: f.is_extern,
+                            dll: f.dll.clone(),
+                            take_params: f.take_params.clone(),
+                            mutable_params: f.mutable_params.clone(),
+                        },
+                    );
+                    return f.ret;
+                }
+            }
+        }
         if let Some(result) = self.check_payload_constructor(call, callee, args) {
             return result;
         }

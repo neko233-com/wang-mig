@@ -72,14 +72,14 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_task_other_capture_shapes_are_not_implicitly_retyped() {
+    fn ordinary_task_function_alias_retypes_literals_but_dynamic_captures_do_not() {
         let source = r#"
             fn worker(x:float64) {}
             fn supply() -> int64 { return 7; }
             fn main() {
                 let direct = Task.Launch(worker, supply());
                 let handle = worker;
-                let erased = Task.Launch(handle, 7);
+                let aliased = Task.Launch(handle, 7);
             }
         "#;
         let project = crate::driver::build_sources("main.wang", &[("main.wang".into(), source.into())])
@@ -90,7 +90,7 @@ mod tests {
             let crate::ir::Statement::Bind { name, init } = &inst.op else { continue };
             let expected = match name.as_str() {
                 "direct" => Type::Int(IntTy::I64),
-                "erased" => Type::LitInt(7),
+                "aliased" => Type::Float(FloatTy::F64),
                 _ => continue,
             };
             let ExprKind::Call { args, .. } = &init.kind else { panic!("test changed") };
