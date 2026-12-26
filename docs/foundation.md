@@ -59,7 +59,7 @@ P0 表示锁定设计并优先实现最小闭环，不表示已经达到生产�
 | DisplayName | 人类短名，允许重名 | 跨模块绑定、缓存、热更 |
 | QualifiedName / TypeId / SymbolId | 加载期 ABI 键仍用 mN 和递归类型键，模块重排可改变编号；稳定身份须走 `@WangSymbol` 显式编号 | 磁盘持久化、跨版本协议 |
 | LayoutHash | wang-layout/1：固定小端规则，SHA-256 覆盖大小、对齐、顺序、字段名、类型和偏移 | 代替名义类型或证明迁移安全 |
-| 持久 SymbolId [partial] | 显式 `@WangSymbol` 加 `[package].stable_id` 生成 `wpkg1:`/`wsym1:`，用于已检查公开顶层声明与进程/跨宿主快照查询；`wang check` 尚未强制校验，字段/方法未开放 | 使用加载序号、地址或显示名 |
+| 持久 SymbolId [partial] | 显式 `@WangSymbol` 加 `[package].stable_id` 生成 `wpkg1:`/`wsym1:`，用于已检查公开顶层声明与进程/跨宿主快照查询；`wang check` 已强制声明形状/重复注解，跨模块唯一性、锁来源与字段/方法仍由查询/后续开放 | 使用加载序号、地址或显示名 |
 | SchemaId / FieldId [partial] | `@WangSchema`/`@WangField` 字段级稳定编号用于 VM 热更迁移；`@WangRecord` 显式版本/字段编号用于 WNGR1 跨进程记录；尚未统一为包限定持久注册表、WBC 元数据与自动迁移链 | 复用对象偏移、内存镜像 |
 | 内部 IR、对象和调用 ABI | 同工具链和运行时构建；内部可演进 | 对插件承诺永久二进制兼容 |
 | C ABI、归档、字节码和公开语言 | 分别版本化；加载前校验；公开破坏性变更单列迁移 | 因版本号相同推断不同契约可以互通 |
