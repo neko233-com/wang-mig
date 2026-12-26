@@ -4,6 +4,7 @@
 
 ## 改动纪律
 
+- **发布前标准库硬门禁（2026-12-26）**：所有内置标准库（34 项）必须从 `partial` 收口为 `implemented`，且每项具备适用后端的正反例证据；跨平台目标必须按 [平台能力矩阵](platform-capabilities.md) 显式屏蔽或宿主桥接模块（如 Web 的 `fs` 桥接），不得静默回退或伪装可用。未满足时禁止推送发布标签/发布资产。
 - 任何语法 / 语义改动必须同步五处：`openspec/specs/` 规格、`docs/` 文档、测试用例、用户可读 `CHANGELOG.md` 与 `docs/change-records.md` 台账。只改源码不改记录，不予合入；行为/兼容性/迁移/拒绝边界与审计证据必须能在台账中追溯。原生查询可用 `wang changelog --json` 核对当前版本日志。
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），不再新增短名兼容；class 和 struct 字段以 `;` 结束；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 原生产物必须与解释器对齐。
@@ -93,7 +94,7 @@ cargo test
 - **分阶段 push 与发布版本（2026-12-26）**：每个通过门禁的功能阶段即可 push；发布需有明确的一组功能落地。只允许补丁小版本发布（`1.0.1` 等）；中版本与大版本必须用户确认。
 - **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
 
-- **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/Fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。`[partial]`：跨进程文件锁（当前仅进程内咨询锁）、locale（仅读环境变量）；`[planned]`：宿主 VFS（Web/Unity）。能力矩阵见 `docs/fs.md`。
+- **`std.fs` / `std.os` 内置包**：`crates/wang-core/stdlib/Fs.wang` / `os.wang`，底层原语在 `builtins.rs` 的 `sys.*`，注册在 `builtin_packages.rs`。所有路径先规范化再做沙箱 containment（剥 `\\?\`、防 `..` 逃逸、`lstat` 二次校验），capability token 分读/写/删除/遍历四权；越界返回 `SandboxViolation`，未授权返回 `PermissionDenied`。原子写必须同目录 temp + rename。独占锁 Windows 共享模式 / POSIX `flock` 跨进程实现；宿主 VFS 通过 `Host::sys_fs_bridge` 注入；`os.locale` 采用宿主/环境注入契约。Web/引擎按 [平台能力矩阵](platform-capabilities.md) 显式桥接或屏蔽。能力矩阵见 `docs/fs.md`。
 
 - **`wang.project.toml [modules]`**：`allow` / `deny`（deny 优先）/ `profiles.<name>`，`--profile` 透传到 check/build/test/run/build-bin。被禁用模块的 `import`、builtin 调用、反射入口在 `check` 阶段以 `E_MODULE_DENIED`（带 code + span）拒绝，`--error-format json` 可机器读取；VM 装载再回查一次（`Vm::set_allowed_modules`）。AOT 侧代码剔除：`Build::prune_modules(&HashSet<String>)` 已接入 `build-bin --backend native`（含 `--prune=a,b` CLI 列表与 manifest `[modules].deny`，二者 union）；被裁模块的可达函数/初始化/全局数据不进产物，引用被裁符号在编译期硬失败。`[partial]`：运行时导入按调用绑定与[保留证据](native-retention.md)已写待验，不等同于最终链接器已剔除未用运行时节；按 module 增量 AST 替换仍为 `[planned]`。
 

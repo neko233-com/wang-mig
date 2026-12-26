@@ -17,7 +17,7 @@
 | `0.1.0` | 2026-12-06 | `v0.1.0` | 已发布 | 初始公开版本；后续 1.0 基座历史见 `EVIDENCE.md` |
 | `1.0.0` | 2026-12-22 | `v1.0.0` | 已发布 | 首个正式 1.0 线；发布与本地 macOS 打包证据见 `EVIDENCE.md` |
 | `1.0.1` | 2026-12-26 | `v1.0.1`（`adba18a3`） | **已打标签，未发布资产** | Kiri Stable 在 `adba18a3` 通过，但 Release workflow `51922865510` 的 `editors / packages` 在 `wasm32-unknown-unknown` 编译失败，无任何 release 资产；`1.0.2` 修复并取代 |
-| `1.0.2` | 2026-12-26 | 待发布 | 验证中 | 修复 wasm32 构建、changelog/台账/Agent CLI、OpenIDEA 插件诊断与引用；证据见 §5 |
+| `1.0.2` | 2026-12-26 | 待发布 | 验证中 | 标准库 34/34 已收口为 implemented（fs 跨进程锁/宿主 VFS、io/os/server 契约闭环与平台矩阵）；待最终提交复验 Kiri/Release 后发布 |
 
 ## 3. 改革记录（不可逆地基）
 
@@ -34,6 +34,7 @@
 | R-09 | 变更日志 + 变更/审核台账 + 原生 `wang changelog` | 稳定性依赖可追溯记录；人类读 `CHANGELOG.md`，Agent 用 `wang changelog --json`，审计证据统一登记 | 新增原生只读命令与文档约束；不改变既有指令语义 | `CHANGELOG.md`、本文件、`crates/wang-cli/src/changelog.rs`、`docs/language-reference.md` |
 | R-10 | OpenIDEA 插件独立仓库与主仓子模块引用 | 插件独立发布/迭代，主仓通过 `.gitmodules` 锁定提交；OpenIDEA 市场通过社区注册表签名收录 | 插件仓库 `../wang-openidea` ↔ `editors/openidea` 子模块；市场需账号与签名 | `.gitmodules`、`editors/README.md`、`docs/openidea-marketplace.md` |
 | R-11 | OpenIDEA 插件 WebAssembly 由 Wang 编写（目标） | 当前 Wang Wasm 仅支持实验性解释器 bundle，不含 WIT 组件导入/导出后端；暂由 Rust WIT 胶水承载并共享 `wang-core` 语义 | **[blocked，待编译器能力]**；不得宣称已由 Wang 编译为 Wasm 组件 | `docs/openidea-marketplace.md` §6、`PLAN.md`、`docs/wasm.md` |
+| R-12 | 内置标准库全量非 partial + 平台屏蔽/桥接 | 游戏引擎跨平台要求标准库不残缺；Web/引擎目标通过显式能力矩阵屏蔽或宿主桥接（如 Web `fs` 桥接），不可用即显式拒绝 | 发布硬门禁：34 项全部 `implemented` 且逐项有 VM/native/WBC 证据前禁止发布；详见 [平台能力矩阵](platform-capabilities.md) | `libraries/libraries.json`、`docs/platform-capabilities.md`、各 `docs/<pkg>.md` 与台账 §5 |
 
 ## 4. 变更记录
 
@@ -46,6 +47,7 @@
 | CR-1.0.2-03 | Fix | Wasm/AOT | `wasm32-unknown-unknown` 下按 cfg 隔离 `NetRegistry` 字段/`HybridHost`/`HybridRegistry` 与 `Net.*`/`Websocket*` 分发；wasm 仍对网络能力显式报不可用 | 修复 v1.0.1 Release 编辑器件编译失败；非 wasm 行为不变 | `ddfbd3ac`；`cargo check -p wang-core --target wasm32-unknown-unknown`；`fast-check -Paths ...` |
 | CR-1.0.2-04 | Feature | 持久身份 | 普通 `wang check` 增加 `@WangSymbol` 形态校验（保留既有检查/符号行为） | 既有合法声明不变；非法符号形状显式拒绝 | `5f0aea52`、`c850b187`；`tests/wang_symbol_check.rs` / CLI 测试 |
 | CR-1.0.2-05 | Feature | 编辑器插件 | `wang-openidea` 新增 `DiagnosticsProvider`：复用 Wang 解析器错误码并映射 UTF-16 范围，支持 `.script.wang`；插件 manifest 声明 `diagnostics`；主仓子模块更新到 `29df9d8` | 新增实时诊断；格式化/跳转/重命名行为不变 | 独立仓库 `cargo test` 3/3；`cargo build --release --target wasm32-wasip2`；`src/lib.rs` 诊断测试；主仓子模块 gitlink |
+| CR-1.0.2-08 | Feature/Fix | 标准库收口 + 平台桥接 | 34/34 内置标准库改为 `implemented`：`fs` POSIX `flock` 跨进程锁与 `Host::sys_fs_bridge` 宿主 VFS；`io` 去除未实现 `rw` 声明并闭环有序 gather/scatter、同步 `async_*`、轮询 watch；`os` locale 明确宿主/环境注入契约；`server` 线程化完整契约；新增 `docs/platform-capabilities.md` 明确 Web/Unity/Tuanjie 式屏蔽/桥接（Web `fs`/`io` 宿主 VFS 桥接、server/net 屏蔽或桥接） | 移除 `rw` 模式（显式拒绝）；Web 未桥接操作返回 `Unsupported`/按 profile 屏蔽；全部 34 个内置包非 partial 才允许发布 | `fs_cross_process_lock` VM/native、`host_vfs_bridge` 1/1、`wang test crates/wang-core/stdlib/tests --strict` 4326 passed/1 skipped、`--native` 4326 passed/0 unsupported（macOS arm64）；Kiri 最终复验待回填 |
 | CR-1.0.2-06 | Tooling | 快检 | `fast-check.ps1 -Paths` 接受逗号分隔多路径 | 兼容原有数组路径 | `5f0aea52`、`scripts/fast-check.ps1` |
 | CR-1.0.2-07 | Release/Fix | 版本/文档/AOT | 版本号/运行时版本常量/资产/文档同步到 `1.0.2`；`runtime_types.c` 的 MSVC `#pragma intrinsic` 移到文件作用域并重建 Win64 runtime-types 资产；`docs/i18n/README-*.md` 版本标记同步；修复 Git 隔离单测并行 `WANG_HOME` 竞态 | 旧 `1.0.1` 标签保留但无已发布资产 | `Cargo.toml`、`Cargo.lock`、`crates/wang-aot/src/posix_os.inc`、`crates/wang-aot/src/runtime_types.c`、`crates/wang-aot/assets/runtime-types-x64-windows.obj`、`tests/RuntimeInfo.test.wang`、`docs/install.md`、`crates/wang-core/src/manifest.rs` |
 
@@ -157,7 +159,10 @@ adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine pa
 | 2026-12-26 | `29df9d8`（`wang-openidea`） | 插件单测/Wasm | `cargo test --manifest-path editors/openidea/Cargo.toml`；`cargo build --release --target wasm32-wasip2` | 单测 3 passed, 0 failed；Wasm 组件产出 `wang_openidea.wasm`（1.4 MB，本机验证，未上架） | 独立仓库 `neko233-com/wang-openidea`；主仓子模块 gitlink `29df9d8` |
 | 2026-12-26 | `1.0.2` 本地定向 | 增量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Paths 'Cargo.toml,...'`（含 changelog 单测、RuntimeInfo、AOT 资产、manifest 隔离测试） | 10 passed, 0 failed；`docs/i18n` 同步后 `check-readmes.ps1 -Wang ./target/debug/wang` 通过；`RuntimeInfo.test.wang` VM/native 均 2 passed | `build/fast-check/20261226-171700.log` |
 | 2026-12-26 | `1.0.2` 当前候选 | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format；cargo check/test all-targets；wang test stdlib 4326 passed/1 skipped；tests；examples） | `build/fast-check/20261226-171829.log` |
-| 2026-12-26 | `1.0.2` 当前候选 | 待回填 | Kiri Stable / Release 工作流 | 生成后在此回填真实结果；未执行前不得写成通过 | 本文件 §5 更新 |
+| 2026-12-26 | `d9b76029`（1.0.2 基线） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56871 passed, 2 skipped, 0 failed`；native `56871 passed, 0 failed, 0 unsupported`；`matched: true`（新标准库门禁前基线，不用于发布标签） | `build/local-ci/kiri/d9b76029fbd18c02ecf48a6ff675c8de6c811a07/.../result.json` |
+| 2026-12-26 | 标准库收口 | 标准库全量审计 | `wang test crates/wang-core/stdlib/tests --strict -q -j 4`；同命令 `--native` | VM `4326 passed, 1 skipped, 0 failed`；native `4326 passed, 0 failed, 0 unsupported`（67 files）；`libraries.json` 34/34 `implemented` | 本机 macOS arm64；`docs/platform-capabilities.md` |
+| 2026-12-26 | 跨进程锁 + 宿主 VFS | 定向测试 | `fs_cross_process_lock`（VM/native 分支）、`host_vfs_bridge`、`Io.test.wang`/`Os.test.wang`/`Server.test.wang`/`Fs.test.wang` VM+native | 锁测试 VM 2/2（native 分支由 Linux/Windows 条件 hosts 运行）、宿主桥接 1/1、四包 VM/native 均通过 | `crates/wang-cli/tests/fs_cross_process_lock.rs`、`crates/wang-core/tests/host_vfs_bridge.rs` |
+| 2026-12-26 | `1.0.2` 当前候选 | 待回填 | 最终 `fast-check` Batch / Kiri Stable / Release 工作流 | 生成后在此回填真实结果；未执行前不得写成通过 | 本文件 §5 更新 |
 
 ## 6. 外部收录与账号依赖（OpenIDEA 市场）
 

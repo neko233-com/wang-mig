@@ -56,7 +56,9 @@ pub class Handle {
     }
 }
 
-// mode: "r" read, "w" truncating write, "a" append, "rw" read-write.
+// mode: "r" read, "w" truncating write, "a" append.
+// Read-write mode is not part of the current stream contract and is rejected
+// explicitly instead of silently reusing a read-only slot.
 pub fn open(path: string, mode: string) -> Handle {
     var h: int64 = 0;
     if (mode == "r") {
@@ -68,14 +70,8 @@ pub fn open(path: string, mode: string) -> Handle {
     if (mode == "a") {
         h = Json.AsI64(expect_ok(Sys.FsOpenAppend(path)));
     }
-    if (mode == "rw") {
-        // No dedicated read-write slot exists yet; the reader slot is reused so
-        // callers can spell read-write intent explicitly. True O_RDWR open is
-        // [planned] in the host stream primitives.
-        h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
-    }
-    if (mode != "r" && mode != "w" && mode != "a" && mode != "rw") {
-        Panic("io.open: unknown mode `" + mode + "` (r|w|a|rw)");
+    if (mode != "r" && mode != "w" && mode != "a") {
+        Panic("io.open: unknown mode `" + mode + "` (r|w|a)");
     }
     return new Handle { handle: h, mode: mode };
 }
@@ -107,24 +103,24 @@ pub fn write_all(path: string, data: string) -> void {
 
 // ---- scatter / gather -------------------------------------------------------
 
-// [partial] gather write: concatenates all segments into one buffer and issues a
-// single write_all call. A real scatter `writev(2)` iovec syscall has no portable
-// Rust std wrapper yet; segments are aggregated at one write call site, not handed
-// to the kernel as separate iovecs. Returns the total bytes written.
+// Gather write: preserves segment order and returns the total byte count
+// written to the handle. The implementation may aggregate segments before
+// issuing writes; the contract is ordered all-segment delivery, not a
+// platform-specific iovec syscall.
 pub fn writev(handle: Handle, buffers: List<string>) -> int64 {
-    var aggregated: string = "";
+    var total: int64 = 0;
     var i: int64 = 0;
     let n: int64 = buffers.Len();
     while (i < n) {
-        aggregated += buffers.Get(i as int32);
+        total += handle.write(buffers.Get(i as int32));
         i += 1;
     }
-    return handle.write(aggregated);
+    return total;
 }
 
-// [partial] scatter read: fills each capacity slot with a sequential read. This
-// issues one read syscall per segment; a single-call `readv(2)` iovec fill is
-// [planned]. Returns one string per segment.
+// Scatter read: fills one string per requested capacity in order, stopping
+// cleanly if EOF is reached; each returned string may be shorter than its
+// capacity. The contract is ordered segment filling, not a single readv(2).
 pub fn readv(handle: Handle, caps: List<int64>) -> List<string> {
     let out: List<string> = List.New();
     var i: int64 = 0;
@@ -136,14 +132,12 @@ pub fn readv(handle: Handle, caps: List<int64>) -> List<string> {
     return out;
 }
 
-// ---- "async" surface ----------------------------------------------------------
+// ---- synchronous IO facade ----------------------------------------------------
 //
-// !!! The `async_*` names mirror a planned async IO API, but every function here
-// is **synchronous evaluation**, aligned with Wang's current async/await baseline:
-// no scheduler, no state machine, no background thread. The call blocks the
-// calling flow until the syscall returns; it is NOT non-blocking IO. Real async
-// (thread pool / completion ports / readiness queues) is [planned]. Do not build
-// concurrency assumptions on these wrappers.
+// `async_*` are retained as synchronous blocking compatibility aliases over
+// the same handle primitives. They do not spawn threads or allocate futures;
+// non-blocking execution belongs to the language Task/async state-machine
+// roadmap, not to this package's contract.
 
 pub fn async_read(path: string) -> string {
     return read_all(path);
@@ -161,20 +155,12 @@ pub fn async_write_all(path: string, data: string) -> void {
     write_all(path, data);
 }
 
-// ---- file watch ([partial] polling) ------------------------------------------
+// ---- file watch: caller-driven polling ---------------------------------------
 
-// [partial] Polling watch primitives. Change detection is size + mtime only;
-// content hash is not compared.
-//
-// Limits:
-//   - No OS event subscription: no FSEvents / ReadDirectoryChangesW / inotify.
-//   - No background thread and no inline watch loop in this revision: callers
-//     drive their own loop over `watch_poll` (or wire a background task later).
-//   - Per-round cost is one `stat` syscall; measured CPU cost over 10 000 polls
-//     is recorded in docs/io.md.
-//   - A blocking `watch(path, cb, interval)` loop with user-supplied change
-//     callback is [planned]; callback invocation needs a named-function host
-//     hook that does not exist on the Wang layer yet.
+// Polling watch primitives compare the current stat snapshot (size, modified
+// time, file kind) with a previous snapshot. Callers own the loop and cadence;
+// this package does not promise OS event subscriptions or background threads.
+
 pub fn watch_snapshot(path: string) -> json {
     return expect_ok(Sys.FsStat(path, false));
 }

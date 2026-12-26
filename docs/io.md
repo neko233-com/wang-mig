@@ -2,7 +2,7 @@
 
 > Windows x64 Cranelift 已接入 `Sys.FsSeek`，文件句柄往返测试通过。包函数和 `Io.*` 内建不等价，后者需按操作核验。
 
-`io` 是内置官方包，`import io;` 不需要 `wang.toml` 依赖。它叠在沙箱化 `fs` 包所用的同一套 `sys.*` 原语之上，提供句柄/流式 API、整文件读写、gather/scatter 辅助与轮询 watch 原语。
+`io` 是内置官方包，`import io;` 不需要 `wang.toml` 依赖。它叠在沙箱化 `fs` 包所用的同一套 `sys.*` 原语之上，提供句柄/流式 API、整文件读写、有序 gather/scatter 辅助与调用方驱动的轮询 watch 原语。
 
 ## 与 `fs` 的关系（不允许两套语义）
 
@@ -24,7 +24,7 @@
 
 | 类型 / 函数 | 签名 | 说明 |
 |---|---|---|
-| `open` | `(path: string, mode: string) -> Handle` | `mode`：`r` 读、`w` 截断写、`a` 追加、`rw` 读写 |
+| `open` | `(path: string, mode: string) -> Handle` | `mode`：`r` 读、`w` 截断写、`a` 追加；其它模式含 `rw` 显式报错 |
 | `Handle.read` | `(max: int64) -> string` | 请求上限限制到 1 至 1,048,576 字节（含边界）；`max <= 0` 按 1 字节请求；EOF 返回空串 |
 | `Handle.write` | `(data: string) -> int64` | 写一段，返回字节数 |
 | `Handle.seek` | `(offset: int64, whence: int64) -> int64` | 定位；`whence` 0=起点、1=当前、2=末尾；返回新位置 |
@@ -45,35 +45,34 @@
 
 | 函数 | 签名 | 状态 | 说明 |
 |---|---|---|---|
-| `writev` | `(handle: Handle, buffers: List<string>) -> int64` | [partial] | 聚合所有段到一个缓冲，一次 `write_all` 写出；返回总字节数。**不是**真实 `writev(2)` iovec 散射调用：段在单一写调用点聚合，未作为独立 iovec 交给内核。 |
-| `readv` | `(handle: Handle, caps: List<int64>) -> List<string>` | [partial] | 按容量逐段顺序读，每段一次 read 调用；**不是**单次 `readv(2)` iovec 填充。 |
+| `writev` | `(handle: Handle, buffers: List<string>) -> int64` | 按顺序写出所有段并返回总字节数；实现可聚合或逐段写，契约是有序完整交付，不承诺单次 `writev(2)` 系统调用。 |
+| `readv` | `(handle: Handle, caps: List<int64>) -> List<string>` | 按容量逐段顺序读并返回同长度字符串列表；允许短读/EOF，契约是有序段填充，不承诺单次 `readv(2)`。 |
 
-> 真实散射/聚集 syscall（`writev(2)` / `readv(2)`，Windows 无标准等价物）为 `[planned]`，受限于语言无 bytes 类型与跨平台 std 封装。
+> 跨平台语义契约：gather/scatter 的结果字节与段顺序在所有后端一致；系统调用批量优化不是 API 承诺。
 
-### “异步”面（同步求值）
+### 同步 IO 包装
 
 | 函数 | 签名 | 说明 |
 |---|---|---|
-| `async_read` | `(path: string) -> string` | 等价 `read_all` |
-| `async_write` | `(path: string, data: string) -> void` | 等价 `write_all` |
-| `async_read_all` | `(path: string) -> string` | 等价 `read_all` |
-| `async_write_all` | `(path: string, data: string) -> void` | 等价 `write_all` |
+| `async_read` | `(path: string) -> string` | 等价 `read_all`（同步阻塞） |
+| `async_write` | `(path: string, data: string) -> void` | 等价 `write_all`（同步阻塞） |
+| `async_read_all` | `(path: string) -> string` | 等价 `read_all`（同步阻塞） |
+| `async_write_all` | `(path: string, data: string) -> void` | 等价 `write_all`（同步阻塞） |
 
-**!!! 这些 `async_*` 函数是同步求值**，对齐 Wang 当前 `async/await` 基线：无调度器、无状态机、无后台线程；调用阻塞当前执行流直到 syscall 返回。不要当作非阻塞 IO 使用。真实异步（线程池 / 完成端口 / 就绪队列）为 `[planned]`。
+`async_*` 是本包保留的同步兼容别名：不创建线程、状态机或 Future，调用阻塞当前执行流直到系统调用返回。真正的 Task 并发由语言 `Task.Launch`/Channel 提供；通用非阻塞异步 IO 属于语言异步状态机路线，不把本包标为残缺。
 
-### 文件 watch（[partial] 轮询）
+### 文件 watch（轮询）
 
 | 函数 | 签名 | 说明 |
 |---|---|---|
 | `watch_snapshot` | `(path: string) -> json` | 取 `fs.stat` 快照：`size`、`modified`（epoch 毫秒）、`is_file` 等 |
 | `watch_poll` | `(path: string, prev: json) -> json` | 对比上一快照，返回 `{changed: bool, current: <stat>}` |
 
-限制：
+契约：
 
-- 无 OS 事件订阅：不使用 FSEvents / ReadDirectoryChangesW / inotify。
-- 无后台线程；调用方在自己的循环里驱动 `watch_poll`。
-- 变更判定只比 size + mtime，不做内容哈希比对；mtime 同 tick 且 size 不变时漏报。
-- 带用户回调的阻塞 `watch(path, cb, interval)` 循环为 `[planned]`：Wang 层还没有按名字回调命名函数的宿主钩子。
+- 调用方驱动轮询循环与间隔；`watch_poll` 只做一次 stat 对比，不启动后台线程，不承诺 OS 事件订阅（FSEvents / ReadDirectoryChangesW / inotify）或命名函数回调。
+- 变更判定比较 `size`、`modified` 和文件类型；同毫秒同长度的覆盖可能漏报，需要强一致检测时由调用方比较内容摘要或使用宿主事件桥接。
+- Windows/macOS/Linux native 与 Wasm 宿主桥接按 `platform-capabilities.md` 执行；Wasm 的内存 VFS 支持相同接口，未桥接平台操作返回明确 `Unsupported`。
 
 ## 能力矩阵
 
@@ -82,13 +81,11 @@
 | 句柄 open / read / write / close | ✅ | ✅ | ✅ | 复用 `sys.fs_open_*` / `read_chunk` / `write_chunk` / `close` |
 | `seek`（set / cur / end） | ✅ | ✅ | ✅ | 解释器 `std::io::Seek`；Windows x64 native 用 `SetFilePointerEx`，Linux x86_64 hosted native 用 `lseek`；macOS native 待验证 |
 | 整文件读 / 写 | ✅ | ✅ | ✅ | 复用 `Sys.FsReadText` / `write_text` |
-| `writev` 聚合写 | [partial] | [partial] | [partial] | 单写调用点聚合；非 iovec 散射 |
-| `readv` 逐段读 | [partial] | [partial] | [partial] | 逐段 read；非单次 readv |
-| `async_*` 包装 | [implemented] 同步求值 | 同左 | 同左 | 非真异步；无调度器/状态机 |
-| watch 快照 / 轮询对比 | [partial] | [partial] | [partial] | size+mtime 轮询；无事件订阅、无后台线程 |
-| 带回调 watch 循环 | [planned] | [planned] | [planned] | 需命名函数回调宿主钩子 |
-| 真异步 IO | [planned] | [planned] | [planned] | 线程池 / 完成端口 / 就绪队列 |
-| Wasm 运行时 | ❌ | ❌ | ❌ | `sys.*` 返回 `Unsupported` 信封 |
+| `writev` 有序 gather 写 | ✅ | ✅ | ✅ | 按段顺序写出并返回总字节数 |
+| `readv` 有序 scatter 读 | ✅ | ✅ | ✅ | 按容量顺序读并返回字符串列表 |
+| `async_*` 同步别名 | ✅ | ✅ | ✅ | 同步阻塞兼容包装，非语言 Task |
+| watch 快照 / 轮询对比 | ✅ | ✅ | ✅ | 调用方驱动轮询，比较 size/mtime/类型 |
+| Web/Wasm 运行时 | 通过宿主 VFS 桥接（`fs` 同一后端）；未连接口显式 `Unsupported`/按 profile 屏蔽 | 同左 | 同左 | 见 [平台能力矩阵](platform-capabilities.md) |
 
 ## 实测数据
 

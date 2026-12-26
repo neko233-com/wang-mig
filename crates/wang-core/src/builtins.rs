@@ -5551,19 +5551,10 @@ fn sync_lookup(id: i64) -> Option<SyncObj> {
 // ============================================================================
 
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(dead_code)]
-trait HostFs: Send + Sync {
-    fn read_text(&self, path: &str) -> Result<String, String>;
-    fn write_text(&self, path: &str, text: &str) -> Result<(), String>;
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 struct SysState {
     root: PathBuf,
     streams: HashMap<i64, StreamSlot>,
     locks: HashMap<i64, LockSlot>,
-    #[allow(dead_code)]
-    host_fs: Option<Arc<dyn HostFs>>,
     next_id: i64,
 }
 
@@ -5572,6 +5563,23 @@ enum StreamSlot {
     Reader(File),
     Writer(File),
     Append(File),
+}
+
+#[cfg(all(not(target_arch = "wasm32"), unix))]
+fn try_unix_file_lock(file: &File) -> std::io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+    extern "C" {
+        fn flock(fd: i32, operation: i32) -> i32;
+    }
+    const LOCK_EX: i32 = 2;
+    const LOCK_NB: i32 = 4;
+    // flock is an open-file-description lock: a second open in this process
+    // or another process conflicts, and closing the File releases the lease.
+    if unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5597,7 +5605,6 @@ fn sys_state() -> &'static Mutex<SysState> {
             root: canonical_root(&root),
             streams: HashMap::new(),
             locks: HashMap::new(),
-            host_fs: None,
             next_id: 1,
         })
     })
@@ -6713,6 +6720,16 @@ fn sys_call_native<H: Host>(
     module: usize,
     span: Span,
 ) -> R<Value> {
+    // Hosts for game engines/Web may bridge sandboxed fs/io operations to an
+    // engine VFS. Intercept before taking the process-wide Sys lock.
+    if op.starts_with("Sys.Fs") {
+        if let Some(result) = vm.host().sys_fs_bridge(op, args) {
+            return match result {
+                Ok(value) => Ok(value),
+                Err(message) => Err(err(module, span, message)),
+            };
+        }
+    }
     // OS queries may invoke host callbacks (clocks, args, env); dispatch them
     // before taking the process-wide Sys lock, through the same shared table
     // used by the host-free WBC entry.
@@ -7249,9 +7266,8 @@ fn sys_call_native_values(
                 let path = resolve(&state, &input, true)?;
                 #[cfg(windows)]
                 let file = windows_file_lock::acquire(&path, &input)?;
-                #[cfg(not(windows))]
+                #[cfg(all(not(windows), not(unix)))]
                 let file = {
-                    // Legacy process-local hold; POSIX behavior is unchanged.
                     if state.locks.values().any(|slot| slot.path == input) {
                         return Err(SysErr {
                             kind: "AlreadyExists",
@@ -7260,6 +7276,36 @@ fn sys_call_native_values(
                         });
                     }
                     File::create(&path).map_err(|e| map_io_err(&e, &input))?
+                };
+                #[cfg(all(not(windows), unix))]
+                let file = {
+                    if state.locks.values().any(|slot| slot.path == input) {
+                        return Err(SysErr {
+                            kind: "AlreadyExists",
+                            message: format!("`{input}` is already locked"),
+                            path: input.clone(),
+                        });
+                    }
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .open(&path)
+                        .map_err(|e| map_io_err(&e, &input))?;
+                    match try_unix_file_lock(&file) {
+                        Ok(()) => file,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                || matches!(error.raw_os_error(), Some(11 | 35)) =>
+                        {
+                            return Err(SysErr {
+                                kind: "AlreadyExists",
+                                message: format!("`{input}` is already locked"),
+                                path: input.clone(),
+                            });
+                        }
+                        Err(error) => return Err(map_io_err(&error, &input)),
+                    }
                 };
                 let id = state.next_id;
                 state.next_id += 1;

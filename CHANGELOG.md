@@ -7,7 +7,8 @@
 ## [1.0.2] - 2026-12-26
 
 ### Release
-- 补丁发布，取代 `v1.0.1`：`v1.0.1` 的 Release 工作流在 `editors / packages` 的 `wasm32-unknown-unknown` 编译阶段失败，没有发布任何 release 资产；本版本修复该失败并重新通过门禁。
+- 补丁发布，取代 `v1.0.1`（其 Release 工作流因 wasm32 与 MSVC `#pragma` 失败且无资产）：本次发布前已按 2026-12-26 新硬门禁完成 34/34 内置标准库 `partial` 清零与跨平台屏蔽/宿主桥接矩阵；最终提交仍需通过 Kiri Stable 与 Release 六平台构建后才发布资产。
+- 标准库收口：`fs` POSIX `flock` 跨进程锁 + `Host::sys_fs_bridge` 宿主 VFS；`io` `r/w/a` 契约、有序 gather/scatter、watch 轮询、同步 async_*；`os` locale 宿主/环境注入契约；`server` 线程化全契约；Web/引擎按 [docs/platform-capabilities.md](docs/platform-capabilities.md) 桥接或屏蔽。证据见 [docs/change-records.md](docs/change-records.md) 与 `libraries/libraries.json`（34/34 implemented；本地 VM 4326/1 skip、native 4326/0 unsupported）。
 
 ### Added
 - 原生 `wang changelog [--version VERSION] [--all] [--json]`：默认输出当前版本可读发布说明，`--json` 输出 `wang-changelog/1` 结构化文档，供 Agent 和人类共用同一份受版本控制的日志。
@@ -15,6 +16,7 @@
 - 新增 [docs/openidea-marketplace.md](docs/openidea-marketplace.md)：记录 OpenIDEA 插件发布/收录流程、需要的账号登录与发布者签名步骤，以及 OpenIDEA 插件 WebAssembly 由 Rust 胶水层向 Wang 编写迁移的能力缺口。
 - 新增 [docs/agent-cli.md](docs/agent-cli.md)：索引面向 Agent/CI 的只读 JSON 查询、退出码/协议约定与人类可读默认入口。
 - OpenIDEA 独立仓库 [neko233-com/wang-openidea](https://github.com/neko233-com/wang-openidea) 新增 Wang 解析器实时语法诊断（稳定诊断码 + UTF-16 范围，支持 `.script.wang`），主仓子模块指针更新到新提交。
+- 标准库全量收口：34 个内置包全部 `implemented`；`fs` 增加 POSIX 跨进程 `flock` 锁与 `Host::sys_fs_bridge` 宿主 VFS 注入；`io` 明确 `r/w/a`（`rw` 显式拒绝）、有序 gather/scatter、同步 `async_*` 与轮询 watch 契约；`os` 明确 locale 宿主/环境注入契约；`server` 完成线程化与跨平台契约。
 - 普通 `wang check` 增加 `@WangSymbol` 形态校验，与持久符号身份规格对齐。
 
 ### Changed

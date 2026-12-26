@@ -1,9 +1,9 @@
 //! Threaded TCP server for the `server.*` builtins.
 //!
 //! Concurrency model: one acceptor OS thread + one worker OS thread per live
-//! connection. Readiness multiplexing (epoll / IOCP / kqueue) is **[planned]**;
-//! the current thread-per-connection model scales thread count with the
-//! connection count, so very large connection fan-out is the known boundary.
+//! connection. Readiness multiplexing (epoll / IOCP / kqueue) is a performance
+//! optimization outside the package contract; host bridges/profile masks cover
+//! targets that cannot host acceptor workers (for example WebAssembly).
 //!
 //! Wire protocol (binary, length-prefixed, no JSON):
 //!

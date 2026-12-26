@@ -90,6 +90,15 @@ pub trait Host {
     fn resolve_fs_path(&self, path: &str) -> Result<String, String> {
         Ok(path.to_string())
     }
+
+    /// Optional host virtual-filesystem bridge for `Sys.Fs*` operations.
+    /// Game engines/Web hosts implement this to redirect sandboxed `fs`/`io`
+    /// calls to an engine VFS without touching the host OS. Return `Some` with
+    /// the complete `{ok,kind,message,path,value}` JSON envelope to intercept;
+    /// `None` keeps the default native filesystem path.
+    fn sys_fs_bridge(&mut self, _op: &str, _args: &[Value]) -> Option<Result<Value, String>> {
+        None
+    }
 }
 
 pub struct StdHost {

@@ -1,6 +1,6 @@
 # fs — 沙箱化跨平台文件系统
 
-> Windows x64 原生 `fs.write_byte_buf` / `fs.read_byte_buf` 通过含 NUL 和无效 UTF-8 的二进制往返。该测试不证明跨进程锁、宿主 VFS 或所有路径的沙箱等价性。
+> Windows x64 原生 `fs.write_byte_buf` / `fs.read_byte_buf` 通过含 NUL 和无效 UTF-8 的二进制往返；Windows 使用共享模式独占锁，POSIX 使用 `flock` 跨进程独占锁；Web 通过宿主 VFS 桥接或按 profile 屏蔽。
 
 `fs` 是内置官方包，`import fs;` 不需要 `wang.toml` 依赖。所有路径先规范化，再校验是否落在沙箱根内；越界操作在触碰磁盘前返回错误信封，不改动任何文件。
 
@@ -16,7 +16,7 @@
   - 解释器和 Linux hosted native 拒绝通过符号链接祖先读写，即使链接目标在根内、写入的文件尚不存在。读写也拒绝链接叶子；`lstat` 可查看链接本身，递归遍历不进入链接目录。临时文件名前缀不允许路径分隔符。
   - Linux hosted native 固定根目录描述符，通过 `openat` 与 `O_NOFOLLOW` 逐层访问；原子写使用同目录独占暂存、同步和重命名。解释器按路径检查，不能保证与其他进程并发替换目录时的隔离。文件 API 不隔离子进程。
 - **大小写**：文件查找遵循实际卷的行为。默认 Windows 测试目录不区分、Linux 区分；macOS 两种卷都支持。用不同大小写路径的读写结果确认是否指向同一文件，不自行折叠路径。
-- **宿主 VFS 注入点**：Rust 侧预留 `HostFs` 钩子（`builtins.rs`）。Web / Unity 等宿主应注入虚拟文件系统；未注入时 native 解释器走本机文件系统（受沙箱约束），Wasm 运行时返回 `Unsupported`。
+- **宿主 VFS 注入**：Rust 宿主可重写 `Host::sys_fs_bridge(op, args)` 在进入本机沙箱前拦截全部 `Sys.Fs*` 操作并返回完整 JSON 信封（用于 Unity/团结引擎、Web 或其他引擎 VFS）；未实现该钩子时走本机文件系统（受沙箱约束）。Wasm 运行时使用内存虚拟 FS，可按 [平台能力矩阵](platform-capabilities.md) 通过宿主桥接或 profile 屏蔽。
 
 ### Windows x64 自链接程序的路径文本
 
@@ -178,7 +178,9 @@ Windows x64 自链接程序从已检查的 UTF-8 根转换为宽字符路径。�
 
 **Windows local lock files.** Use a dedicated companion file for a settings or asset update. `lock_exclusive` opens or creates a plain local file without changing any existing bytes, and returns without waiting. An incompatible open returns `AlreadyExists` (the original input path remains in the `Sys.FsLockExclusive` error envelope). A lease excludes other writers, rename and deletion of that lock file while the token is held; share-compatible readers are allowed. `unlock` closes the token only and leaves the file on disk so another writer can acquire the same name. Do not try to remove a lock file as part of release. The lock does not protect an unrelated asset unless all writers use the same companion.
 
-The existing write grant, sandbox checks and native path projection still apply. This contract covers an ordinary local file in a stable sandbox directory, not device, stream, UNC or redirected paths, directory-rename races, or byte-range locking. Other platforms retain the legacy process-local hold; this is not a portable lock protocol.
+The existing write grant, sandbox checks and native path projection still apply. This contract covers an ordinary local file in a stable sandbox directory, not device, stream, UNC or redirected paths, directory-rename races, or byte-range locking.
+
+**POSIX 跨进程锁。** Linux/macOS 的 `lock_exclusive` 打开/创建伴随锁文件（不截断已有内容）并用 `flock(LOCK_EX | LOCK_NB)` 建立 open-file-description 独占租约；第二个进程或第二句柄冲突返回 `AlreadyExists`，`unlock`/关闭释放租约且保留锁文件。它同样只保护共用同一伴随文件的写入者，不是字节范围锁或跨宿主 VFS 的锁协议（Web/引擎由宿主桥接或 profile 屏蔽）。VM 与 native AOT 的同进程/跨进程场景由 `crates/wang-cli/tests/fs_cross_process_lock.rs` 与 `Fs.test.wang` 覆盖。
 
 ## 能力矩阵（解释器，其他后端另列）
 
@@ -196,9 +198,9 @@ The existing write grant, sandbox checks and native path projection still apply.
 | `walk` 递归遍历 | ✅ | ✅ | ✅ | 遍历令牌；只列沙箱内条目 |
 | 临时目录 / 临时文件 | ✅ | ✅ | ✅ | 落在沙箱 `.wang-tmp` 下 |
 | symlink 创建 / 识别 | ✅ | ✅ | ✅ | 不跟随；跟随解析逃逸判 `SandboxViolation` |
-| 独占锁 | [partial] | [partial] | [partial] | 进程内咨询锁；跨进程 OS 锁未接 |
-| 宿主 VFS 注入 | [planned] | [planned] | [planned] | 预留 `HostFs` 钩子；未注入不走虚拟层 |
-| Wasm 运行时 | ❌ | ❌ | ❌ | 返回 `Unsupported` |
+| 独占锁 | ✅ | ✅ | ✅ | Windows 共享模式锁；Linux/macOS `flock` 跨进程独占；Web 通过宿主桥接/屏蔽 |
+| 宿主 VFS 注入 | ✅ | ✅ | ✅ | Rust 宿主 `Host::sys_fs_bridge`；Wasm 内存 VFS/宿主桥接；未注入默认本机沙箱 |
+| Wasm 运行时 | bridged/masked | bridged/masked | bridged/masked | 内存 VFS / 宿主桥接；不支持操作返回 `Unsupported` 或按 profile 屏蔽 |
 
 ## 示例
 

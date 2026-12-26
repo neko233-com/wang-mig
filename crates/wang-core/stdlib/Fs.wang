@@ -1,9 +1,6 @@
-// wang-fs — sandboxed cross-platform filesystem.
-//
-// All paths are resolved against the VM sandbox root (process cwd or the
-// `WANG_SANDBOX` environment variable). Traversal escapes (`..`, absolute
-// paths, `\\?\` prefixes, UNC paths, symlink redirects) are rejected with a
-// `SandboxViolation` envelope before any syscall touches the disk.
+// Sandboxed filesystem. Host virtual-FS injection is available through
+// `Host::sys_fs_bridge` (game-engine/Web splits); default hosts use the OS
+// filesystem under the sandbox root. WASM hosts use the in-memory/bridged VFS.
 //
 // Binary JSON envelopes carry lowercase hex strings. Byte-buffer helpers
 // expose owned bytes so callers need not decode those envelopes themselves.

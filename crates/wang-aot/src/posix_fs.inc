@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 
 enum { PX_READ = 1, PX_WRITE = 2, PX_DELETE = 4, PX_WALK = 8 };
@@ -18,7 +19,11 @@ static slot_t px_error(int code, const char *path) {
     switch (code) {
         case ENOENT: kind = "NotFound"; break;
         case EACCES: case EPERM: kind = "PermissionDenied"; break;
-        case EEXIST: kind = "AlreadyExists"; break;
+        case EEXIST:
+#if defined(EWOULDBLOCK) && EWOULDBLOCK != EAGAIN
+        case EWOULDBLOCK:
+#endif
+        case EAGAIN: kind = "AlreadyExists"; break;
         case EINVAL: case EBADF: case ENAMETOOLONG: kind = "InvalidPath"; break;
         case ELOOP: kind = "SandboxViolation"; break;
     }
@@ -246,9 +251,18 @@ static PXStream *px_streams;
 
 static int px_open_stream(PXPath p, int op, slot_t *result) {
     int flags = O_CLOEXEC | O_NOFOLLOW;
-    if (op != T_SYS_FS_OPEN_READER) flags |= O_WRONLY | O_CREAT;
-    if (op == T_SYS_FS_OPEN_WRITER) flags |= O_TRUNC;
-    if (op == T_SYS_FS_OPEN_APPEND) flags |= O_APPEND;
+    if (op == T_SYS_FS_OPEN_READER) {
+        flags |= O_RDONLY;
+    } else if (op == T_SYS_FS_LOCK) {
+        /* Do not truncate an existing companion file. O_RDWR lets flock
+         * establish the same cross-process exclusive lease on all POSIX
+         * hosts without changing bytes. */
+        flags |= O_RDWR | O_CREAT;
+    } else {
+        flags |= O_WRONLY | O_CREAT;
+        if (op == T_SYS_FS_OPEN_WRITER) flags |= O_TRUNC;
+        if (op == T_SYS_FS_OPEN_APPEND) flags |= O_APPEND;
+    }
     int fd = openat(p.parent, p.leaf, flags, 0666);
     if (fd < 0) return errno;
     if (op == T_SYS_FS_LOCK) {
@@ -260,6 +274,11 @@ static int px_open_stream(PXPath p, int op, slot_t *result) {
                 close(fd);
                 return EEXIST;
             }
+        }
+        if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+            int e = errno;
+            close(fd);
+            return (e == EWOULDBLOCK || e == EAGAIN) ? EEXIST : e;
         }
     }
     PXStream *s = malloc(sizeof(*s));

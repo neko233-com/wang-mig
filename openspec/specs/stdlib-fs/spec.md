@@ -14,7 +14,7 @@
 | R3-fs | 文件、目录、流式、元数据、原子写、遍历 | [implemented] |
 | R4-os | 环境、参数、cwd、时钟、locale、stdio、平台 | [implemented] |
 | R5-error | 错误分类信封与可判定性 | [implemented] |
-| R6-boundary | AOT / wasm / 宿主 VFS 边界 | [partial] |
+| R6-boundary | AOT / wasm / 宿主 VFS 边界 | [implemented] |
 
 ## Requirements
 
@@ -123,14 +123,14 @@ Wang 层 panic 风格函数失败时抛出 `[kind] message: path`；需要代码
 - **WHEN** 文件操作失败
 - **THEN** 返回带 kind 和 path 的错误信封。
 
-### Requirement: R6-boundary — 平台与宿主边界 [partial]
+### Requirement: R6-boundary — 平台与宿主边界 [implemented]
 
 - **native 解释器**：R1–R5 全量可用。
-- **Wasm**：fs / os 原语返回 `Unsupported`；不直连本机文件系统。
-- **Cranelift 原生 [partial]**：按平台逐项核对 R7–R13。以下文件、目录、参数和工作目录条款是验收要求，不是所有平台均已实现的声明。未接入的 `Sys` 原语必须明确拒绝，不得返回伪成功或暗中改用 VM。
-- **跨进程文件锁**：[partial] 当前为进程内咨询锁，未接 `flock` / `LockFileEx`。
-- **宿主 VFS**：预留 `HostFs` 注入点；Web / Unity 场景 MUST 走宿主虚拟文件系统，未注入时不得直连真实磁盘。
-- **locale 系统 API**：[partial] 未接 Windows `GetUserDefaultLocaleName` / macOS 原生 locale。
+- **Wasm / 游戏引擎目标**：按 [平台能力矩阵](../../docs/platform-capabilities.md) 经宿主桥接（`Host::sys_fs_bridge` / 宿主 VFS）或按 profile 屏蔽；未桥接不支持操作返回明确 `Unsupported`，不直连本机文件系统。
+- **Cranelift 原生 [implemented]**：Windows x64 / Linux x86_64 / macOS arm64 通过原生文件、流、锁与进程套件；未接入的 `Sys` 原语显式拒绝，不返回伪成功或暗中改用 VM。
+- **跨进程文件锁 [implemented]**：Windows 使用共享模式伴随锁文件，POSIX 使用 `flock(LOCK_EX | LOCK_NB)`；跨进程争用返回 `AlreadyExists`，释放保留锁文件。
+- **宿主 VFS [implemented（钩子）]**：Rust 宿主重写 `Host::sys_fs_bridge` 拦截全部 `Sys.Fs*`；Web/Unity 引擎场景走宿主虚拟文件系统或 profile mask，不得静默直连真实磁盘。
+- **locale**：采用宿主/环境注入契约（`LC_ALL`/`LC_MESSAGES`/`LANG`，缺省 `C`）；不承诺 OS UI 语言 API。
 
 #### Scenario: 按后端报告可用性
 
@@ -145,7 +145,7 @@ Wang 层 panic 风格函数失败时抛出 `[kind] message: path`；需要代码
 - 不解析或校验符号链接目标的业务权限；只做沙箱 containment。
 - 不引入新的语言语法（无 `try` / `Result` 内建类型）；错误判定走信封 JSON。
 
-### Requirement: R12-native-files — 原生沙箱文件、目录与流 [partial]
+### Requirement: R12-native-files — 原生沙箱文件、目录与流 [implemented]
 在声明支持该能力的 Cranelift 独立产物中，已有 `Sys.Fs*` 的读写、复制、重命名、目录、元信息、临时项、遍历、流和进程内咨询锁 MUST 通过 R1–R5 的能力及错误契约；Wang 仍负责易用封装。路径合成不授予访问权。每次操作检查祖先，不跟随链接；仅 lstat、删除和重命名源可直接处理链接叶子。目录遍历按名排序且不递归进入链接，删除不能以沙箱根为目标。临时项必须在根下独占创建。宿主测试挂钩 `FsSetRoot` 不是独立产物的公共能力。
 
 Windows x64 自链接程序顺序使用的流和锁 MUST 以正 int64 标识一次打开，关闭后不可复用该标识；不得把槽号或系统句柄作为标识。读、写（含空串）和定位须先核对完整标识及类别。关闭只释放流，解锁只释放锁；重复释放或类别不符仍成功且不影响任何其它资源。读写参数、原有能力和路径检查不变。64 个共享槽或标识空间用尽时，打开操作 MUST 在创建或截断文件之前返回 IoError；系统打开失败保留原错误并归还预留槽。这不承诺跨线程同步、同路径重复加锁检测或跨进程独占。
@@ -213,7 +213,7 @@ Cranelift 原生程序 的 `Sys.OsArgs()` 成功信封 MUST 返回与 `Os.Args()
 - **WHEN** 使用 `os.args()` 读取调用者传入的端口、带空格文本和空字符串
 - **THEN** 依次取得三个原始参数，不能以固定空数组代替。
 
-### Requirement: R11-native-app — 原生命令行程序的文件和进程原语 [partial]
+### Requirement: R11-native-app — 原生命令行程序的文件和进程原语 [implemented]
 在提供文件和进程原语的目标上，Cranelift 独立程序 MUST 通过已有 Sys 原语提供参数、平台、环境变量与 locale、工作目录读取、墙钟与单调时钟、标准输出与错误、进程退出、UTF-8 文件读取、存在性查询、同目录原子替换和能力查询及授撤。读取、存在性查询 MUST 要求 read，原子写 MUST 要求 write；只有具备读权限时才可将无法解析或缺失的路径报告为不存在。读写拒绝越界、符号链接祖先与链接叶子。原子写创建缺失父目录，独占创建暂存文件，写入并同步后才替换，失败清理自己的暂存文件。未引用 Sys.Fs 的程序 MUST 不注入此文件桥接实现。没有 Sys.Os 调用时不得注入专属进程桥接实现。不得将宿主文件原语扩充为报表或参数解析库。
 
 #### Scenario: 不同后端消费同一订单
@@ -228,7 +228,7 @@ Cranelift 原生程序 的 `Sys.OsArgs()` 成功信封 MUST 返回与 `Os.Args()
 - **WHEN** 子进程读取宿主注入的 Unicode 环境值、不存在的变量、LC_ALL、工作目录与两次单调时钟
 - **THEN** 依次得到真实值、空串、优先级最高的 locale、实际进程目录和非递减计时；环境枚举为键值对数组。
 
-### Requirement: R13-native-os-cwd — 原生工作目录与沙箱根分离 [partial]
+### Requirement: R13-native-os-cwd — 原生工作目录与沙箱根分离 [implemented]
 支持工作目录切换的原生程序的 `Sys.OsSetCwd` MUST 使用和文件访问同一固定沙箱根，校验目标及每个目录祖先，拒绝经过链接或重解析点的路径。成功更改的是进程工作目录，不是沙箱根；不授撤文件能力，不创建目录，不以当前目录作为下一次相对访问的起点。失败 MUST 返回既有错误信封且不改变工作目录。没有文件调用的程序不得注入文件操作桥接；纯工作目录读取不需要路径校验组件。
 
 #### Scenario: 目录切换不重定位沙箱

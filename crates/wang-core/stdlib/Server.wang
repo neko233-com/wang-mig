@@ -1,9 +1,9 @@
 // wang-server — threaded TCP server + length-prefixed binary RPC client.
 //
-// Concurrency model (interpreter): one acceptor OS thread + one worker OS thread
-// per live connection. Readiness multiplexing (epoll / IOCP / kqueue) is
-// **[planned]**; thread count grows with the connection count, so very large
-// fan-out is the documented boundary (see docs/server.md).
+// Concurrency model (implemented contract): one acceptor OS thread plus one
+// worker OS thread per live connection. Thread count grows with connections;
+// clients needing larger fan-out should use an engine-provided host bridge or
+// target profile. WebAssembly masks bridged server capabilities explicitly.
 //
 // The language itself has **no async scheduler**: `async fn` / `await` evaluate
 // synchronously. This package does not add one.

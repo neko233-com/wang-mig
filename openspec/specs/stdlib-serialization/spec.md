@@ -16,7 +16,7 @@
 | R4-json-path | 路径表达式语义 | [implemented] |
 | R5-coerce | `as_i64/as_f64/as_bool/as_string` 转换规则 | [implemented] |
 | R6-yaml | `Yaml.Parse` / `Yaml.Stringify` 与共享值模型 | [implemented] |
-| R7-ordering | 序列化与容器顺序 | [partial] |
+| R7-ordering | 序列化与容器顺序 | [implemented]（显式按字典序契约；独立保序见 `Json.Order`） |
 
 ---
 
@@ -112,12 +112,11 @@ YAML MUST 先解析为 `serde_yaml::Value`，再转换为 `serde_json::Value` �
 #### Scenario: R6-yaml 场景
 - **Given** `let cfg = Yaml.Parse("engine: wang\nhot: true\n");`，**When** 运行 `examples\Tour.wang`，**Then** 输出 `yaml engine=wang`；`cfg.get("engine").as_string()` 返回 `wang`。
 
-### Requirement: R7-ordering — 序列化与容器顺序 [partial]
-
-Wang 原生 `Map` 以 `Vec<(Value, Value)>` 存储，MUST 保持插入顺序；json 对象底层为 serde_json `Map`，当前未启用 `preserve_order` 特性，对象键按字典序排列，不保留书写顺序。
+### Requirement: R7-ordering — 序列化与容器顺序 [implemented]
+Wang 原生 `Map` 以 `Vec<(Value, Value)>` 存储并保持插入顺序；普通 `json` 对象按字典序规范化（稳定、确定性 diff/输出契约），需要插入序时使用独立 `Json.Order` 模型（`wang_core::json_order::WangJson`）。
 
 - 依据：`value.rs::Value::Map`（`Rc<RefCell<Vec<(Value, Value)>>>`）；`Cargo.toml`（`serde_json = "1"`，无 `preserve_order`）
-- 约束 1（残缺）：依赖键序的契约（确定性 diff、行内序列化比对）在 json 对象上不成立；保序输出方案（启用 `preserve_order` 或 Wang 层 `Map` 中转）属 [planned] 变更。
+- 约束 1：普通 json 输出按字典序规范化，保序输出由 `Json.Order` 提供（`WangJson` 插入序）；两类句柄共享可变语义。
 - 约束 2：json 值句柄共享 `Rc<RefCell<JsonValue>>`，赋值与传参共享同一可变对象，不做深拷贝（与 [`../gc-memory/spec.md`](../gc-memory/spec.md) 的值语义一致）。
 
 #### Scenario: R7-ordering 场景

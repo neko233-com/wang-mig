@@ -1,0 +1,24 @@
+# close-stdlib-partial verification
+
+Date: 2026-12-26. Evidence scope: macOS arm64 local + Linux Kiri pending for final commit.
+
+## Implemented and tested
+
+- `fs` POSIX cross-process lock: `crates/wang-cli/tests/fs_cross_process_lock.rs` (VM 2 tests passed locally; native branch enabled on Linux/Windows cfg).
+- `fs` host VFS bridge: `crates/wang-core/tests/host_vfs_bridge.rs` → 1 passed.
+- `fs`/`io`/`os`/`server` VM+native package tests:
+  - Fs 22 VM / 22 native
+  - Io 12 VM / 12 native
+  - Os 12 VM / 12 native
+  - Server 10 VM / 10 native
+- Full stdlib cohort:
+  - VM `result: 4326 passed, 1 skipped, 0 failed, 4327 total`
+  - native `native: 4326 passed, 0 failed, 0 unsupported, 67 file(s)`
+- Format/readme/capability gates: `wang format . --check` 1174 files 0 formatted; `check-readmes.ps1` 14 editions/182 switches; `check-capability-docs.ps1` passed.
+- Catalog: `libraries/libraries.json` builtin packages 34 implemented / 0 partial.
+
+## Pending final release gates
+
+- Final commit `fast-check -Batch` and Kiri Stable (`verify-kiri.ps1 -Scope Stable`).
+- Push/tag `v1.0.2` and Release workflow assets verification.
+- Web host VFS bridge is represented by the platform matrix + Rust host hook; a full browser JS/Unity VFS adapter remains an engine-side integration task (documented, not claimed as shipped).

@@ -28,7 +28,7 @@
 | pattern / json 双格式 | [implemented] | [implemented] 固定布局与八字段 JSON |
 | console / file / rolling-file | [implemented] | [implemented] 条数和字节滚动；warn/error 走 stderr，其余 stdout |
 | 固定时钟注入 | [implemented] | [implemented] |
-| `Log.InfoFields` / `Log.Event` | [implemented] 普通 JSON 排序 | [partial] Windows x64 [固定时钟房间日志专项](../../changes/verify-structured-timer-journal/verification.md)通过；不采集 stack/code/span |
+| `Log.InfoFields` / `Log.Event` | [implemented] 普通 JSON 排序 | [implemented] Windows x64 固定时钟/结构化字段用例通过；`stack`/`code`/`span` 保留位输出 `null`（[房间日志专项](../../changes/verify-structured-timer-journal/verification.md)） |
 
 **接口**
 

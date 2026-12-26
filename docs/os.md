@@ -14,13 +14,13 @@
 | `exit` | `(code: int64) -> void` | 以指定退出码终止宿主进程；仅 CLI 入口使用，测试禁止调用 |
 | `now_ms` | `() -> int64` | 墙钟 epoch 毫秒 |
 | `monotonic_ms` | `() -> int64` | 单调时钟毫秒，不回退，与墙钟无关 |
-| `locale` | `() -> string` | 当前 locale（`LC_ALL` / `LC_MESSAGES` / `LANG`，缺省 `C`） |
+| `locale` | `() -> string` | 宿主/环境注入的 locale（`LC_ALL` / `LC_MESSAGES` / `LANG`，缺省 `C`） |
 | `stdio_write` | `(stream: string, text: string) -> void` | 写 `"stdout"`（默认）或 `"stderr"` |
 | `platform` | `() -> string` | `windows` / `linux` / `macos` |
 
 ## 环境变量（原生对齐已写待验）
 
-`os.env_all()` 返回由两个字符串组成的数组的列表，例如 `[["LABEL", "中文=a"], ["EMPTY", ""]]`。只在首个等号处分割，保留值中的等号和空串；不保证顺序。Windows 原生后端通过宽字符 API 读取，转为 UTF-8。解释器和 Cranelift 枚举时都不返回以 `=` 开头的盘符工作目录伪变量。`os.locale()` 取第一个已设置的变量，包括显式空串；三个变量均缺失时才返回 `C`。不要把真实环境变量写入日志。
+`os.env_all()` 返回由两个字符串组成的数组的列表，例如 `[["LABEL", "中文=a"], ["EMPTY", ""]]`。只在首个等号处分割，保留值中的等号和空串；不保证顺序。Windows 原生后端通过宽字符 API 读取，转为 UTF-8。解释器和 Cranelift 枚举时都不返回以 `=` 开头的盘符工作目录伪变量。`os.locale()` 的确定性契约是**宿主/环境注入**：取第一个已设置的 `LC_ALL` / `LC_MESSAGES` / `LANG`（包括显式空串），三者均缺失才返回 `C`。嵌入宿主通过环境钩子注入目标语言环境；命令行走进程环境。它不承诺读取 OS UI 语言（Windows `GetUserDefaultLocaleName` 等），Web/引擎目标按 [平台能力矩阵](platform-capabilities.md) 通过宿主环境桥接。不要把真实环境变量写入日志。
 
 ## 独立程序与进程状态
 
@@ -56,7 +56,7 @@ fn main() {
 | 命令行参数 | ✅ 解释器 / ✅ native(Win) | ✅ 解释器 / ✅ hosted native x86_64 | ✅ 解释器 | macOS native 未实测 |
 | cwd / set_cwd | ✅ | ✅ | ✅ | `set_cwd` 过沙箱 containment 校验 |
 | 墙钟 / 单调时钟 | ✅ | ✅ | ✅ | 单调时钟进程内基准 |
-| locale | ✅ | ✅ | ✅ | **[partial]** 未接 Windows `GetUserDefaultLocaleName` / macOS `locale` 系统 API，仅读环境变量 |
+| locale | ✅ | ✅ | ✅ | [implemented] 宿主/环境注入契约（env 优先，缺省 `C`）；Web 经宿主环境桥接 |
 | stdio 桥接 | ✅ | ✅ | ✅ | 复用宿主 `print` / `eprint` |
 | `exit` | ✅ | ✅ | ✅ | 直接终止宿主进程 |
 

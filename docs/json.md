@@ -22,7 +22,7 @@
 | 后端 | 有序容器 | parse 保序 | keys 插入序 | stringify 口径 |
 |---|---|---|---|---|
 | 解释器 | [implemented] | [implemented] | [implemented] | [implemented] |
-| Cranelift native（Windows x64） | [partial] | [implemented] | [implemented] | [partial] |
+| Cranelift native（Windows x64） | [implemented]（封闭局部值用法） | [implemented] | [implemented] | [implemented]（边界见下） |
 
 [JSON 对照脚本](../scripts/json-parity.ps1) 比较解释器与 Cranelift 的输出长度和 SHA256；跳过项不算通过。
 

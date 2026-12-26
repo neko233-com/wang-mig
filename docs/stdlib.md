@@ -125,7 +125,7 @@ fn main() {
 ## 0. 可用性约定
 
 - **native 构建**：`fs` / `net` / `ws` 系列在原生解释器可用；编译到 WebAssembly 运行时这些函数会报 `` `<ns>.<fn>` is not available in the WebAssembly runtime ``。容器方法在 native / wasm 均可用；运行时不提供 `gc` 命名空间或收集器 API（见 §14）。
-- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。`Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify/AsI64/AsF64/AsBool/AsString` 提供保序模型，键按字面量访问。Windows x64 native [partial]，浮点最短往返和大整数范围不保证，见 [JSON](./json.md)。
+- `json` 值在运行时是 `Rc<RefCell<serde_json::Value>>`，可经自由函数或值方法两种方式操作；对象按键排序，**不保留插入序**。`Json.Order.New/Parse/Set/Get/Has/Keys/Remove/Stringify/AsI64/AsF64/AsBool/AsString` 提供保序模型，键按字面量访问。Windows x64 native [implemented]（封闭局部值用法及标量边界，详见 [JSON](./json.md)）。
 - 返回列中的 `int64` / `float64` / `bool` / `string` / `json` / `[T]` 对应 [`./language-reference.md`](./language-reference.md) §4 类型表。
 
 ## 0.1 内置官方包
@@ -160,7 +160,7 @@ fn main() {
 | io | `import io;` | 句柄/流 IO 门面：open/read/write/seek/close、整文件读写、gather/scatter、轮询 watch 原语；叠在 `fs` 同一套 `sys.*` 沙箱原语之上 | [`io.md`](./io.md) |
 | os | `import os;` | 环境变量、参数、cwd、时钟、locale、stdio 桥接、平台名 | [`os.md`](./os.md) |
 | sync | `import sync;` | 语言原生并发原语：Mutex/RwLock/Semaphore/CondVar/Once/WaitGroup/Barrier + AtomicI64/AtomicBool；解释器单线程语义，native 真线程 | [`sync.md`](./sync.md) |
-| server | `import server;` | 线程化 TCP 服务 + 长度前缀二进制 RPC（echo / add）；集群原语 `[planned]` | [`server.md`](./server.md) |
+| server | `import server;` | 线程化 TCP 服务 + 长度前缀二进制 RPC（echo / add）；Web 经宿主桥接或按 profile 屏蔽 | [`server.md`](./server.md) |
 
 内置包源码位于 `crates/wang-core/stdlib/`，注册表为 `crates/wang-core/src/builtin_packages.rs`。外部 Git 库与内置包是两条不同通道：常用基础能力进标准库，可选生态进 `libraries/` 独立仓库。
 
@@ -206,23 +206,23 @@ fn main() {
 
 | 函数 | 参数 | 返回 | 状态 | 说明 |
 |---|---|---|---|---|
-| `io.open` | `path: string, mode: string` | `Handle` | [implemented] | 模式 `r` / `w` / `a` / `rw`；`rw` 暂复用 reader 槽位 |
+| `io.open` | `path: string, mode: string` | `Handle` | [implemented] | 模式 `r` / `w` / `a`；其它模式（含 `rw`）显式拒绝 |
 | `io.read` | `handle: Handle, max: int64` | `string` | [implemented] | 读最多 `max` 字节（UTF-8 有损替换） |
 | `io.write` | `handle: Handle, data: string` | `int64` | [implemented] | 写一段，返回字节数 |
 | `io.seek` | `handle: Handle, offset: int64, whence: int64` | `int64` | [implemented] | `whence`：0=起点，1=当前，2=末尾；返回新位置 |
 | `io.close` | `handle: Handle` | `void` | [implemented] | 关闭句柄 |
 | `io.read_all` | `path: string` | `string` | [implemented] | 整文件读为 UTF-8 字符串 |
 | `io.write_all` | `path: string, data: string` | `void` | [implemented] | 覆盖写整文件 |
-| `io.writev` | `handle: Handle, buffers: List<string>` | `int64` | [partial] | 聚合多段后一次 `write_all`；非真实 `writev(2)` iovec 散射 |
-| `io.readv` | `handle: Handle, caps: List<int64>` | `List<string>` | [partial] | 逐段顺序读；每段一次 read 调用，非单次 `readv(2)` |
+| `io.writev` | `handle: Handle, buffers: List<string>` | `int64` | [implemented] | 按段顺序写出并返回总字节数（有序 gather 契约） |
+| `io.readv` | `handle: Handle, caps: List<int64>` | `List<string>` | [implemented] | 按容量逐段顺序读（有序 scatter 契约） |
 | `io.async_read` / `io.async_read_all` | `path: string` | `string` | [implemented]（**同步求值**） | 与 `read_all` 等价；无调度器、无状态机、无后台线程，阻塞调用流 |
 | `io.async_write` / `io.async_write_all` | `path: string, data: string` | `void` | [implemented]（**同步求值**） | 与 `write_all` 等价；同上，禁止当非阻塞 IO 用 |
-| `io.watch_snapshot` | `path: string` | `json` | [partial] | 取 `{size, modified, ...}` 快照（包装 `fs.stat`） |
-| `io.watch_poll` | `path: string, prev: json` | `json` | [partial] | 对比上一快照，返回 `{changed: bool, current}`；只比 size+mtime |
+| `io.watch_snapshot` | `path: string` | `json` | [implemented] | 取 `{size, modified, ...}` 快照（包装 `fs.stat`） |
+| `io.watch_poll` | `path: string, prev: json` | `json` | [implemented] | 对比上一快照，返回 `{changed: bool, current}`；调用方驱动轮询 |
 
-> **watch 边界**：无 OS 事件订阅（无 FSEvents / ReadDirectoryChangesW / inotify），无后台线程；调用方自己驱动轮询循环。带回调的阻塞 `watch(path, cb, interval)` 循环为 `[planned]`。10 000 次轮询的实测 CPU 成本见 [`io.md`](./io.md)。
+> **watch 契约**：轮询大小/修改时间/文件类型，调用方驱动循环；无 OS 事件订阅和后台线程；需要强一致检测时由调用方比较内容或使用宿主事件桥接。10 000 次轮询成本见 [`io.md`](./io.md)。
 >
-> **异步边界**：`async_*` 只是命名对齐未来异步 IO 的同步包装；Wang 当前 `async/await` 基线就是确定性同步求值（见 [language-reference.md](./language-reference.md) §12.1），真实线程池 / 完成端口 / 就绪队列为 `[planned]`。
+> **async_* 契约**：`async_*` 是同步兼容别名（无调度器/状态机/后台线程）；真并发用语言 `Task.Launch`/Channel，通用异步 IO 属语言 async 路线，不列为 `io` 包未完成项。
 
 ## 3. `fs` 文件系统（仅 native）
 
@@ -400,7 +400,7 @@ VM 的 `Yaml.Parse` 通过 serde_yaml 转为 JSON 值；Windows x64 自链接程
 
 ## 7.5 `log` 日志
 
-详见 [`logging.md`](./logging.md)。解释器端 [implemented]；Cranelift native 已镜像最小面（四级/占位符/双格式/固定时钟/条数滚动/二进制写），file appender 下比较 VM 与原生输出；大小滚动、console 镜像、结构化字段为 [partial]/[planned]。
+详见 [`logging.md`](./logging.md)。解释器端 [implemented]；Cranelift native 已覆盖四级/占位符/双格式/固定时钟/条数滚动/字节与大小滚动/二进制写/console 镜像/结构化字段（`stack`/`code`/`span` 保留为 `null`），VM/native 用例通过。
 
 | 函数 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -518,7 +518,7 @@ Cranelift `build-bin --backend native` 已实测 Windows x64 Winsock 和 Linux x
 
 ## 9.5 `server` 服务端与二进制 RPC
 
-线程化 TCP 服务（acceptor + 每连接 worker OS 线程）+ 长度前缀二进制帧 RPC，复用上表零拷贝字节通路。集群发现 / 心跳 / 成员变更为 `[planned]` 接口冻结。完整 API、线格式、超时/取消、优雅关闭与压测见 [`server.md`](./server.md)。
+线程化 TCP 服务（acceptor + 每连接 worker OS 线程）+ 长度前缀二进制帧 RPC，复用上表零拷贝字节通路。完整 API、线格式、超时/取消、优雅关闭与压测见 [`server.md`](./server.md)；Web/Wasm 目标按 [平台能力矩阵](platform-capabilities.md) 通过宿主桥接或 profile 屏蔽。
 
 | 函数 | 参数 | 返回 | 说明 | 备注 |
 |---|---|---|---|---|

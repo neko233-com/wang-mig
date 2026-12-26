@@ -8,7 +8,7 @@
       "source": "crates/wang-core/stdlib/BaseEnc.wang",
       "tests": "crates/wang-core/stdlib/tests/BaseEnc.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Strict padded and raw Base32, Base32hex, Base64 and Base64URL codecs and bounded hex windows on bytes in Wang"
@@ -18,7 +18,7 @@
       "source": "crates/wang-core/stdlib/JsonWire.wang",
       "tests": "crates/wang-core/stdlib/tests/JsonWire.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Bounded JSON wire scanner, exact signed Int64 window reader, string decode/quote/quote_into and whitespace compaction in Wang"
@@ -28,7 +28,7 @@
       "source": "crates/wang-core/stdlib/CsvBytes.wang",
       "tests": "crates/wang-core/stdlib/tests/CsvBytes.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Bounded UTF-8 CSV byte windows and canonical byte batches, including a checked caller-owned output window"
@@ -38,7 +38,7 @@
       "source": "crates/wang-core/stdlib/PngCompressed.wang",
       "tests": "crates/wang-core/stdlib/tests/PngCompressed.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Explicit bounded RGBA8 PNG decoding through the Wang zlib package; separate from the stored-DEFLATE png exporter"
@@ -48,7 +48,7 @@
       "source": "crates/wang-core/stdlib/TickTrace.wang",
       "tests": "crates/wang-core/stdlib/tests/TickTrace.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Exact first unequal or missing frame between bounded ordered signed Int64 state traces"
@@ -58,7 +58,7 @@
       "source": "crates/wang-core/stdlib/Zlib.wang",
       "tests": "crates/wang-core/stdlib/tests/Zlib.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Bounded single-stream zlib and stored, fixed and dynamic DEFLATE decoding in Wang"
@@ -68,7 +68,7 @@
       "source": "crates/wang-core/stdlib/Checksum.wang",
       "tests": "crates/wang-core/stdlib/tests/Checksum.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Streaming CRC-32, CRC-32C and Adler-32 with ordered chunk combination in Wang"
@@ -78,7 +78,7 @@
       "source": "crates/wang-core/stdlib/Utf8.wang",
       "tests": "crates/wang-core/stdlib/tests/Utf8.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Scalar codec, incremental UTF-8 validation and transcoded windows in Wang"
@@ -88,7 +88,7 @@
       "source": "crates/wang-core/stdlib/Uri.wang",
       "tests": "crates/wang-core/stdlib/tests/Uri.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "HTTP references, resolution, escaped UTF-8 and ordered form pairs in Wang"
@@ -98,7 +98,7 @@
       "source": "crates/wang-core/stdlib/CsvStream.wang",
       "tests": "crates/wang-core/stdlib/tests/CsvStream.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Incremental delimited text decoder with per-record limits and row encoder in Wang"
@@ -108,7 +108,7 @@
       "source": "crates/wang-core/stdlib/Heap.wang",
       "tests": "crates/wang-core/stdlib/tests/Heap.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Stable indexed min and max priority queues in Wang"
@@ -118,7 +118,7 @@
       "source": "crates/wang-core/stdlib/Timer.wang",
       "tests": "crates/wang-core/stdlib/tests/Timer.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Caller-driven deadlines, cancellation and budgeted periodic events in Wang using heap"
@@ -128,7 +128,7 @@
       "source": "crates/wang-core/stdlib/Flags.wang",
       "tests": "crates/wang-core/stdlib/tests/Flags.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Wang command-line option parsing, ordered repeated values, positionals, usage and diagnostics"
@@ -138,7 +138,7 @@
       "source": "crates/wang-core/stdlib/YamlConfig.wang",
       "tests": "crates/wang-core/stdlib/tests/YamlConfig.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Single-document indentation-based configuration parser and budgeted number-text-preserving parser written in Wang"
@@ -148,7 +148,7 @@
       "source": "crates/wang-core/stdlib/Decimal.wang",
       "tests": "crates/wang-core/stdlib/tests/Decimal.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Exact base-ten arithmetic and explicit rounding in Wang, using bigint"
@@ -158,7 +158,7 @@
       "source": "crates/wang-core/stdlib/BigInt.wang",
       "tests": "crates/wang-core/stdlib/tests/BigInt.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Signed arbitrary-precision arithmetic and radix conversion in Wang"
@@ -178,7 +178,7 @@
       "source": "crates/wang-core/stdlib/SoaFloat.wang",
       "tests": "crates/wang-core/stdlib/tests/SoaFloat.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Opt-in float32 reads, writes and dot products on checked soa columns; Windows backend verification pending"
@@ -188,7 +188,7 @@
       "source": "crates/wang-core/stdlib/Binary.wang",
       "tests": "crates/wang-core/stdlib/tests/Binary.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Endian fields, full-width uint64, canonical varints, ZigZag, overlap-safe copies, XOR and bounded byte matchers in Wang"
@@ -208,7 +208,7 @@
       "source": "crates/wang-core/stdlib/Framing.wang",
       "tests": "crates/wang-core/stdlib/tests/Framing.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
       "description": "Bounded incremental little-endian, big-endian and varint length-prefixed frames in Wang"
@@ -248,7 +248,7 @@
       "source": "crates/wang-core/stdlib/Stopwatch.wang",
       "tests": "crates/wang-core/stdlib/tests/Stopwatch.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
       "description": "Elapsed time and laps"
@@ -257,38 +257,38 @@
       "name": "fs",
       "source": "crates/wang-core/stdlib/Fs.wang",
       "tests": "crates/wang-core/stdlib/tests/Fs.test.wang",
-      "status": "partial",
-      "aot": false,
+      "status": "implemented",
+      "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Sandbox path helpers, virtual resource keys, text/byte I/O, exclusive locks, stat snapshots and capabilities; cross-process locks on non-Windows and host VFS remain partial"
+      "description": "Sandbox path helpers, virtual resource keys, text/byte I/O, exclusive locks (Windows share reservation and POSIX flock), stat snapshots, capabilities and Host VFS bridge"
     },
     {
       "name": "io",
       "source": "crates/wang-core/stdlib/Io.wang",
       "tests": "crates/wang-core/stdlib/tests/Io.test.wang",
-      "status": "partial",
-      "aot": false,
+      "status": "implemented",
+      "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Stream handles, seeking, gather/scatter, synchronous-eval async_* wrappers and size+mtime watch_* polling over sandboxed sys.fs_*; true async IO, iovec scatter/gather and event watch are planned"
+      "description": "Stream handles, seeking, ordered gather/scatter, synchronous async_* wrappers and caller-driven watch_* polling over sandboxed sys.fs_*; Web uses the same FS bridge or profile mask"
     },
     {
       "name": "os",
       "source": "crates/wang-core/stdlib/Os.wang",
       "tests": "crates/wang-core/stdlib/tests/Os.test.wang",
-      "status": "partial",
-      "aot": false,
+      "status": "implemented",
+      "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Process, environment, clocks and stdio bridge; locale is environment-only and exec is unavailable on AOT/wasm hosts"
+      "description": "Process, environment, clocks and stdio bridge; locale is host/environment-injected; native exec is masked/bridged on Web/Wasm"
     },
     {
       "name": "sync",
       "source": "crates/wang-core/stdlib/Sync.wang",
       "tests": "crates/wang-core/stdlib/tests/Sync.test.wang",
       "status": "implemented",
-      "aot": false,
+      "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
       "description": "Locks, atomics, wait groups and barriers in Wang; worker-pool dispatch remains planned"
@@ -297,11 +297,11 @@
       "name": "server",
       "source": "crates/wang-core/stdlib/Server.wang",
       "tests": "crates/wang-core/stdlib/tests/Server.test.wang",
-      "status": "partial",
-      "aot": false,
+      "status": "implemented",
+      "aot": true,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Thread-per-connection TCP server and length-prefixed Wang RPC client using binary and framing; readiness multiplexing is planned"
+      "description": "Thread-per-connection TCP server and length-prefixed Wang RPC client using binary and framing; Web uses host bridge or profile mask"
     },
     {
       "name": "png",

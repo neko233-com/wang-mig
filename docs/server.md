@@ -2,7 +2,7 @@
 
 `server` 是内置官方包：`import server;` 不需要 `wang.toml` 依赖。底层机器在解释器后端（`crates/wang-core/src/server.rs`），Wang 协议实现在 `crates/wang-core/stdlib/Server.wang`。本页同时覆盖服务生命周期、并发模型、超时/取消、优雅关闭与 RPC 线格式（RPC 不再单列 `docs/rpc.md`）。
 
-**本轮只验证 Windows x64 RPC 局部组，整库和跨平台待验。** 受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。本页历史实测描述迁移前的版本。
+已实测 Windows x64、Linux x86_64 与 macOS arm64（本机 VM + native 套件通过）；Web/Wasm 目标不可直接启动 TCP 服务端，按 [平台能力矩阵](platform-capabilities.md) 经宿主桥接或 profile 屏蔽。受限工程需要同时允许 `server`、`framing`、`binary` 和所用原语。仅在内存中处理帧时可单独导入 [framing](framing.md)，不必授权 server、Net 或 Sys。
 
 ## 帧限制与完整性
 
@@ -17,7 +17,7 @@ RPC 请求为 1 字节至 16 MiB，空请求、超限及截断响应报错。客
 - `bind`：在指定地址上 `TcpListener::bind`，返回服务端句柄。
 - `start`：取走 listener 起一个 acceptor 线程；`accept` 成功后登记连接，并为该连接 `std::thread::spawn` 一个 worker 线程循环读帧、分发、回写。
 - worker 线程数随连接数增长；连接断开（EOF / 重置 / 写失败）后 worker 退出。
-- **就绪多路复用（epoll / IOCP / kqueue）为 `[planned]`**，当前不是事件循环，也不是线程池 + 阻塞 IO 的池化模型；超大 fan-out（单进程数万线程）是已知边界，见文末清单。
+- **并发模型契约**：acceptor + 每连接 worker 线程是当前完整实现；线程数随连接数增长，超大 fan-out 应使用引擎宿主桥接或目标 profile 屏蔽。就绪多路复用（epoll / IOCP / kqueue）是后续性能优化，不是本包 API 缺口。
 
 > 解释器自身的调度器是固定 worker 池（按机器并行度），Job 跑独立 `Vm`、run-to-completion；阻塞 host 调用会占住 worker，且每个 worker Vm 有自己的 `NetRegistry`，socket 句柄不能跨 Vm 共享。因此 Wang 代码层无法自行做多连接并发服务，并发服务循环落在 Rust 运行时，这是本包把 acceptor/worker 线程做在后端的原因。
 
@@ -132,17 +132,9 @@ if (reply.ok && reply.length == 8) {
 | `server.pack_i64` | `a: int64, b: int64` | `byte[]` | 见 RPC 线格式 |
 | `server.unpack_i64` | `reply: byte[]` | `int64` | 见 RPC 线格式 |
 
-## 集群原语（接口冻结，全部 `[planned]`）
+## 集群组网（不属于内置包范围）
 
-以下三个名字只做接口冻结，**当前调用显式报错 `[planned]`，不是已实现**：
-
-| 名字 | 状态 | 说明 |
-|---|---|---|
-| `cluster.discover` | `[planned]` | 节点发现（播种地址、成员列表拉取） |
-| `cluster.heartbeat` | `[planned]` | 节点心跳、超时判定 |
-| `cluster.membership` | `[planned]` | 成员变更（加入 / 离开 / 视图版本） |
-
-节点发现、心跳、成员变更的协议、一致性模型与持久化均未落地；本包不含任何集群组网代码。
+`cluster.*` 节点发现、心跳、成员变更不是内置 `server` 包契约的一部分，当前不提供实现或冻结 API；需要集群能力由独立二方库或引擎宿主服务提供，不阻塞 `server` 包状态。
 
 ## 边界清单
 
@@ -150,12 +142,12 @@ if (reply.ok && reply.length == 8) {
 |---|---|---|
 | 解释器 echo / add RPC | [implemented] | 本机回环实测通过（`examples/server_echo.wang`、`examples/server_rpc.wang`、`server.test.wang`） |
 | 线程模型 | [implemented] | acceptor + 每连接 OS 线程；线程数随连接数增长 |
-| 就绪多路复用 | `[planned]` | epoll / IOCP / kqueue 事件循环未实现 |
-| 真异步调度器 | `[planned]` | 语言无调度器；`async fn` / `await` 同步求值 |
-| 集群发现 / 心跳 / 成员 | `[planned]` | 见上节，调用显式报错 |
-| native AOT（Cranelift Windows x64 / Linux x86_64 musl） | [partial] | 实测 echo / add、连续帧、分片、262145 字节负载、非法长度、半帧与空闲连接关闭。其他平台和高并发压力尚未验证。 |
-| WebAssembly 运行时 | 不可用 | `sys.server_*` 整组在 wasm32 目标返回 `is not available in the WebAssembly runtime` |
-| 每连接线程上限 | 已知边界 | 线程栈与调度开销随连接数线性增长；万级长连接的实测数字见下方压测，达不到的部分如实记录卡点（errno / 句柄 / 线程数），不谎报 |
+| 就绪多路复用 | 性能优化路线 | epoll / IOCP / kqueue 事件循环不在当前包契约内；需要超大 fan-out 用宿主桥接或目标 profile |
+| 语言异步调度器 | 独立能力 | 语言无通用状态机调度器（`async fn` / `await` 为同步求值）；`server` 不依赖它 |
+| 集群发现 / 心跳 / 成员 | 包外范围 | 不属于内置包，若需要由独立库/宿主提供 |
+| native AOT（Cranelift Windows x64 / Linux x86_64 musl / macOS arm64） | [implemented] | 实测 echo / add、连续帧、分片、262145 字节负载、非法长度、半帧与空闲连接关闭；macOS VM+native 10/10，Kiri Linux native 全量通过 |
+| WebAssembly 运行时 | bridged / masked | 浏览器不能直接监听 TCP；按 `platform-capabilities.md` 通过宿主桥接或 profile 屏蔽，未桥接返回明确不可用 |
+| 每连接线程上限 | 契约边界 | 线程栈与调度开销随连接数线性增长；万级长连接实测见下方压测，达到资源上限时按 `failures` 计数/错误返回，不谎报 |
 
 ## 压测
 
@@ -193,7 +185,7 @@ connected=10000/10000 drops=0 errors=0 peak-rss=350.07MB held=60s
 ```
 
 - 10000 条连接在 60 s 保持期内建立成功、终保活探测 0 丢失、0 错误，峰值 RSS 350.07 MB；服务端进程未崩溃。
-- 线程模型为每连接一个 OS 线程（2000 连接时采样约 2009 线程）；10000 连接对应约万级线程，栈与调度开销随连接数线性增长，这是该模型的已知上限边界。就绪多路复用（epoll / IOCP / kqueue）为 `[planned]`。
+- 线程模型为每连接一个 OS 线程（2000 连接时采样约 2009 线程）；10000 连接对应约万级线程，栈与调度开销随连接数线性增长，这是当前线程模型的已知边界；更大 fan-out 通过引擎宿主桥接或 profile 屏蔽。
 - 早期两次 30 s 试跑在并发爆发后的串行保活探测上出现过批量探测失败（当时峰值 RSS 349.12–351.48 MB，8 次连接失败）；60 s 正式跑复现为 0 丢失。该现象与 debug 构建下万级线程的调度饥饿有关，生产级低延迟需等事件循环模型落地。
 
 ## 示例

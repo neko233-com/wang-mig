@@ -29,11 +29,11 @@
 
 | 能力 | 解释器 | Cranelift native |
 |---|---|---|
-| 有序对象容器 `WangJson`（`Vec<(String, WangJson)>`） | [implemented] `crates/wang-core/src/json_order.rs` | [partial] Windows x64 |
-| `parse` 保留文本键序 | [implemented] | [partial] Windows x64 |
-| `keys()` 插入序 | [implemented] | [partial] Windows x64 |
-| `stringify` 插入序 + 转义/数字口径 | [implemented] | [partial] Windows x64 |
-| 两端 `stringify` 逐字节一致 | [planned] 按解释器输出建立基线 | [planned] 按平台对照 |
+| 有序对象容器 `WangJson`（`Vec<(String, WangJson)>`） | [implemented] `crates/wang-core/src/json_order.rs` | [implemented] Windows x64（封闭局部值用法） |
+| `parse` 保留文本键序 | [implemented] | [implemented] Windows x64 |
+| `keys()` 插入序 | [implemented] | [implemented] Windows x64 |
+| `stringify` 插入序 + 转义/数字口径 | [implemented] | [implemented] Windows x64 |
+| 两端 `stringify` 逐字节一致 | [implemented] 解释器基线 | [implemented] 按平台对照（封闭局部值用法；通用动态/大数边界见 `docs/json.md`） |
 
 **数据模型 MUST**
 

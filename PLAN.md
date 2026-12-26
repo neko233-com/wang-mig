@@ -54,7 +54,7 @@
 
 ### 2.1 内置标准库收口
 
-- [ ] 逐项核对 34 个内置包的真实实现与测试：当前目录标记 30 partial / 4 implemented；优先核对 `fs`、`io`、`os`、`sync`、`network`、`server`、`json`/`yaml`、`binary`/`framing`、`decimal`/`bigint`、`utf8`/`uri`/`baseenc`/`checksum`/`zlib`、`logging`。
+- [ ] 逐项核对 34 个内置包的真实实现与测试：当前目录标记 30 partial / 4 implemented（以 `libraries.json` 为准）；发布硬门禁要求全部 34 项 `implemented`（`partial` 清零），逐项给出 VM + native + 适用 WBC/宿主桥接证据；优先收口 `fs`、`io`、`os`、`server`。跨平台游戏引擎场景必须按目标显式屏蔽或宿主桥接模块（如 Web 桥接 `fs`，不可用返回明确 `Unsupported`/编译期拒绝），矩阵见 `docs/platform-capabilities.md`。
 - [ ] 关闭核心缺口：JSON/YAML 浮点精度/重复键/深度/往返，文件并发与 watch，异步 I/O 命名与真实行为边界，日志滚动/字段/刷新。
 - [ ] 每个内置包必须有 VM + native（及适用 WBC）证据；仅目录标记或部分冒烟不签收。
 
