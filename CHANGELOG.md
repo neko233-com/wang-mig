@@ -1,0 +1,86 @@
+# Wang Changelog
+
+本文件记录 Wang 语言的用户可见变更、行为改革、兼容性影响与发布审核。格式参考 Keep a Changelog，版本遵循 SemVer；仅发布补丁版本时更新本文件。更完整的内部变更、改革、审核与证据索引见 [docs/change-records.md](docs/change-records.md)。
+
+机器读取请使用 `wang changelog --json`（`wang-changelog/1`）。破坏性变化会明确标注迁移方式；未完成的计划项不会写成已发布能力。
+
+## [1.0.2] - 2026-12-26
+
+### Release
+- 补丁发布，取代 `v1.0.1`：`v1.0.1` 的 Release 工作流在 `editors / packages` 的 `wasm32-unknown-unknown` 编译阶段失败，没有发布任何 release 资产；本版本修复该失败并重新通过门禁。
+
+### Added
+- 原生 `wang changelog [--version VERSION] [--all] [--json]`：默认输出当前版本可读发布说明，`--json` 输出 `wang-changelog/1` 结构化文档，供 Agent 和人类共用同一份受版本控制的日志。
+- 新增 `CHANGELOG.md`、[docs/change-records.md](docs/change-records.md) 变更/改革/审核台账与 [docs/agent-cli.md](docs/agent-cli.md) Agent 查询索引；`AGENTS.md` 与 `docs/developer-gates.md` 要求行为改动同步更新日志、台账、规格、文档与测试。
+- 新增 [docs/openidea-marketplace.md](docs/openidea-marketplace.md)：记录 OpenIDEA 插件发布/收录流程、需要的账号登录与发布者签名步骤，以及 OpenIDEA 插件 WebAssembly 由 Rust 胶水层向 Wang 编写迁移的能力缺口。
+- 新增 [docs/agent-cli.md](docs/agent-cli.md)：索引面向 Agent/CI 的只读 JSON 查询、退出码/协议约定与人类可读默认入口。
+- OpenIDEA 独立仓库 [neko233-com/wang-openidea](https://github.com/neko233-com/wang-openidea) 新增 Wang 解析器实时语法诊断（稳定诊断码 + UTF-16 范围，支持 `.script.wang`），主仓子模块指针更新到新提交。
+- 普通 `wang check` 增加 `@WangSymbol` 形态校验，与持久符号身份规格对齐。
+
+### Changed
+- 版本号同步为 `1.0.2`（Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README、安装文档与 Win64 运行时资产）。
+- 更新 `editors/README.md` 与 `docs/editor-plugins.md` 的 OpenIDEA 能力描述；`fast-check.ps1 -Paths` 支持逗号分隔路径；全部 `docs/i18n/README-*.md` 版本标记同步到 `1.0.2`。
+
+### Fixed
+- 修复 Windows MSVC 构建失败：`crates/wang-aot/src/runtime_types.c` 的 `#pragma intrinsic` 从函数体移到文件作用域（MSVC `C2156`），并重建 Win64 runtime-types 对象。
+- 修复 `wasm32-unknown-unknown` 下 `wang-core` 编译失败：按目标平台隔离 `NetRegistry` 字段、宿主字段与 `Net.*`/`Websocket*` 分发（`Net.*` 在 wasm 仍显式不可用），使 `editors / packages` 可继续构建。
+- 修复 Git 隔离单测并行修改 `WANG_HOME` 的竞态（串行化环境变量测试，保持常规并行单测）。
+- 文档同步：`@WangSymbol` 校验状态与持久身份说明。
+
+### Audits
+- `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch`：6/6 通过（format、cargo check/test all-targets、stdlib/tests/examples）；记录见 `docs/change-records.md`。
+- OpenIDEA 插件独立仓库：`cargo test` 3/3 通过（含新诊断用例），`cargo build --release --target wasm32-wasip2` 成功产出 `wang_openidea.wasm`（约 1.4 MB，本地验证，未上架）。
+- `v1.0.1` 发布失败原因与修复已归档；本版本的 Kiri Stable 与 Release 验收结果记录在 `docs/change-records.md`。
+
+## [1.0.1] - 2026-12-26
+
+### Release
+- 已创建并推送标签 `v1.0.1`，但 Release 工作流的 `editors / packages` 在 `wasm32-unknown-unknown` 编译 `wang-core` 时失败（`crate::net::NetRegistry` 字段未按目标隔离），因此没有发布任何 release 资产；本版本被 `1.0.2` 取代。标签保留作历史追溯，不覆盖已发布资产（本版本未发布）。
+
+### Added
+- WBC 全语言 lowering 扩展：泛型类单态化、float32 值结构字段打印、动态 `Channel.TryReceive` 与 `any` 转换、`Rc`/`Arc`/`Weak`/`Arena` 所有权、窄整数文本插值、类型化全局、`Mock.*`/`Net.*`/`Websocket*`/`Http.*`/`Sys.*` 宿主调用与标量返回、可变未注解整数局部变量；寄存器帧扩到 256 并支持作用域寄存器回收。
+- WBC 加载期生成并验证精确 safepoint 栈图；安装/激活库前先验证字节码；注解标量图缓存与普通分发隔离。
+- 命名函数不可变别名可调用/传递；`@Specialize` 同类型整数特化支持 `+ - * / %`。
+- 持久符号与 schema 身份文档对齐；`@WangSymbol` 校验需求记录（普通 check 校验在 1.0.2 完成）。
+- 包管理与热更：`wang update` 受管安装/回滚；安装脚本支持回滚别名与 pwsh 回退；根 `wang.lock` 带冲突保护原子发布。
+- F04 Git 获取加固与准入边界（排除源拒绝、传输策略），并新增本地回环 TLS smart-HTTP HTTPS 夹具测试。
+- 视图与内存：`MemView` 后备 generation 失效检查贯穿 VM/WBC/AOT，陈旧视图 trap 与 VM 对齐。
+- 原生 AOT：宿主 native SIMD 归约与 packed list、`Crypto.Sha512`、`Time.NowUs`、共享 xorshift `Random` 内建、`Io.ReadAllStdin`、`Io.ReadChunk(max)`、`FsSetRoot` 拓宽/迁移、glibc `dlopen` 动态链接修复、可移植 trap 源行、musl `Runtime.Platform` 修复、零工具链 Linux 交叉链接与 Zig 0.14.1 固定。
+- 新增 `scripts/fast-check.ps1` 与批量扫描/增量快验证工作规则；新增 `scripts/verify-kiri` 相关固定工具链改进。
+- 标准库审计与覆盖补齐（34 个内置包核对；用例增量见测试套件）。
+
+### Changed
+- 版本号同步为 `1.0.1`；`wang build-bin --backend vm` 等文档口径统一为 WBC 包。
+- 分阶段 push 与仅补丁版本发布规则写入贡献协议；中版本/大版本仍需用户确认。
+
+### Fixed
+- 修复 WBC 注解图缓存污染、WBC 分支下 `Sys.*` 操作名支配、WBC 可变局部整数 lowering 等问题。
+- 修复 `RuntimeInfo` 版本断言、Win64 runtime-types 资产标记、Kiri 交叉构建 BSS/工具链、Windows MSVC cfg 与 git NUL 配置、Arc 计数竞态测试等。
+
+### Audits
+- 内置标准库逐项审计与缺口补齐；`PLAN.md` 重新审核；`docs/foundation.md` 能力范围同步。
+- 本地 fast-check、`verify-kiri`（`adba18a3` 上 VM 串行/并行 56871 passed, 2 skipped；native 56871 passed, 0 unsupported）通过；GitHub Release 失败留证。
+
+## [1.0.0] - 2026-12-22
+
+### Release
+- 首个正式 `1.0.0` 发布线；线上发布与本地 macOS 打包证据见 [EVIDENCE.md](EVIDENCE.md) 与 `build/local-ci/kiri`。
+
+### Added
+- 语言与运行时基座：解释器语义基准、Cranelift 原生 AOT、`WANGWBC1` / `wanglib/1` / `wbc/1` 混合 AOT/WBC 热更容器、无 tracing GC 的显式所有权模型（`rc`/`arc`/`weak`/`arena`）、统一 `Result`/`Panic` 错误模型。
+- 类型与布局：Go 风格全称类型（`int`/`int64`/`float64`/`byte`/`string`/`bool`）、`;` 字段、值结构/POD 布局、固定数组、float32x4/int32x4、泛型容器、注解/反射、接口与模块裁剪。
+- 工具链：`wang check`/`run`/`test`（VM/native）/`build`/`build-bin`/`build-lib`、WBC 包、Git 包管理与锁、工作区、任务运行器、嵌入 C ABI v2、profiler/analysis、`wang editor` 单文档语义服务、编辑器插件与 TypeScript Wasm API。
+- 标准库：34 个内置包（含 fs/os/io/sync/network/server/json/yaml/binary/decimal/bigint/utf8/uri/baseenc/checksum/zlib/logging 等）与官方外部库目录。
+- 发行：Windows MSI（x64/ARM64）、Linux 静态 musl（x64/ARM64）、macOS（x64/ARM64）打包与安装脚本。
+
+### Changed
+- 废弃并物理删除旧 `WANGLIB\x01/\x02` 源码归档与 `--format` 参数；`WANGWBC1` 成为唯一生产与热更格式。
+- 类型名只接受 Go 风格全称，字段分隔符只接受 `;`；不保留历史兼容层。
+
+### Audits
+- 1.0.0 发布门禁证据与全量验证记录：见 [EVIDENCE.md](EVIDENCE.md)、[docs/foundation.md](docs/foundation.md)、`openspec/changes/*/verification.md`。
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- 首个公开初始发布：语言运行时、工具链与分发站点基座；后续 1.0.0 稳定线在其上重构，详细历史提交见 Git 历史与 [EVIDENCE.md](EVIDENCE.md)。

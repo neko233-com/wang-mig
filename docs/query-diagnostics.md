@@ -36,6 +36,14 @@ stdout 只有一份紧凑的 `wang-build-plan/1`。成功的 `plan` 包含按相
 
 `wang run app.wanglib --error-format json` 保留常规 `WANGWBC1` 容器验证（魔数/ABI/target/摘要/镜像/程序/栈图/slab）、用户参数、stdout 与显式退出码。仅此非监视模式省略文本错误尾行；旧 `WANGLIB` 源码归档按打开错误拒绝。容器缺失、非 `WANGWBC1` 或校验失败时，CLI 把已有错误字符串写成一行 JSON 诊断，位置字段为 `null`，不猜测源码位置。WBC 全局初始化/入口执行失败同样以无源码位置的 JSON 诊断报告当前消息（不合成归档内文件名/行列/调用栈）。正常输出和显式退出状态（包括非零）不因此产生错误诊断。程序自己的 stderr 不经改写；若要混用，调用者须区分这两种来源。默认文本、`--watch` 和独立可执行文件的行为不变。
 
+## 发布日志查询
+
+`wang changelog [--version VERSION] [--all] [--json]` 读取编译时内嵌的仓库 `CHANGELOG.md`，不执行程序、不检查项目也不访问网络。
+
+- 默认输出当前 workspace 版本的发布说明（纯文本，按 `###` 分类与 `-` 条目排版）；`--version 1.0.1` 或 `--version v1.0.1` 选择历史版本；`--all` 输出全部版本。
+- `--json` 返回单份 `wang-changelog/1`：`current_version`、`source: "CHANGELOG.md"` 与 `releases` 数组（`version`、`date`、`current`、`sections[{title, items}]`）。默认包含全部版本；与 `--version` 同用时只含所选版本。
+- 未知版本、当前版本缺少日志节或日志格式错误时退出 1 并输出错误说明，不返回部分 JSON。发布登记与完整审计记录见 `docs/change-records.md`；人类可读记录同时保存在 `CHANGELOG.md`。全部 Agent 查询入口与 JSON 格式索引见 [Agent CLI](agent-cli.md)。
+
 ## 单工程增量检查
 
 编辑器需要连续检查而不启动程序时，保持一个进程并通过标准输入逐行发送 JSON：

@@ -14,7 +14,7 @@ git submodule status
 |---|---|---|
 | [Rider / IntelliJ IDEA](https://github.com/neko233-com/wang-jetbrains) | Settings → Plugins → 齿轮 → Install Plugin from Disk，选 `wang-jetbrains-版本.zip`，不用解压 | 平台 262+，启用 TextMate Bundles；Tools / 编辑器右键 / Find Action 提供格式化、定义、文件内引用和局部重命名 |
 | [VS Code](https://github.com/neko233-com/wang-vscode) | Extensions → Install from VSIX，选 `wang-lang-版本.vsix` | F12 定义、Shift+F12 引用、F2 局部重命名、悬停、大纲、格式化 |
-| [OpenIDEA](https://github.com/neko233-com/wang-openidea) | Settings → Plugins → Install Plugin from Package File，选 `.oiplugin`；Code Style → Formatter → Plugin Formatters 选 Wang | 插件 API 1.21+，独立 Wasm 组件；语法高亮、定义、悬停、引用高亮、局部重命名、整篇格式化。不是 Open VSX |
+| [OpenIDEA](https://github.com/neko233-com/wang-openidea) | Settings → Plugins → Install Plugin from Package File，选 `.oiplugin`；Code Style → Formatter → Plugin Formatters 选 Wang | 插件 API 1.21+，独立 Wasm 组件；语法高亮、定义、悬停、引用高亮、局部重命名、整篇格式化与解析器语法诊断（UTF-16 范围，支持 `.script.wang`）。不是 Open VSX；市场收录与签名步骤见[OpenIDEA 发布指引](openidea-marketplace.md) |
 | [TypeScript](https://github.com/neko233-com/wang-typescript) | `npm install ./build/editors/1.0.0/neko233-com-wang-1.0.0.tgz`（按版本替换） | 浏览器及 Node ESM。用 `createWang(bytes)` 加载包内的 `dist/wang.wasm`，提供 highlight / symbols / symbolAt / definition / references / rename / format |
 
 **Rider 优先。** 先在终端验证 `wang editor --help`，确认安装的是本次构建或更新版本的 CLI。未加入 PATH 时，在启动 IDE 之前把环境变量 `WANG_CLI` 设为 wang.exe 绝对路径。插件动作可在 Keymap 自行绑定按键，不接管 ReSharper 全局快捷键。VS Code 可用机器级 `wang.executablePath`，未配置且 PATH 找不到 CLI 时使用内嵌格式化器。网页和 OpenIDEA 不需要启动子进程。编辑器 Wasm 桥接为 [experimental]，不是运行 Wang 游戏的宿主。
@@ -25,7 +25,7 @@ git submodule status
 - 插值表达式里嵌套的普通字符串、原始字符串以及多行字节字面量，均按原始词法范围保留，换行两侧的空格、制表符和 LF／CRLF 也是内容。结束引号后的代码仍参与后续行的缩进计算。`wang format 文件.wang --check` 不写文件；有改动时非零退出，写入并再次检查后应返回 0。
 - [editor.rs](../crates/wang-core/src/editor.rs) 直接处理内存快照，不执行项目、下载依赖或调用构建钩子。按声明、块作用域、类型和部分已知接收者解析。输入语法不完整时保留词法高亮，不提供假位置。
 - 命令 `wang editor --offset N [--rename NAME]` 从 stdin 读源码。起点为 0，单位 UTF-16，必须落在符号内的 Unicode 标量边界。UTF-16 代理对中间的位置会在查询或验证重命名前直接拒绝；混合宽度、原始 CRLF 与开头 BOM 仍按 stdin 中的实际 UTF-16 码元计数。输出一行：种类、名称、声明起点、各引用起点（制表符分隔）。失败退出非零；命令仅验证候选名、返回位置，不直接改文件。
-- 重命名只改当前绑定及其使用，包括字符串插值，不动注释、普通字符串或被遮蔽的同名变量。构造表达式中的类型名只指向本模块类型声明，不会成为同名局部变量的引用；带模块限定的外部构造不猜测指向本文件的声明。保守拒绝文件中已出现的其他标识符、保留名和关键字。跨文件引用、重命名公开 API、提取方法、移动类、完整 LSP、语义补全和实时诊断均为 [planned]。
+- 重命名只改当前绑定及其使用，包括字符串插值，不动注释、普通字符串或被遮蔽的同名变量。构造表达式中的类型名只指向本模块类型声明，不会成为同名局部变量的引用；带模块限定的外部构造不猜测指向本文件的声明。保守拒绝文件中已出现的其他标识符、保留名和关键字。跨文件引用、重命名公开 API、提取方法、移动类、完整 LSP、语义补全和类型级实时诊断均为 [planned]；OpenIDEA 插件已接入解析器语法诊断（稳定诊断码 + UTF-16 范围）。
 - 对不含导入、检查通过的单文档，`Motion.Move(raw) if (raw > 0) => raw` 中的三个 `raw` 属于同一个局部绑定。重命名只返回该分支内的位置，不影响其他分支的同名绑定，也不改构造器或枚举成员名。`_` 是弃元，不能作为该绑定的重命名目标。无法证明时不猜测绑定，不加载其他文件。
 - Rider / VS Code 共用 `source.wang`，包括类型全称、类、枚举、接口、函数声明和调用、字段、注解、数字、注释、原始字符串、插值。正则高亮不表示已完成类型推断。
 
@@ -39,7 +39,9 @@ cargo test -p wang-core --lib editor::
 pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"
 ```
 
-输出在 `build/editors/<工作区版本>/`。脚本用真实 Wang CLI 测试 Rider、VS Code 桥接，运行 OpenIDEA 单元测试、TypeScript Wasm 测试并验证包结构。手动验收：打开 `examples/Hello.wang`，从 total 使用处跳到声明，重命名后检查字符串插值、撤销，再对语法错误输入执行格式化，原文应不变。
+输出在 `build/editors/<工作区版本>/`。脚本用真实 Wang CLI 测试 Rider、VS Code 桥接，运行 OpenIDEA 单元测试、TypeScript Wasm 测试并验证包结构。手动验收：打开 `examples/Hello.wang`，从 total 使用处跳到声明，重命名后检查字符串插值、撤销，再对语法错误输入执行格式化，原文应不变；OpenIDEA 语法错误输入应显示对应诊断，修复后消失。
+
+OpenIDEA 插件独立仓库为 [`neko233-com/wang-openidea`](https://github.com/neko233-com/wang-openidea)。开发时先推子仓库，再更新主仓 `editors/openidea` gitlink；当前 OpenIDEA Wasm 组件是 Rust SDK 胶水层，社区注册表收录需发布者签名与 GitHub 登录，完整步骤见 [OpenIDEA 市场发布](openidea-marketplace.md)。直接由 Wang 语言编译插件 WebAssembly 仍受 `wasm32-wasip2`/WIT 后端缺失阻塞，不得写成已完成。
 
 [插件工作流](../.github/workflows/editors.yml) 在相关变更及每周检查时按最新稳定版 Rider SDK 编译；Dependabot 每周检查 gitlink 并提出更新 PR，不自动合并。维护者先推子仓库，再提交主仓 gitlink。CLI 与包的发行版本来自根 Cargo 元数据。发布流程把四种包及 `updatePlugins.xml` 加入同一份草稿和校验清单，不自动公开。
 

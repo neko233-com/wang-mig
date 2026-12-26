@@ -6,10 +6,10 @@ The Wang distribution builds these four pinned Git submodules. Rider is the prim
 |---|---|---|
 | [Rider / IntelliJ IDEA](jetbrains/) | ZIP | TextMate, format, definition, usages, rename via Tools |
 | [VS Code](vscode/) | VSIX | TextMate, format, definition, references, hover, outline, rename |
-| [OpenIDEA](openidea/) | .oiplugin | Language definition, highlighting, format, definition, hover, occurrences, rename |
+| [OpenIDEA](openidea/) | .oiplugin | Language definition, highlighting, format, definition, hover, occurrences, rename, parser diagnostics |
 | [TypeScript](typescript/) | .tgz | Browser and Node ESM API with Wasm, declarations and source-range edits |
 
-Navigation is single-document. Rename is restricted to parameters, loop variables and local bindings. No LSP or cross-file refactoring. See the [setup, tests and update guide](../docs/editor-plugins.md).
+Navigation is single-document. Rename is restricted to parameters, loop variables and local bindings. No LSP or cross-file refactoring. See the [setup, tests and update guide](../docs/editor-plugins.md). Marketplace listing/signing steps and the Wang-authored WebAssembly target are documented in [OpenIDEA marketplace](../docs/openidea-marketplace.md); the signed/listed stage needs GitHub login and a publisher key that are not stored in this repository.
 
 ```powershell
 pwsh -NoProfile -File ./editors/build.ps1 -IdeHome "D:\IDE\Rider"

@@ -976,6 +976,11 @@ pub fn install_git_member_source(
 mod git_isolation_tests {
     use super::*;
 
+    /// These tests mutate the process-wide `WANG_HOME` used by Git isolation;
+    /// serialize them so parallel cargo test threads cannot observe each
+    /// other's temporary home or remove it mid-assertion.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn git_transport_admission_matches_policy() {
         assert_eq!(admit_git_protocol("https://example.test/a/b", None), Ok("https"));
@@ -991,6 +996,7 @@ mod git_isolation_tests {
 
     #[test]
     fn transport_git_hardens_env_and_args() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let home = std::env::temp_dir().join(format!("wang-git-transport-{}", std::process::id()));
         let old_home = std::env::var_os("WANG_HOME");
         std::env::set_var("WANG_HOME", &home);
@@ -1021,6 +1027,7 @@ mod git_isolation_tests {
 
     #[test]
     fn named_git_uses_regular_global_config_and_empty_hooks_path() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let home = std::env::temp_dir().join(format!("wang-git-isol-home-{}", std::process::id()));
         let old_home = std::env::var_os("WANG_HOME");
         std::env::set_var("WANG_HOME", &home);

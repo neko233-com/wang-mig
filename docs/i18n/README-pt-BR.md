@@ -6,7 +6,7 @@ Wang é uma linguagem de programação para clientes de jogos, serviços de back
 
 [wang.neko233.com](https://wang.neko233.com/) · [Versões publicadas](https://github.com/neko233-com/wang/releases) · [Exemplos](../../examples/) · [MIT](../../LICENSE)
 
-> **1.0.0** — Esta é a versão do código-fonte, não um anúncio de lançamento. Binários antigos podem não incluir todos os comandos de script desta página.
+> **1.0.2** — Esta é a versão do código-fonte, não um anúncio de lançamento. Binários antigos podem não incluir todos os comandos de script desta página.
 
 ## Compilar a partir do código-fonte
 

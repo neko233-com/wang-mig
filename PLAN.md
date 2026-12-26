@@ -77,6 +77,7 @@
 - [ ] 稳定诊断码/结构化 JSON/源码位置贯穿所有入口；trap/native 位置可移植（`7d7f4a07` 的持续回归）。
 - [ ] 持久化按模块语义索引、真正增量检查/生成/缓存与源码读取量/命中率证据；不全量重查冒充增量。
 - [ ] 重构（应用补丁/跨包/方法/泛型/动态引用）、补全、跳转、调试、覆盖、LSP 与 Rider/IntelliJ、VS Code、OpenIDEA、TS API 同步验证。
+- [ ] OpenIDEA 插件收录与原生 Wasm：完成签名 `.oiplugin`、插件 Release、`l0ng-ai/openidea-plugins` 注册表 PR 与真实 OpenIDEA 宿主安装验证；OpenIDEA 插件 WebAssembly 由 Wang 直接编译（需 `wasm32-wasip2`/WIT component-model 后端与 SDK 绑定，当前 `[blocked]`，见 `docs/openidea-marketplace.md`）。
 - [ ] AOT profiler/OTel/分析端点按需要补证；不作为语言语义阻塞项。
 
 ### 2.5 验收门禁

@@ -9,22 +9,22 @@ Unix（macOS / Linux，POSIX `sh`）：
 
 ```sh
 curl -fsSL https://wang.neko233.com/install.sh | sh
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.1
-curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --rollback v1.0.1
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --version v1.0.2
+curl -fsSL https://wang.neko233.com/install.sh | sh -s -- --rollback v1.0.2
 ```
 
 Windows 同时支持 PowerShell 7（`pwsh`）与 Windows PowerShell 5.1（`powershell`）；`install.cmd` 会优先使用 `pwsh.exe`，不存在时回退 `powershell.exe`：
 
 ```powershell
 # 双击或 CMD 中运行（自动选择 pwsh / powershell）
-.\install.cmd -Version v1.0.1
+.\install.cmd -Version v1.0.2
 
 # PowerShell 7
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.2
 # Windows PowerShell 5.1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v1.0.2
 # 切换到已安装版本（回滚，不联网）
-pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Rollback v1.0.1
+pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Rollback v1.0.2
 ```
 
 已安装后的语言自更新/回滚命令：
@@ -32,7 +32,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Rollback v1.0.1
 ```powershell
 wang update                         # 更新到最新 Release（校验 SHA256SUMS 后原子切换）
 wang update --version v1.1.0        # 安装或切换到指定版本
-wang update --rollback v1.0.1       # 回滚到已安装的指定版本（不联网）
+wang update --rollback v1.0.2       # 回滚到已安装的指定版本（不联网）
 wang update --rollback              # 回滚到上一个已安装版本
 wang update --list                  # 列出已安装版本与当前 * 版本
 wang update --source-dir DIR        # 从受信本机 Release 镜像安装（vX/资产 + SHA256SUMS + latest）
@@ -49,11 +49,11 @@ macOS／Linux 归档及 SHA256SUMS，没有 MSI。只使用同一 tag 的[版本
 
 ## 2. 当前补丁工具链
 
-1.0.1 是当前补丁发布版本。按[主 README](../README.md#build-from-source)
+1.0.2 是当前补丁发布版本。按[主 README](../README.md#build-from-source)
 从当前提交构建，或使用同一 tag 的发布资产。下面的 MSI 命名是发布/本机打包约定：
 
-- `dist/wang-1.0.1-x86_64-pc-windows-msvc.msi`（x64）
-- `dist/wang-1.0.1-aarch64-pc-windows-msvc.msi`（ARM64）
+- `dist/wang-1.0.2-x86_64-pc-windows-msvc.msi`（x64）
+- `dist/wang-1.0.2-aarch64-pc-windows-msvc.msi`（ARM64）
 
 ## 3. MSI 本地出包
 
@@ -73,7 +73,7 @@ SHA-256。省略 `-SourceDir` 时，x64 使用 `target\release`，ARM64 使用
 只核对候选输入、不出包时，可显式传入本机目录和版本：
 
 ```powershell
-.\scripts\build-msi.ps1 -Arch x64 -SourceDir target\release -Version 1.0.1 -PreflightOnly
+.\scripts\build-msi.ps1 -Arch x64 -SourceDir target\release -Version 1.0.2 -PreflightOnly
 ```
 
 该模式只读两个输入并将 `wang-msi-inputs/1` JSON 写到标准输出，不调用 Cargo、

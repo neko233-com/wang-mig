@@ -60,6 +60,7 @@ mod run_start;
 mod test_list;
 mod test_result;
 mod diagnostic_explain;
+mod changelog;
 mod layout_diff;
 mod schema_diff;
 mod update;
@@ -607,6 +608,18 @@ enum Command {
     },
     /// Print version information.
     Version,
+    /// Show bundled release notes; readable by default, JSON for agents.
+    Changelog {
+        /// Show only one version (for example `1.0.2` or `v1.0.2`).
+        #[arg(long, conflicts_with = "all")]
+        version: Option<String>,
+        /// Show every bundled release instead of the current version.
+        #[arg(long)]
+        all: bool,
+        /// Emit one machine-readable `wang-changelog/1` document.
+        #[arg(long)]
+        json: bool,
+    },
     /// Update the managed Wang installation or roll back to an installed version.
     Update {
         /// Install or switch to this version (default latest).
@@ -955,6 +968,11 @@ fn main() {
             println!("wang {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Command::Changelog { version, all, json } => changelog::run(changelog::Options {
+            version,
+            all,
+            json,
+        }),
         Command::Update { version, rollback, list, prefix, source_dir } => {
             update::run(update::UpdateOptions {
                 version,

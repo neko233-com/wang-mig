@@ -53,6 +53,7 @@ CLI 基于 clap 派生，MUST 提供以下子命令：
 | `wang pprof [PATH]` | `--top N`、`--json` | [implemented] | 解释器函数级 inclusive wall time；见 [`../profiler/spec.md`](../profiler/spec.md) |
 | `wang analysis [PATH]` | `--serve`、`--addr`、`--idle-timeout`、`--top`、`--json` | [implemented]（解释器） | 堆/栈/性能/错误一体报告与 NDJSON 端点；见 [`../runtime-analysis/spec.md`](../runtime-analysis/spec.md) |
 | `wang version` | — | [implemented] | 输出 `wang {CARGO_PKG_VERSION}` |
+| `wang changelog` | `--version VERSION`、`--all`、`--json` | [implemented] | 内嵌 `CHANGELOG.md` 的只读查询；默认输出当前版本可读文本，`--json` 输出 `wang-changelog/1`；不检查项目、不执行用户代码 |
 
 - 依据：`crates/wang-cli/src/main.rs::Command` 枚举与各 `cmd_*` 函数
 - 约束 1：编译失败时 CLI MUST 先渲染诊断，再以退出码 1 结束；`main` 中非 0 返回码直接 `exit(code)`。
@@ -134,6 +135,10 @@ SHALL 提供 `wang format [PATH]` 按固定风格格式化 `.wang` 源文件；�
 
 #### Scenario: 无效输入
 - **Given** 不可解析的源码，**When** 请求格式化，**Then** 保留原文并报告错误。
+
+- 约束 1：OpenIDEA 插件 MUST 以独立仓库维护并由主仓子模块锁定提交；当前 Wasm 组件为 Rust SDK 胶水并复用 `wang-core` 解析/格式化/单文档符号语义，提供解析器语法诊断（稳定诊断码与 UTF-16 范围）。
+- 约束 2：市场收录经 `l0ng-ai/openidea-plugins` 社区注册表的已签名 `.oiplugin` PR；官方 `openidea.*` 插件属 OpenIDEA 维护者。账号、发布者私钥与签名包步骤记录在 `docs/openidea-marketplace.md`，私钥与 token 不得入库。
+- 约束 3：OpenIDEA 插件 WebAssembly 直接由 Wang 语言编译为组件是 `[blocked]`/`[planned]` 目标，依赖 `wasm32-wasip2`/WIT component-model 后端；不得把当前 Rust 胶水组件声称已由 Wang 编写。
 
 ### Requirement: R7-editor-symbols — 单文档符号服务 [partial]
 

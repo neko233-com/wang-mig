@@ -1,6 +1,6 @@
 # Wang 语言参考手册
 
-> **语言版本：1.0.0**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
+> **语言版本：1.0.2**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对；发布变化见 [CHANGELOG.md](../CHANGELOG.md) 与 `wang changelog`。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
 >
 > 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
 > 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
@@ -1378,6 +1378,7 @@ fn main() {
 | `wang symbols point.wang --json` | `wang-symbols/1` | 模块和声明，含符号身份、限定名、类型键和源码范围。短名有歧义时把 `qualified_name`（例如 `m0::Vector3`）传给 `layout --type` |
 | `wang ir point.wang --json` | `wang-ir/1` | 带类型的语句控制流图（`checked-statement-cfg`），可观察分支、回边、循环出口和返回。不是可执行字节码，不替代后端，也不承诺块编号稳定 |
 | `wang capabilities --json` | `wang-capabilities/1` | 当前编译器版本与能力清单，不探测本机工具链或硬件 |
+| `wang changelog --json` | `wang-changelog/1` | 内嵌 `CHANGELOG.md` 的结构化发布记录；默认人类可读，可加 `--version VERSION` 或 `--all` |
 
 布局指纹包含字段名、字段类型、偏移、大小和对齐等信息。同一布局可以属于不同的名义类型，不能据此判定两个类型可以互换。详细约定见[语言基础](foundation.md)。
 
@@ -1391,6 +1392,7 @@ wang test tests/ValueStruct.test.wang --native
 wang task --list
 wang build examples/Hello.wang --target native -o build
 wang version
+wang changelog --json
 ```
 
 > 注意：仓库根目录本身不是包（无 `wang.toml`、无 `src/main.wang`），`wang check .` 会失败；检查示例请直接给文件路径。CLI 全量子命令见 [`./packages.md`](./packages.md)。

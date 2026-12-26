@@ -4911,13 +4911,18 @@ double wang_math_round(double a) {
  * shifts 13, 7, 17, matching the interpreter's explicit seed contract. The
  * native process seeds once from the wall clock on the first draw. A small
  * spin lock keeps concurrent AOT workers from repeating or tearing draws. */
+#if defined(_WIN32)
+extern int64_t _InterlockedCompareExchange64(volatile int64_t *, int64_t, int64_t);
+extern int64_t _InterlockedExchange64(volatile int64_t *, int64_t);
+#pragma intrinsic(_InterlockedCompareExchange64)
+#pragma intrinsic(_InterlockedExchange64)
+#endif
+
 static volatile int64_t t_random_lock = 0;
 static uint64_t t_random_state = 0;
 
 static void t_random_enter(void) {
 #if defined(_WIN32)
-    extern int64_t _InterlockedCompareExchange64(volatile int64_t *, int64_t, int64_t);
-#pragma intrinsic(_InterlockedCompareExchange64)
     while (_InterlockedCompareExchange64(&t_random_lock, 1, 0) != 0) {}
 #else
     while (__sync_lock_test_and_set(&t_random_lock, 1) != 0) {}
@@ -4926,8 +4931,6 @@ static void t_random_enter(void) {
 
 static void t_random_leave(void) {
 #if defined(_WIN32)
-    extern int64_t _InterlockedExchange64(volatile int64_t *, int64_t);
-#pragma intrinsic(_InterlockedExchange64)
     _InterlockedExchange64(&t_random_lock, 0);
 #else
     __sync_lock_release(&t_random_lock);
@@ -8184,8 +8187,8 @@ static slot_t t_win_rt_memory(void) {
 
 static slot_t t_win_rt_info(void) {
     slot_t m = (slot_t)wang_map_new();
-    t_win_rt_set(m, "version", t_sys_str("1.0.1", 5));
-    t_win_rt_set(m, "language", t_sys_str("wang/1.0.1", 10));
+    t_win_rt_set(m, "version", t_sys_str("1.0.2", 5));
+    t_win_rt_set(m, "language", t_sys_str("wang/1.0.2", 10));
     t_win_rt_set(m, "platform", t_win_rt_platform());
     t_win_rt_set(m, "cpu", t_win_rt_cpu());
     t_win_rt_set(m, "memory", t_win_rt_memory());
@@ -8281,7 +8284,7 @@ slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
             ExitProcess((unsigned int)a);
             return 0;
     }
-    else if (op == 210) return t_sys_str("1.0.1", 5);
+    else if (op == 210) return t_sys_str("1.0.2", 5);
     else if (op == 211) return t_win_rt_platform();
     else if (op == 212) return t_win_rt_cpu();
     else if (op == 213) return t_win_rt_memory();

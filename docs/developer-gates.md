@@ -4,7 +4,7 @@
 
 ## 改动纪律
 
-- 任何语法 / 语义改动必须三处同步：`openspec/specs/` 规格、`docs/` 文档、测试用例。只改源码不改文档，不予合入。
+- 任何语法 / 语义改动必须同步五处：`openspec/specs/` 规格、`docs/` 文档、测试用例、用户可读 `CHANGELOG.md` 与 `docs/change-records.md` 台账。只改源码不改记录，不予合入；行为/兼容性/迁移/拒绝边界与审计证据必须能在台账中追溯。原生查询可用 `wang changelog --json` 核对当前版本日志。
 - **语言风格基线**：类型名用 Go 风格全称（`int` / `int64` / `byte` / `float64`），不再新增短名兼容；class 和 struct 字段以 `;` 结束；`if` / `while` 条件写括号；代码格式化命令是 `wang format`，禁止写 `fmt` 或新增 `fmt` 子命令。
 - **解释器语义是基准**：`crates/wang-core/src/interp.rs` 的行为定义语言语义；Cranelift 原生产物必须与解释器对齐。
 - **AOT 验收标准**：同一 `.wang` 在解释器与 AOT 产物下 stdout 逐字节一致——退出码、`io` 输出、全局状态（含 hot var 重载后的值）逐项比对；任一不一致即验收失败。含时间戳的日志输出（如 `examples/Logging.wang`）按去掉 ISO 时间戳后的文本比对。并发示例（如 `examples/Coroutine.wang`）允许线程交错顺序不同，按“每个 worker 的事件序列 + 全部事件集合”比对。
@@ -18,6 +18,7 @@
 - **Rider 优先**，IntelliJ IDEA 共用 JetBrains 插件；同时维护 VS Code 和独立的 [OpenIDEA](https://openidea.sh/en)（不是 Open VSX，不加载 IntelliJ ZIP）。入口见 `editors/README.md`、`openspec/specs/tooling-lsp/spec.md`、`docs/editor-plugins.md`。
 - 改动 Wang 版本、词法、类型、语法、格式化器或 CLI 时，同步检查三套插件。唯一格式基准是 `wang format` / `wang_core::formatter`，不得分叉风格。工作区版本驱动打包；按文档运行插件测试与构建，优先复核最新稳定 Rider。
 - 区分构建通过、宿主实测、市场上架和用户端更新。自动构建不代表已发布；长期授权允许门禁通过后自动 commit/push、打标签与发布，凭据不入库；无商店凭据时市场上架不作为门禁。GitHub Linguist 收录单独评估，使用真实公开项目证据。
+- **OpenIDEA 插件**：独立仓库 `neko233-com/wang-openidea` 先推送，再更新主仓 `editors/openidea` 子模块。市场收录走社区注册表 `l0ng-ai/openidea-plugins` 的已签名 `.oiplugin` PR，步骤与账号/私钥阻塞见 [OpenIDEA 市场发布](openidea-marketplace.md)；私钥、token 不入库。插件 Wasm 直接由 Wang 编写是 `[blocked]` 目标（缺 `wasm32-wasip2`/WIT 组件后端），不得用 Rust 胶水冒充。
 - 四个 Git 子模块固定在 `editors/{jetbrains,vscode,openidea,typescript}`。先推子仓库，再更新主仓 gitlink；与禁止子模块的 `libraries/` 无关。跳转、引用、重命名和 TypeScript 网页 API 共用 `crates/wang-core/src/editor.rs`。单文档不是跨项目 LSP；扩展重构必须验证同名遮蔽、插值、Unicode 偏移、冲突和撤销。
 
 ## 官方库与独立仓库
@@ -272,7 +273,7 @@ feat(aot): align native codegen output with interpreter
   2. `examples/Hello.wang`、`examples/Tour.wang`、`examples/Async.wang` 实机跑通
   3. AOT 与解释器 stdout 逐字节一致；Wasm Node 冒烟通过；`wang pprof` 与 server/app/lib 打包冒烟通过
   4. 文档中的特性状态与矩阵一致，无把 `partial` / `planned` 写成已可用
-  5. 版本号、CHANGELOG、tag 三者对齐
+  5. 版本号、`CHANGELOG.md`、`docs/change-records.md` 与 tag 对齐；`wang changelog --json` 的 `current_version` 与 workspace 版本一致
   6. draft release 中六目标产物齐全（Windows 为 x64 / ARM64 两个 MSI；v0.1.0 为五平台 zip 历史产物），`SHA256SUMS` 可校验
   7. 三平台安装脚本各实跑一次，`-List` / `--use` 回滚切换成功；发布后用 `gh workflow run verify-release.yml -f tag=vX.Y.Z` 复验（Windows x64 / macOS arm64 / Linux x64，发布事件也会自动触发）
   8. `site/` 首页、docs、playground 与下载版本选择器在 `wang.neko233.com` 验证通过

@@ -16,6 +16,17 @@
 - **WHEN** 子命令失败、严格套件结果缺失、零通过、出现失败、意外跳过、VM/native 通过数不同或 native 报 unsupported
 - **THEN** 脚本以非零退出，不把旧二进制或历史结果当作成功，保留诊断供本地修复。
 
+### Requirement: Change and audit records
+行为、兼容性、发布或验证相关的改动 MUST 同步更新 `CHANGELOG.md`、`docs/change-records.md`、对应规格/文档/测试，并记录实际执行的命令、结果、平台范围与未覆盖项。原生只读 `wang changelog [--version VERSION] [--all] [--json]` MUST 从内嵌 `CHANGELOG.md` 暴露 `wang-changelog/1`；不得把旧提交、单平台或未执行结果写成当前门禁通过。
+
+#### Scenario: Current version changelog is queryable
+- **WHEN** 在任意目录执行 `wang changelog --json`
+- **THEN** stdout 为单份 `wang-changelog/1`，`current_version` 等于 `Cargo.toml` workspace 版本，且 `releases` 包含当前版本的 `date` 与分节条目
+
+#### Scenario: Unknown changelog version is rejected
+- **WHEN** 执行 `wang changelog --version 9.9.9`
+- **THEN** 退出码非 0、stdout 为空、stderr 指明未知版本，不产生部分 JSON
+
 ### Requirement: Stable test identities
 稳定开发候选 MUST 核对公开发现清单与一轮严格 VM、一次严格 native 的逐项身份，以规范化相对文件路径和测试函数名为键。测试数相同不是充分证据。Windows 功能收敛验收或专项风险复核可显式选 Deep，增加 VM 串行、重复一致性、输入鲁棒性和任务竞争轮数。
 
