@@ -271,6 +271,18 @@ static void rc_view_stale_contracts(void) {
     int64_t fresh_len = wang_bytes_op(1, fresh, 0, 0, 0);
     rc_check(!wang_test_failure_pending(), "stale: fresh view clean after Clear");
     rc_check(fresh_len == 0, "stale: fresh view empty");
+
+    /* Regrow to the old length: the generation bump still rejects the old view. */
+    wang_test_begin();
+    int64_t grew = wang_bytes_op(14, owner, 6, 0, 0);
+    rc_check(!wang_test_failure_pending() && grew == 1, "stale: regrow owner");
+    wang_test_begin();
+    wang_bytes_op(2, view, 0, 0, 0);
+    rc_check(wang_test_failure_pending(), "stale: old view rejected after same-length regrowth");
+    wang_test_begin();
+    int64_t fresh_two = wang_bytes_op(9, owner, 0, 0, 0);
+    int64_t fresh_two_len = wang_bytes_op(1, fresh_two, 0, 0, 0);
+    rc_check(!wang_test_failure_pending() && fresh_two_len == 6, "stale: fresh view after regrowth");
 }
 
 int main(void) {

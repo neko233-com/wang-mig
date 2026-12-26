@@ -4449,9 +4449,11 @@ fn call_bytes_method(
             Ok(Value::memview(data.clone(), 0, len))
         }
         "Clear" => {
-            // Truncates the backing to zero length; any memview still held over
-            // it becomes stale and is rejected by the backing guard on use.
+            // Truncates the backing to zero length and bumps its generation;
+            // any memview still held over it becomes stale and is rejected by
+            // the backing guard on use, even after same-length regrowth.
             data.borrow_mut().clear();
+            crate::value::bump_bytes_generation(&data);
             Ok(Value::Void)
         }
         "AsString" => {
@@ -4470,6 +4472,9 @@ fn call_bytes_method(
 /// (owner cleared or resized shorter). Mirrors `interp::memview_backing_position`
 /// so every method path fails closed instead of reaching a raw `Vec` index.
 fn memview_backing_stale(view: &MemView, backing_len: usize) -> Result<(), String> {
+    if crate::value::bytes_generation(&view.data) != view.generation {
+        return Err("memview window no longer covers backing storage (backing changed)".to_string());
+    }
     match view.offset.checked_add(view.len) {
         Some(end) if end <= backing_len => Ok(()),
         _ => Err(format!(
@@ -8130,7 +8135,10 @@ mod memview_bytes_bounds_tests {
     }
 
     fn view(data: Rc<RefCell<Vec<u8>>>, offset: usize, len: usize) -> Rc<MemView> {
-        Rc::new(MemView { data, offset, len })
+        match Value::memview(data, offset, len) {
+            Value::MemView(view) => view,
+            _ => unreachable!(),
+        }
     }
 
     fn as_int(value: Value) -> i64 {
@@ -8246,6 +8254,22 @@ mod memview_bytes_bounds_tests {
         assert!(error.message.contains("no longer covers backing"), "{error:?}");
         let error = call_memview_method("Set", Rc::clone(&win),
             vec![Value::Int(0), Value::Int(1)], 0, span).unwrap_err();
+        assert!(error.message.contains("no longer covers backing"), "{error:?}");
+    }
+
+    #[test]
+    fn bytes_clear_then_same_length_regrowth_keeps_old_view_stale() {
+        let owner = owner(vec![b'a', b'b', b'c']);
+        let span = Span::default();
+        let held = match call_bytes_method("View", Rc::clone(&owner), vec![], 0, span).unwrap() {
+            Value::MemView(view) => view,
+            _ => panic!("expected memview"),
+        };
+        call_bytes_method("Clear", Rc::clone(&owner), vec![], 0, span).unwrap();
+        owner.borrow_mut().extend_from_slice(b"xyz");
+        assert_eq!(owner.borrow().len(), 3);
+        let error = call_memview_method("Get", Rc::clone(&held),
+            vec![Value::Int(0)], 0, span).unwrap_err();
         assert!(error.message.contains("no longer covers backing"), "{error:?}");
     }
 

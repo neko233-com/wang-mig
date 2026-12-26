@@ -2,13 +2,14 @@
 // 新建窗口为空；写穿共享缓冲保持正确。
 //
 // 仍持有的过期窗口在 Get/Set/Sub/AsString 上的干净 trap（"no longer covers
-// backing"）由解释器 Rust 定位测试覆盖：
+// backing"）由解释器 Rust 定位测试与 AOT C 运行时契约覆盖：
 //   builtins::memview_bytes_bounds_tests::memview_rejects_stale_window_after_backing_is_cleared
 //   builtins::memview_bytes_bounds_tests::memview_rejects_partially_shrunk_backing
 //   builtins::memview_bytes_bounds_tests::bytes_clear_invalidates_held_views_but_fresh_views_stay_clean
+//   builtins::memview_bytes_bounds_tests::bytes_clear_then_same_length_regrowth_keeps_old_view_stale
+//   wang-aot runtime_c_tests::rc_view_stale_contracts（含 Clear 后等长 regrow）
 // 原因：fallible task 子 VM 会重跑全局初始化，且 memview 按规范不能跨任务捕获，
-// 因此过期窗口无法在任务探针里复现；AOT 视图头不携带所有者回指，原生过期守卫
-// 仍是已知待验项。
+// 因此过期窗口无法在任务探针里复现。
 
 fn exercise_write_through_then_clear() {
     let owner = b"abcdef";

@@ -5216,7 +5216,7 @@ int64_t wang_read_stdin_chunk(int64_t max) {
 #endif
     TWangStr *out = t_wstr_new(buf, (int64_t)got);
     out->owner = out;
-    out->owner_len = out->len;
+    out->owner_len = 0;
     t_free(buf);
     return (intptr_t)out;
 }

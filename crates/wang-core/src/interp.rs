@@ -147,6 +147,9 @@ pub(crate) fn memview_backing_position(
     offset: usize,
     backing_len: usize,
 ) -> Result<usize, String> {
+    if crate::value::bytes_generation(&view.data) != view.generation {
+        return Err("memview window no longer covers backing storage (backing changed)".to_string());
+    }
     let at = view.offset + offset;
     if at >= backing_len {
         Err(format!(
@@ -3960,9 +3963,15 @@ impl<H: Host> Vm<H> {
                 let [Value::Bytes(owner), Value::Int(length)] = values.as_slice() else {
                     return Err(RuntimeError::new(module, span, "invalid checked byte growth operands"));
                 };
+                let old_len = owner.borrow().len();
                 let mut data = owner.try_borrow_mut()
                     .map_err(|_| RuntimeError::new(module, span, "byte owner is still borrowed"))?;
-                Ok(Value::Bool(try_grow_bytes(&mut data, *length)))
+                let grew = try_grow_bytes(&mut data, *length);
+                drop(data);
+                if grew && (*length).max(0) as usize > old_len {
+                    crate::value::bump_bytes_generation(owner);
+                }
+                Ok(Value::Bool(grew))
             }
             #[cfg(not(target_arch = "wasm32"))]
             CallTarget::Builtin(name) if crate::ir::OrderedAtomicOp::from_builtin(name).is_some() => {

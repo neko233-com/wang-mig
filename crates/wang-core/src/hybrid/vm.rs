@@ -1123,6 +1123,11 @@ fn next_wbc_random_u64() -> u64 {
 }
 
 fn check_memview(view: &crate::value::MemView) -> Result<(), VmError> {
+    if crate::value::bytes_generation(&view.data) != view.generation {
+        return Err(VmError::Native(
+            "memview window no longer covers backing storage (backing changed)".into(),
+        ));
+    }
     let data = view.data.borrow();
     let end = view
         .offset
@@ -2756,6 +2761,7 @@ impl VmHost for HybridHost<'_> {
                             return Ok(BcValue::I64(0));
                         }
                         let end = length as usize;
+                        let old_len = owner.borrow().len();
                         let ok = {
                             let mut data = owner.borrow_mut();
                             if end <= data.len() {
@@ -2772,6 +2778,9 @@ impl VmHost for HybridHost<'_> {
                                 }
                             }
                         };
+                        if ok && end > old_len {
+                            crate::value::bump_bytes_generation(&owner);
+                        }
                         Ok(BcValue::I64(i64::from(ok)))
                     }
                     BUILTIN_BYTES_IS_VALID_UTF8 => {
@@ -5171,6 +5180,7 @@ impl VmHost for HybridHost<'_> {
                     _ => return Err(VmError::Native("bytes.clear expects byte[]".into())),
                 };
                 data.borrow_mut().clear();
+                crate::value::bump_bytes_generation(&data);
                 Ok(BcValue::I64(0))
             }
             BUILTIN_MAP_KEYS_REF | BUILTIN_MAP_VALUES_REF => {

@@ -107,6 +107,7 @@ fn expired_memview_window_reports_clean_trap_instead_of_vec_panic() {
         data: Rc::clone(&backing),
         offset: 1,
         len: 3,
+        generation: crate::value::bytes_generation(&backing),
     };
     // A fresh backing still covers the recorded window.
     assert_eq!(memview_backing_position(&view, 2, 6).unwrap(), 3);

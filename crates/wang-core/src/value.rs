@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -74,6 +74,55 @@ pub struct MemView {
     pub data: Rc<RefCell<Vec<u8>>>,
     pub offset: usize,
     pub len: usize,
+    /// Backing generation captured at view creation; Clear/TryGrow bump it.
+    pub generation: u64,
+}
+
+thread_local! {
+    static BYTE_GENERATIONS: RefCell<HashMap<usize, (Weak<RefCell<Vec<u8>>>, u64)>> =
+        RefCell::new(HashMap::new());
+}
+
+fn prune_byte_generations(map: &mut HashMap<usize, (Weak<RefCell<Vec<u8>>>, u64)>) {
+    map.retain(|_, (weak, _)| weak.strong_count() > 0);
+}
+
+/// Current generation of a byte owner backing storage. Views capture this
+/// value; Clear and length-changing TryGrow bump it so same-length regrowth
+/// cannot resurrect an old window.
+pub fn bytes_generation(data: &Rc<RefCell<Vec<u8>>>) -> u64 {
+    BYTE_GENERATIONS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let key = Rc::as_ptr(data) as usize;
+        if let Some((weak, generation)) = map.get(&key) {
+            if weak.strong_count() > 0 {
+                return *generation;
+            }
+        }
+        if map.len() >= 64 {
+            prune_byte_generations(&mut map);
+        }
+        map.insert(key, (Rc::downgrade(data), 1));
+        1
+    })
+}
+
+/// Advance the owner's generation after invalidating its storage layout.
+pub fn bump_bytes_generation(data: &Rc<RefCell<Vec<u8>>>) {
+    BYTE_GENERATIONS.with(|cell| {
+        let mut map = cell.borrow_mut();
+        let key = Rc::as_ptr(data) as usize;
+        if let Some((weak, generation)) = map.get_mut(&key) {
+            if weak.strong_count() > 0 {
+                *generation = generation.wrapping_add(1).max(1);
+                return;
+            }
+        }
+        if map.len() >= 64 {
+            prune_byte_generations(&mut map);
+        }
+        map.insert(key, (Rc::downgrade(data), 2));
+    });
 }
 
 /// Send-safe payload carried across threads inside an `arc<T>`. Mirrors the
@@ -517,7 +566,8 @@ impl Value {
     }
 
     pub fn memview(data: Rc<RefCell<Vec<u8>>>, offset: usize, len: usize) -> Value {
-        Value::MemView(Rc::new(MemView { data, offset, len }))
+        let generation = bytes_generation(&data);
+        Value::MemView(Rc::new(MemView { data, offset, len, generation }))
     }
 
     pub fn ptr(addr: u64) -> Value {

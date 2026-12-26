@@ -39,12 +39,12 @@ static void bytes_fail_utf8(t_u64 offset) {
 
 #define BYTES_ERROR(msg) do { wang_fail(msg, sizeof(msg) - 1); return 0; } while (0)
 
-/* A view is stale when its ultimate owner's current length no longer matches
- * the snapshot taken at creation (owner cleared, shrunk or regrown). Owners
- * link themselves and immutable strings leave the link null, so neither
- * reports a stale owner. */
+/* A view is stale when its ultimate owner's generation no longer matches the
+ * snapshot taken at creation. Owners store the generation in owner_len and
+ * link themselves; immutable strings leave the link null, so neither reports
+ * a stale owner. */
 static int wang_view_stale(const TWangStr *v) {
-    return v->owner != 0 && v->owner != v && v->owner->len != v->owner_len;
+    return v->owner != 0 && v->owner != v && v->owner->owner_len != v->owner_len;
 }
 
 static void wang_view_require_fresh(const TWangStr *v) {
@@ -76,7 +76,7 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         if (!out) BYTES_ERROR("bytes: allocation failed");
         for (int64_t i = 0; i < a; ++i) out->data[i] = 0;
         out->owner = out;
-        out->owner_len = out->len;
+        out->owner_len = 0;
         return (intptr_t)out;
     }
     TWangStr *buf = (TWangStr *)(intptr_t)a;
@@ -108,7 +108,7 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         view->data = buf->data + b;
         view->len = view->cap = c - b;
         view->owner = ultimate;
-        view->owner_len = ultimate->len;
+        view->owner_len = ultimate->owner_len;
         return (intptr_t)view;
     }
     case 6: {
@@ -146,6 +146,10 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         buf->data = next;
         buf->len = buf->cap = end;
         t_free(previous);
+        {
+            TWangStr *root = buf->owner != 0 ? buf->owner : buf;
+            root->owner_len += 1u;
+        }
         return 1;
     }
     case 15:
@@ -155,6 +159,10 @@ int64_t wang_bytes_op(int64_t op, int64_t a, int64_t b, int64_t c, int64_t d) {
         /* Clear: truncate the backing; held views become stale and must be
          * rejected by the caller-side guard before any indexed access. */
         buf->len = 0;
+        {
+            TWangStr *root = buf->owner != 0 ? buf->owner : buf;
+            root->owner_len += 1u;
+        }
         return 0;
     default: BYTES_ERROR("unknown bytes operation");
     }
