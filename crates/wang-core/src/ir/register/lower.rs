@@ -3710,6 +3710,11 @@ impl Lower<'_> {
                     if self.kinds[subject.index()] != Kind::InlineSum {
                         return None;
                     }
+                    // Wang call arguments evaluate eagerly left-to-right.
+                    // Evaluate the fallback before branching so WBC matches
+                    // the AST interpreter and native AOT side effects.
+                    let fallback_reg = self.expr(fallback)?;
+                    let fallback_reg = self.coerce_literal(fallback, fallback_reg, kind)?;
                     let test = self.reg(Kind::Bool)?;
                     self.emit(Op::InlineSumVariant {
                         dst: test,
@@ -3735,8 +3740,6 @@ impl Lower<'_> {
                     self.emit(Op::Copy(dst, payload))?;
                     let join = self.emit(Op::Jump(usize::MAX))?;
                     self.patch(fallback_jump);
-                    let fallback_reg = self.expr(fallback)?;
-                    let fallback_reg = self.coerce_literal(fallback, fallback_reg, kind)?;
                     self.emit(Op::Copy(dst, fallback_reg))?;
                     self.patch(join);
                     return Some(dst);

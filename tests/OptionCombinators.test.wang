@@ -166,11 +166,40 @@ fn positive_flag(value: bool) -> bool {
     return value;
 }
 
+fn bump_fallback() -> int32 {
+    calls = calls * 10 + 6;
+    return 99;
+}
+
+@Test
+fn unwrap_or_evaluates_fallback_eagerly_in_argument_order() {
+    calls = 0;
+    let present: Option<int32> = Option.Some(5);
+    AssertEq(Option.UnwrapOr(present, bump_fallback()), 5);
+    AssertEq(calls, 6);
+
+    calls = 0;
+    let absent: Option<int32> = Option.None();
+    AssertEq(Option.UnwrapOr(absent, bump_fallback()), 99);
+    AssertEq(calls, 6);
+
+    calls = 0;
+    let ok: Result<int32, int32> = Result.Ok(5);
+    AssertEq(Result.UnwrapOr(ok, bump_fallback()), 5);
+    AssertEq(calls, 6);
+
+    calls = 0;
+    let error: Result<int32, int32> = Result.Error(7);
+    AssertEq(Result.ErrorOr(error, bump_fallback()), 7);
+    AssertEq(calls, 6);
+}
+
 fn main() {
     predicates_and_fallback_preserve_scalar_payloads();
     map_calls_only_for_some_and_changes_payload_type();
     and_then_short_circuits_none_and_may_change_layout();
     or_else_invokes_zero_argument_fallback_only_for_none();
     filter_keeps_some_payload_only_when_predicate_is_true();
+    unwrap_or_evaluates_fallback_eagerly_in_argument_order();
     Io.Println("option combinators passed");
 }

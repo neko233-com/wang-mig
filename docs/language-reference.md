@@ -903,7 +903,7 @@ let fallback = Option.OrElse(Option.None(), default_option); // fn default_optio
 ```
 
 - `Option.IsSome(value)` / `Option.IsNone(value)` 返回 `bool`，不调用回调。
-- `Option.UnwrapOr(value, fallback)` 在 `Some` 时返回标量载荷，否则返回同型回退值；回退表达式仅在不取载荷时求值。
+- `Option.UnwrapOr(value, fallback)` 在 `Some` 时返回标量载荷，否则返回同型回退值；回退表达式按普通调用实参规则 eager 求值（先 receiver 后 fallback），不因 `Some` 跳过副作用；需要惰性回退时使用 `Option.OrElse`。
 - `Option.Map(value, callback)` 仅在 `Some` 时调用一个具名同步函数引用，把标量载荷映射为另一种受支持标量并返回同输出载荷的 `Option`；`None` 不调用回调。
 - `Option.AndThen(value, callback)` 仅在 `Some` 时调用一个具名函数引用，回调返回新的标量 `Option`，`None` 原样短路。
 - `Option.OrElse(value, callback)` 在 `Some` 时原样返回可选值；`None` 时才调用无参具名函数引用以产生同布局 `Option`。

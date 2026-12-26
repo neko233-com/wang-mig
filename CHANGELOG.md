@@ -13,6 +13,7 @@
 - 新增标量 `Option.Filter(value, predicate)`：仅 `Some` 调用具名同步 `bool` 谓词，真保留原 `Some`、假返回 `None`，`None` 不调用回调；VM/WBC/native AOT 结果一致，错误操作数/回调返回类型在检查期拒绝。
 
 ### Fixed
+- 修复 WBC 与 VM/AOT 的求值顺序差异：`Result.UnwrapOr`/`Result.ErrorOr`/`Option.UnwrapOr` 的回退参数在 WBC 寄存器 lowering 中先于分支 eager 求值（先 receiver 后 fallback），与 AST VM/native AOT 一致；`Option.OrElse` 仍只对 `None` 惰性调用回调。
 - WBC 加载期验证收紧：`LoadedLib::from_image` 现要求实际 safepoint 集合（跨边界调用/抛出/任务启动/异常处理器入口与清理 PC）与栈图完全一致，缺失、多余、重复与非 safepoint 条目均在安装前拒绝；并校验异常处理器 catch 类型存在于镜像类型表。
 - WBC program 异常表/resume 表现在按真实方法代码校验 try/handler/cleanup/await PC 边界、resume 寄存器槽位与 exception_table 下标，越界/悬空引用在安装前返回 `BadImage`。
 
@@ -22,7 +23,7 @@
 
 ### Audits
 - `cargo test -p wang-core --lib hybrid::` 170/170；WBC CLI 套件（dynamic_channel/examples_corpus/mock/net/ownership/sys_dominance/sys_server/view_generation/option_combinators）全绿。
-- `tests/OptionCombinators.test.wang` VM 5/5、`--strict --native` 5/5；`option_combinators` 2/2；`wbc_option_combinators` 1/1；native 可执行文件运行通过。
+- `tests/OptionCombinators.test.wang` VM 6/6、`--strict --native` 6/6；`option_combinators` 2/2；`wbc_option_combinators` 1/1；native 可执行文件运行通过。
 
 ## [1.0.3] - 2026-12-26
 
