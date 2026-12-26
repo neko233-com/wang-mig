@@ -96,7 +96,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "containers",
         priority: "P0",
         status: "signed",
-        scope: "已有 bytes、按列连续 int32、受限局部紧密记录数组及显式的局部 PackedList<float32>（Win64 扩容与分配已验）；通用 List 为显式装箱 `Vec<Value>`，不承诺紧密存储。",
+        scope: "已有 bytes、按列连续 int32、受限局部紧密记录数组及显式的局部 PackedList<float32>（Win64 与 hosted macOS/Linux 扩容与分配已验）；通用 List 为显式装箱 `Vec<Value>`，不承诺紧密存储。",
     },
     Contract {
         id: "simd",
