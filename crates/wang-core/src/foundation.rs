@@ -108,7 +108,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "views",
         priority: "P0",
         status: "signed",
-        scope: "VM 方法路径 backing 守卫 + 公开 `Bytes.Clear()`；AOT/native 视图头带终极 owner 回指与长度快照，Clear 后旧视图 Get/Set/Sub/AsString 干净 trap（`runtime_c_tests` C 级契约，`ViewsMemviewStale`/`ViewsMemviewBounds`/`ViewsMemview`/`ScopedWriteWindow` VM+native 绿）；本地临时/本地所有者派生 memview 从函数 return 或存全局在编译期报 `E_VIEW_ESCAPE`（`ViewsBorrowEscape` VM/native，参数/全局所有者借用放行）；packed 别名写与跨 async 逃逸既有拒绝回归（`async_view_carriers` 6、`async_view_readonly_field` 5）。",
+        scope: "VM 方法路径 backing 守卫 + 公开 `Bytes.Clear()`；VM 与 AOT/native 视图头记录 owner 代际（AOT 复用 `owner_len` 作为代际计数），Clear 与等长扩容后旧视图 Get/Set/Sub/AsString 仍干净 trap（`bytes_clear_then_same_length_regrowth_keeps_old_view_stale`、`runtime_c_tests` Clear/等长 regrow 契约、`ViewsMemviewStale`/`ViewsMemviewBounds`/`ViewsMemview`/`ScopedWriteWindow` VM+native 绿）；本地临时/本地所有者派生 memview 从函数 return 或存全局在编译期报 `E_VIEW_ESCAPE`（`ViewsBorrowEscape` VM/native，参数/全局所有者借用放行）；packed 别名写与跨 async 逃逸既有拒绝回归（`async_view_carriers` 6、`async_view_readonly_field` 5）。窄证明边界：复杂别名/虚分派/extern/泛型特化来源未跟踪。",
     },
     Contract {
         id: "determinism",
