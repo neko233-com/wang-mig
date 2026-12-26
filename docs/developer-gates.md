@@ -87,6 +87,7 @@ cargo test
 - **`wang new --template plugin`** 生成可运行插件工程（含 `wang.project.toml`、`wang.toml`、`src/`、`scripts/`、`tests/*.test.wang`），生成后 `wang run` 与 `wang test` 直接可用。
 - **插件热更：字段级状态迁移已实现（2026-12-07 实测）**：`hot var` 标量与 class 实例按字段名递归迁移，v2 新增字段取类型零值或 `@default(...)`，删除字段打印 `[wang] hot-swap: dropped field <name>`，字段类型不兼容 MUST 拒绝装载并保持旧模块继续服务（回滚，不回退默认值）；替换期间进程不重启。class 新增嵌套字段按声明递归构造，紧凑 struct 不在热更槽位内。仍为 `[planned]` 的边界：`@hot_migrate` 版本钩子、按单 module 增量替换、AOT 侧插件状态。规格 `openspec/specs/hot-reload-modules/spec.md`，文档 `docs/hot-reload.md`。
 
+- **快检入口（2026-12-26）**：开发循环用 `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Paths <changed...>`（或 `-Base <rev>`）聚合受影响 Rust/Wang 快检；`-Batch` 一次性扫描本机全量问题，重型跨平台门禁仍只在阶段/发布边界执行。
 - **批量扫描 + 增量快验证（2026-12-26）**：先聚合扫描并整批修复本阶段全部问题，再跑定向增量回归；开发中只做受影响范围快检，重型全量/跨平台/Kiri 门禁只在功能组边界与发布候选执行一次；后台任务不轮询，聚合命令减少 terminal 往返。
 - **分阶段 push 与发布版本（2026-12-26）**：每个通过门禁的功能阶段即可 push；发布需有明确的一组功能落地。只允许补丁小版本发布（`1.0.1` 等）；中版本与大版本必须用户确认。
 - **版本与兼容策略（1.0.0 起）**：不做历史兼容层。字段分隔符只认 `;`；类型名只认 Go 风格全称（`int` / `int64` / `float64` / `byte` / `string` / `bool`），`i32` / `i64` / `f64` 等短名一律报错；未来破坏性改动走主版本号跃迁，禁止偷偷加回兼容分支或双读逻辑。
