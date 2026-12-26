@@ -11,9 +11,9 @@ Date: 2026-12-26. Evidence scope: macOS arm64 local + Linux Kiri pending for fin
   - Io 12 VM / 12 native
   - Os 12 VM / 12 native
   - Server 10 VM / 10 native
-- Full stdlib cohort:
-  - VM `result: 4326 passed, 1 skipped, 0 failed, 4327 total`
-  - native `native: 4326 passed, 0 failed, 0 unsupported, 67 file(s)`
+- [x] Full stdlib cohort: VM 4326 passed/1 skipped; native 4326 passed/0 unsupported.
+- [x] Fast-check Batch: 6 passed (`build/fast-check/20261226-180625.log`).
+- [x] Kiri Stable on `6bca31be`: VM serial/parallel 56871 passed, 2 skipped; native 56871 passed, 0 failed, 0 unsupported; matched true.
 - Format/readme/capability gates: `wang format . --check` 1174 files 0 formatted; `check-readmes.ps1` 14 editions/182 switches; `check-capability-docs.ps1` passed.
 - Catalog: `libraries/libraries.json` builtin packages 34 implemented / 0 partial.
 

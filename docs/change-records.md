@@ -162,7 +162,9 @@ adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine pa
 | 2026-12-26 | `d9b76029`（1.0.2 基线） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56871 passed, 2 skipped, 0 failed`；native `56871 passed, 0 failed, 0 unsupported`；`matched: true`（新标准库门禁前基线，不用于发布标签） | `build/local-ci/kiri/d9b76029fbd18c02ecf48a6ff675c8de6c811a07/.../result.json` |
 | 2026-12-26 | 标准库收口 | 标准库全量审计 | `wang test crates/wang-core/stdlib/tests --strict -q -j 4`；同命令 `--native` | VM `4326 passed, 1 skipped, 0 failed`；native `4326 passed, 0 failed, 0 unsupported`（67 files）；`libraries.json` 34/34 `implemented` | 本机 macOS arm64；`docs/platform-capabilities.md` |
 | 2026-12-26 | 跨进程锁 + 宿主 VFS | 定向测试 | `fs_cross_process_lock`（VM/native 分支）、`host_vfs_bridge`、`Io.test.wang`/`Os.test.wang`/`Server.test.wang`/`Fs.test.wang` VM+native | 锁测试 VM 2/2（native 分支由 Linux/Windows 条件 hosts 运行）、宿主桥接 1/1、四包 VM/native 均通过 | `crates/wang-cli/tests/fs_cross_process_lock.rs`、`crates/wang-core/tests/host_vfs_bridge.rs` |
-| 2026-12-26 | `1.0.2` 当前候选 | 待回填 | 最终 `fast-check` Batch / Kiri Stable / Release 工作流 | 生成后在此回填真实结果；未执行前不得写成通过 | 本文件 §5 更新 |
+| 2026-12-26 | `6bca31be`（1.0.2 标准库收口候选） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56871 passed, 2 skipped, 0 failed`；native `56871 passed, 0 failed, 0 unsupported`；`matched: true`（含标准库 34/34 收口提交） | `build/local-ci/kiri/6bca31be6727f3a7d9357d9e37caf8b505dda857/.../result.json` |
+| 2026-12-26 | `6bca31be` | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format、cargo check/test all-targets、stdlib/tests/examples） | `build/fast-check/20261226-180625.log` |
+| 2026-12-26 | `1.0.2` 当前候选 | 待回填 | Release 工作流 | 生成后在此回填真实结果；未执行前不得写成通过 | 本文件 §5 更新 |
 
 ## 6. 外部收录与账号依赖（OpenIDEA 市场）
 

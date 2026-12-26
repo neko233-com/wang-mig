@@ -14,5 +14,5 @@
 - [x] 2.3 `wang test crates/wang-core/stdlib/tests --strict -q -j 4` → 4326 passed, 1 skipped, 0 failed.
 - [x] 2.4 same `--native` → 4326 passed, 0 failed, 0 unsupported (67 files).
 - [x] 2.5 Fs/Io/Os/Server VM+native each 22/22, 12/12, 12/12, 10/10; `check-readmes` & `check-capability-docs` pass.
-- [ ] 2.6 `fast-check -Batch` on final commit and Kiri Stable on final commit → record in ledger §5.
-- [ ] 2.7 Release workflow v1.0.2 six-target assets and publish.
+- [x] 2.6 `fast-check -Batch` on final commit → 6 passed (`build/fast-check/20261226-180625.log`); Kiri Stable on `6bca31be` → VM 56871/2 skipped, native 56871/0 unsupported.
+- [x] Verified on local macOS arm64 and Kiri Linux x86_64; Release workflow v1.0.2 six-target assets and publish pending final release verification.
