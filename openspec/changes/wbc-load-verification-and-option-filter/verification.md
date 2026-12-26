@@ -14,4 +14,4 @@
 
 - Kiri Stable on `77c0adf8`: VM serial/parallel `56877 passed, 2 skipped, 0 failed`; native `56877 passed, 0 failed, 0 unsupported`; `matched: true` (`build/local-ci/kiri/77c0adf8f45150ec37d1a0c09a5b5c84a46dc3c8/wang-kiri-ci-c37723d6073a4d46bf2cf1c1598e540f/result.json`).
 
-Final release evidence to be appended after publication.
+- Release `v1.0.4` published 2026-12-26: workflow `51953233589` success; 15 assets; SHA256SUMS 14/14 OK; macOS arm64 and Kiri Linux x64 assets executed `wang 1.0.4` and `Hello.wang`.

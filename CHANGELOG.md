@@ -7,7 +7,8 @@
 ## [1.0.4] - 2026-12-26
 
 ### Release
-- Kiri Stable 在 `77c0adf8` 通过：VM 串行/并行 `56877 passed, 2 skipped, 0 failed`；native `56877 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/77c0adf8f45150ec37d1a0c09a5b5c84a46dc3c8/.../result.json`）。六平台资产与发布结果待 Release 工作流后回填。
+- 已发布 `v1.0.4`（提交 `91b3d877`）：Release 工作流 `51953233589` 全部成功（version、Release gates、editors/packages、6 平台构建、Draft Release）；15 个资产，`SHA256SUMS` 14/14 校验通过；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.4`/`Hello.wang` 通过；`site/releases.json` 已同步。
+- Kiri Stable 在 `77c0adf8` 通过：VM 串行/并行 `56877 passed, 2 skipped, 0 failed`；native `56877 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/77c0adf8f45150ec37d1a0c09a5b5c84a46dc3c8/.../result.json`）。
 
 ### Added
 - 新增标量 `Option.Filter(value, predicate)`：仅 `Some` 调用具名同步 `bool` 谓词，真保留原 `Some`、假返回 `None`，`None` 不调用回调；VM/WBC/native AOT 结果一致，错误操作数/回调返回类型在检查期拒绝。
