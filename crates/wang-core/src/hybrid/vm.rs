@@ -157,7 +157,7 @@ use crate::hybrid::slab::{
     WBC_ABI_VERSION,
 };
 use crate::hybrid::execution::ExecutionMode;
-use crate::hybrid::stackmap::StackMap;
+use crate::hybrid::stackmap::{SlotKind, StackMap, STACKMAP_VERSION};
 use crate::value::{values_equal, LocalRcOption, Obj, Value as HostValue};
 use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
 use crate::wanglib::ArchiveTarget;
@@ -306,7 +306,7 @@ pub struct LoadedSymbols {
 }
 
 impl LoadedSymbols {
-    fn from_image(image: &WangImage) -> Self {
+    pub(crate) fn from_image(image: &WangImage) -> Self {
         let mut natives = HashMap::new();
         let mut method_names = HashMap::new();
         let mut method_owners = HashMap::new();
@@ -351,6 +351,13 @@ impl LoadedSymbols {
             concrete_methods,
             types,
             types_by_name,
+        }
+    }
+
+    pub(crate) fn verify_context(&self) -> crate::hybrid::bytecode::VerifyContext<'_> {
+        crate::hybrid::bytecode::VerifyContext {
+            natives: &self.natives,
+            fields: &self.fields,
         }
     }
 
@@ -1321,6 +1328,63 @@ pub struct LoadedLib {
     exports: HashMap<String, (MethodHandle, ExportKind)>,
 }
 
+/// 加载期栈图验证：每个 safepoint 必须落在有效指令边界、帧宽等于方法寄存器数，
+/// 且 Ref 槽与类型格一致（引用只能在静态 Ref 槽中存活）。
+fn validate_stackmaps(
+    lib: &Lib2Image,
+    ctx: &crate::hybrid::bytecode::VerifyContext<'_>,
+) -> Result<(), VmModuleError> {
+    let bad = |detail: String| VmModuleError::BadImage(format!("stackmap: {detail}"));
+    for (index, (mc, map)) in lib.code.methods.iter().zip(lib.stackmaps.iter()).enumerate() {
+        if map.version != STACKMAP_VERSION {
+            return Err(bad(format!("method {index} has version {}", map.version)));
+        }
+        map.validate().map_err(|e| bad(format!("method {index}: {e}")))?;
+        if map.safepoints.is_empty() {
+            continue;
+        }
+        let types = crate::hybrid::bytecode::verify_method_types(&lib.code.methods, index, mc, ctx)
+            .map_err(|e| bad(format!("method {index} type lattice failed: {e}")))?;
+        for sp in &map.safepoints {
+            let pc = sp.pc as usize;
+            if pc >= mc.code.len() {
+                return Err(bad(format!(
+                    "method {index} safepoint pc {} out of {} instructions",
+                    sp.pc,
+                    mc.code.len()
+                )));
+            }
+            if sp.slots.len() != mc.num_regs as usize {
+                return Err(bad(format!(
+                    "method {index} safepoint pc {} has {} slots, expected {}",
+                    sp.pc,
+                    sp.slots.len(),
+                    mc.num_regs
+                )));
+            }
+            let state = types[pc]
+                .as_ref()
+                .ok_or_else(|| bad(format!("method {index} safepoint pc {pc} unreachable")))?;
+            for (reg, (slot, ty)) in sp.slots.iter().zip(state.iter()).enumerate() {
+                let expect_ref = *ty == Some(RegType::Ref);
+                if slot.is_ref() != expect_ref {
+                    return Err(bad(format!(
+                        "method {index} safepoint pc {} reg {} slot {:?} conflicts with type {:?}",
+                        sp.pc, reg, slot, ty
+                    )));
+                }
+                if matches!(slot, SlotKind::Dead) && ty.is_some() {
+                    return Err(bad(format!(
+                        "method {index} safepoint pc {} reg {} live {:?} marked Dead",
+                        sp.pc, reg, ty
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 impl LoadedLib {
     /// 解码并校验字节流。
     pub fn decode(bytes: &[u8]) -> Result<Self, VmModuleError> {
@@ -1402,6 +1466,7 @@ impl LoadedLib {
             fields: &symbols.fields,
         };
         crate::hybrid::bytecode::verify_unit(&lib.code.methods, &verify)?;
+        validate_stackmaps(&lib, &verify)?;
         let globals = lib
             .program
             .as_ref()
@@ -6820,6 +6885,93 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
             BcValue::I32(0)
         );
     }
+    #[test]
+    fn malformed_stackmaps_are_rejected_at_load_time() {
+        use crate::hybrid::stackmap::{Safepoint, SlotKind, ANY_TYPE};
+
+        let source = "pub fn join(a: string, b: string) -> string { return a + b; }\n\
+            fn main() { Io.Println(join(\"a\", \"b\")); }";
+        let project = crate::driver::build_sources(
+            "main.wang",
+            &[("main.wang".into(), source.into())],
+        )
+        .unwrap();
+        let (_, bytes, _) =
+            crate::hybrid::build::build_lib2_project(project, "stackmap-demo").unwrap();
+        let base = Lib2Image::decode(&bytes).unwrap();
+        // Pick a method whose code has a reference-typed register at some pc.
+        let method_index = base
+            .code
+            .methods
+            .iter()
+            .position(|m| m.num_regs > 0 && m.code.iter().any(|i| i.op == Op::CallBuiltin))
+            .expect("demo lib has a method calling a builtin");
+        let mc = &base.code.methods[method_index];
+        let symbols = LoadedSymbols::from_image(&base.image);
+        let ctx = VerifyContext { natives: &symbols.natives, fields: &symbols.fields };
+        let types = crate::hybrid::bytecode::verify_method_types(
+            &base.code.methods,
+            method_index,
+            mc,
+            &ctx,
+        )
+        .unwrap();
+        let pc = mc
+            .code
+            .iter()
+            .position(|i| i.op == Op::CallBuiltin)
+            .unwrap() as u32;
+        let mut slots = vec![SlotKind::Dead; mc.num_regs as usize];
+        for (r, ty) in types[pc as usize].as_ref().unwrap().iter().enumerate() {
+            slots[r] = if *ty == Some(RegType::Ref) {
+                SlotKind::Ref(ANY_TYPE)
+            } else {
+                SlotKind::Scalar
+            };
+        }
+        assert!(slots.iter().any(|s| s.is_ref()), "expected a live ref");
+
+        let mut good = base.clone();
+        good.stackmaps[method_index] = StackMap::new(vec![Safepoint { pc, slots: slots.clone() }]).unwrap();
+        assert!(LoadedLib::from_image(good).is_ok());
+
+        // 越界 pc 必须拒绝。
+        let mut bad_pc = base.clone();
+        bad_pc.stackmaps[method_index] = StackMap::new(vec![Safepoint {
+            pc: mc.code.len() as u32,
+            slots: slots.clone(),
+        }])
+        .unwrap();
+        assert!(matches!(LoadedLib::from_image(bad_pc), Err(VmModuleError::BadImage(_))));
+
+        // 帧字数与方法寄存器数不一致必须拒绝。
+        let mut bad_width = base.clone();
+        bad_width.stackmaps[method_index] = StackMap::new(vec![Safepoint {
+            pc,
+            slots: slots[..slots.len() - 1].to_vec(),
+        }])
+        .unwrap();
+        assert!(matches!(LoadedLib::from_image(bad_width), Err(VmModuleError::BadImage(_))));
+
+        // 引用槽漏标（Dead/Scalar）必须拒绝。
+        let ref_reg = slots.iter().position(|s| s.is_ref()).unwrap();
+        let mut bad_ref = base.clone();
+        let mut wrong = slots.clone();
+        wrong[ref_reg] = SlotKind::Dead;
+        bad_ref.stackmaps[method_index] =
+            StackMap::new(vec![Safepoint { pc, slots: wrong }]).unwrap();
+        assert!(matches!(LoadedLib::from_image(bad_ref), Err(VmModuleError::BadImage(_))));
+
+        // 标量槽误标为引用必须拒绝。
+        let scalar_reg = slots.iter().position(|s| !s.is_ref()).unwrap();
+        let mut bad_scalar = base.clone();
+        let mut wrong = slots;
+        wrong[scalar_reg] = SlotKind::Ref(ANY_TYPE);
+        bad_scalar.stackmaps[method_index] =
+            StackMap::new(vec![Safepoint { pc, slots: wrong }]).unwrap();
+        assert!(matches!(LoadedLib::from_image(bad_scalar), Err(VmModuleError::BadImage(_))));
+    }
+
     #[test]
     fn program_section_must_align_with_image_methods() {
         let (bytes, _, _) = demo_lib();

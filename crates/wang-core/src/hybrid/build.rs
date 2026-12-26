@@ -3,7 +3,7 @@
 //! - 镜像包含所有模块（`TypeHandle == module id`）与标量签名的顶层自由函数（ABI = WyABI v1）；
 //! - 可由标量寄存器图标量降低的函数写入 WBC 字节码并得到 `code: Some(...)`；
 //! - 其余函数保留为 `code: None`（AOT-only）或被列出原因，绝不静默错译；
-//! - 每个字节码方法配一份（当前为空的）safepoint 栈图，标量帧不含引用；
+//! - 每个字节码方法按类型格生成精确 safepoint 栈图，引用槽与标量槽逐一标注；
 //! - 导出 = `is_pub` 且已降到字节码的方法（公共 API 即热更边界）。
 
 use std::collections::{BTreeSet, HashMap};
@@ -29,7 +29,7 @@ use crate::hybrid::program::{
     FunctionEntry, GlobalEntry, ModuleEntry, ProgramConst, TypeEntry as ProgramTypeEntry,
     WbcProgram,
 };
-use crate::hybrid::stackmap::StackMap;
+use crate::hybrid::stackmap::{Safepoint, SlotKind, StackMap, ANY_TYPE};
 use crate::types::{FixedArrayElement, FloatTy, IntTy, Type, UIntTy};
 use crate::wanglib::ArchiveTarget;
 
@@ -945,10 +945,41 @@ fn build_lib2_inner(
         });
     }
 
-    let stackmaps: Vec<StackMap> = (0..methods.len())
-        .map(|_| StackMap::new(Vec::new()).expect("empty stackmap is valid"))
-        .collect();
     let code = CodeUnit { methods };
+    let symbols = crate::hybrid::vm::LoadedSymbols::from_image(&image);
+    let ctx = symbols.verify_context();
+    let mut stackmaps = Vec::with_capacity(code.methods.len());
+    for (index, mc) in code.methods.iter().enumerate() {
+        let types = crate::hybrid::bytecode::verify_method_types(&code.methods, index, mc, &ctx)
+            .map_err(|e| format!("E_HYBRID_STACKMAP: method {index}: {e}"))?;
+        let mut safepoint_pcs = std::collections::BTreeSet::new();
+        for (pc, ins) in mc.code.iter().enumerate() {
+            if ins.op.is_safepoint() {
+                safepoint_pcs.insert(pc as u32);
+            }
+        }
+        for h in &mc.handlers {
+            safepoint_pcs.insert(h.handler_pc);
+            if h.cleanup_pc != u32::MAX {
+                safepoint_pcs.insert(h.cleanup_pc);
+            }
+        }
+        let mut safepoints = Vec::new();
+        for pc in safepoint_pcs {
+            let slots = match types.get(pc as usize).and_then(|s| s.as_ref()) {
+                Some(state) => (0..mc.num_regs as usize)
+                    .map(|r| match state[r] {
+                        Some(crate::hybrid::bytecode::RegType::Ref) => SlotKind::Ref(ANY_TYPE),
+                        Some(_) => SlotKind::Scalar,
+                        None => SlotKind::Dead,
+                    })
+                    .collect(),
+                None => vec![SlotKind::Dead; mc.num_regs as usize],
+            };
+            safepoints.push(Safepoint { pc, slots });
+        }
+        stackmaps.push(StackMap::new(safepoints).map_err(|e| format!("E_HYBRID_STACKMAP: {e}"))?);
+    }
     let mut modules = Vec::with_capacity(project.modules.len());
     for module in &project.modules {
         modules.push(ModuleEntry {
@@ -4031,6 +4062,45 @@ fn main() {}
         assert!(
             matches!(registry.resolve_handle(handle), Some(crate::value::Value::Str(text)) if &*text == "1000000000000")
         );
+    }
+
+    #[test]
+    fn generates_precise_safepoint_stackmaps_for_lowered_methods() {
+        let source = r#"
+pub fn join(a: string, b: string) -> string {
+    return a + b;
+}
+fn main() {
+    Io.Println(join("a", "b"));
+}
+"#;
+        let project =
+            build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
+        let (_lib, bytes, report) = build_lib2_project(project, "safepoint-demo").unwrap();
+        assert!(
+            report.lowered.contains(&"m0::join".to_string()),
+            "missing join; aot_only={:?}",
+            report.aot_only
+        );
+        let lib = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(lib.stackmaps.len(), lib.code.methods.len());
+        let join = lib
+            .code
+            .methods
+            .iter()
+            .position(|m| m.code.iter().any(|i| i.op == crate::hybrid::bytecode::Op::CallBuiltin))
+            .expect("join calls the string concat builtin");
+        let sp = &lib.stackmaps[join].safepoints;
+        assert!(!sp.is_empty(), "safepoints must cover builtin calls");
+        assert!(
+            sp.iter().all(|s| s.slots.len() == lib.code.methods[join].num_regs as usize),
+            "every safepoint must describe the full register frame"
+        );
+        assert!(
+            sp.iter().any(|s| s.slots.iter().any(|k| k.is_ref())),
+            "live string references must be described as Ref slots"
+        );
+        crate::hybrid::vm::LoadedLib::decode(&bytes).unwrap();
     }
 
 }

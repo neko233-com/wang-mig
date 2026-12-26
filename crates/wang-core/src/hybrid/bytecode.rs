@@ -1316,6 +1316,21 @@ impl Op {
             Op::Ret | Op::Jmp | Op::Throw | Op::Rethrow | Op::Halt | Op::FinallyEnd
         )
     }
+
+    /// 可能跨宿主/运行时边界或抛出异常的指令，需要精确 safepoint 栈图。
+    pub fn is_safepoint(self) -> bool {
+        matches!(
+            self,
+            Op::CallNative
+                | Op::CallVirtual
+                | Op::CallIndirect
+                | Op::CallBuiltin
+                | Op::Throw
+                | Op::Rethrow
+                | Op::TaskLaunch
+                | Op::TaskLaunchWith
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
