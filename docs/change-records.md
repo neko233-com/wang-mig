@@ -18,6 +18,7 @@
 | `1.0.0` | 2026-12-22 | `v1.0.0` | 已发布 | 首个正式 1.0 线；发布与本地 macOS 打包证据见 `EVIDENCE.md` |
 | `1.0.1` | 2026-12-26 | `v1.0.1`（`adba18a3`） | **已打标签，未发布资产** | Kiri Stable 在 `adba18a3` 通过，但 Release workflow `51922865510` 的 `editors / packages` 在 `wasm32-unknown-unknown` 编译失败，无任何 release 资产；`1.0.2` 修复并取代 |
 | `1.0.2` | 2026-12-26 | `v1.0.2`（`8a05566f`） | 已发布 | Release 工作流 `51935460200` 全绿（6 目标构建 + Draft Release）；15 个资产，SHA256SUMS 校验全部 OK；macOS arm64 与 Kiri Linux x64 资产实跑 `wang 1.0.2`/`Hello.wang` 通过；`site/releases.json` 已同步 |
+| `1.0.3` | 2026-12-26 | `v1.0.3`（待发布） | 门禁通过，待发布 | 本地 `fast-check -Batch` 6/6；Kiri Stable 在 `1bed9f49` 通过（VM 串行/并行 56875 passed/2 skipped、native 56875 passed/0 unsupported、matched true）；待推送标签与 Release 六平台资产 |
 
 ## 3. 改革记录（不可逆地基）
 
@@ -173,6 +174,7 @@ adba18a3 fix(test): serve local HTTPS Git fixture with upload-pack for Alpine pa
 | 2026-12-26 | `6bca31be`（1.0.2 标准库收口候选） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56871 passed, 2 skipped, 0 failed`；native `56871 passed, 0 failed, 0 unsupported`；`matched: true`（含标准库 34/34 收口提交） | `build/local-ci/kiri/6bca31be6727f3a7d9357d9e37caf8b505dda857/.../result.json` |
 | 2026-12-26 | `6bca31be` | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format、cargo check/test all-targets、stdlib/tests/examples） | `build/fast-check/20261226-180625.log` |
 | 2026-12-26 | `1.0.3` 定向 | Option 组合子 + 持久身份/WBC | `cargo test -p wang-core --test option_combinators`、`cargo test -p wang-cli --test wbc_option_combinators`、`cargo test -p wang-cli --test stable_symbols`、`cargo test -p wang-core --test wbc_schema_identity`、`wang test tests/OptionCombinators.test.wang [--strict --native]` | 2/2、1/1、5/5、2/2；VM 4/4、native 4/4；container identity 1/1；`f4_stable_field_ids` 4/4；`build_lib2_format` 11/11；`RuntimeInfo` VM/native 2/2；`check-capability-docs.ps1` 通过 | `crates/wang-core/tests/option_combinators.rs`、`crates/wang-cli/tests/wbc_option_combinators.rs`、`crates/wang-core/tests/wbc_schema_identity.rs`、`crates/wang-cli/tests/stable_symbols.rs`、`tests/OptionCombinators.test.wang` |
+| 2026-12-26 | `1bed9f49`（1.0.3 代码候选） | 平台门禁（Linux x86_64） | `pwsh -NoProfile -File ./scripts/verify-kiri.ps1 -Scope Stable` | VM 串行/并行 `56875 passed, 2 skipped, 0 failed`；native `56875 passed, 0 failed, 0 unsupported`；`matched: true`（含 Option 组合子、SchemaId/FieldId 查询与 WBC section 13） | `build/local-ci/kiri/1bed9f4918f39b9119c87e495dc7c1679ebcc4b8/wang-kiri-ci-a653753089d348039ae30000e7ae3924/result.json` |
 | 2026-12-26 | `1.0.3` 当前候选 | 本地全量快检 | `pwsh -NoProfile -File ./scripts/fast-check.ps1 -Batch` | 6 passed, 0 failed（format；cargo check/test all-targets；stdlib 4326 passed/1 skipped；tests 52427 passed/3 skipped；examples 49 passed/1 skipped） | `build/fast-check/20261226-193016.log` |
 | 2026-12-26 | `v1.0.2`（`8a05566f`） | Release 工作流 | GitHub Actions `v1.0.2 Release` (`51935460200`) | **成功**：version、Release gates、editors/packages、6 平台构建、Draft Release 全部成功；15 个资产；`SHA256SUMS` 14/14 校验通过；资产实跑通过 | `gh release view v1.0.2`；本文件 §5 与 `site/releases.json` |
 

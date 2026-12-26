@@ -7,7 +7,7 @@
 ## [1.0.3] - 2026-12-26
 
 ### Release
-- 补丁候选：本地 fast-check 与 Kiri Stable 通过后按发布流程打 `v1.0.3` 标签；六平台资产、SHA256SUMS 与发布结果在发布后回填本节。
+- Kiri Stable 在 `1bed9f49` 通过：VM 串行/并行 `56875 passed, 2 skipped, 0 failed`；native `56875 passed, 0 failed, 0 unsupported`；`matched: true`（证据 `build/local-ci/kiri/1bed9f4918f39b9119c87e495dc7c1679ebcc4b8/.../result.json`）。六平台资产、SHA256SUMS 与发布结果待 Release 工作流后回填。
 
 ### Added
 - `Option.IsSome` / `Option.IsNone` / `Option.UnwrapOr` 与命名同步函数回调组合子 `Option.Map` / `Option.AndThen` / `Option.OrElse`：仅支持既有内联标量载荷，`None`/`Some` 路径按语义短路回调，不引入堆包装；VM、WBC 与 native AOT 共享同一受检 IR，非法操作数或回调布局在检查期拒绝。
