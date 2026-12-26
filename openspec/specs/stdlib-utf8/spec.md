@@ -1,8 +1,8 @@
-# stdlib-utf8 — utf8 [partial]
+# stdlib-utf8 — utf8 [implemented]
 
 ## Purpose
 
-Define the optional utf8 package, its data boundaries and failure behavior. Pending consolidated verification.
+Define the utf8 package, its data boundaries and failure behavior. Verified by `crates/wang-core/stdlib/tests/Utf8.test.wang` in VM and native modes.
 
 ## Requirements
 

@@ -1,8 +1,8 @@
-# stdlib-uri — uri [partial]
+# stdlib-uri — uri [implemented]
 
 ## Purpose
 
-Define the optional uri package, its data boundaries and failure behavior. Pending consolidated verification.
+Define the uri package, its data boundaries and failure behavior. Verified by `crates/wang-core/stdlib/tests/Uri.test.wang` in VM and native modes.
 
 ## Requirements
 

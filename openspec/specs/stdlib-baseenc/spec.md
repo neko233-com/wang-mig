@@ -1,8 +1,8 @@
-# stdlib-baseenc — canonical Base-N encodings [partial]
+# stdlib-baseenc — canonical Base-N encodings [implemented]
 
 ## Purpose
 
-Define strict, reversible conversion between bytes and ASCII text in the optional Wang package baseenc. Written, pending consolidated verification.
+Define strict, reversible conversion between bytes and ASCII text in the baseenc package. Verified by `crates/wang-core/stdlib/tests/BaseEnc.test.wang` in VM and native modes.
 
 ## Requirements
 

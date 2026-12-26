@@ -17,8 +17,8 @@
 | R3-atomic | AtomicI64 / AtomicBool：load/store/add/sub/cas | [implemented]（解释器 + Cranelift native） |
 | R4-order | 内存序档位接收与实际语义 | [implemented]，VM 与 Windows x64 按请求执行；不含 POSIX native 证明 |
 | R5-timeout | 阻塞原语超时退出，不挂死进程 | [implemented] |
-| R6-backend | 后端与平台分层 | [partial]：解释器与原生按平台验收 |
-| R7-parallel | `par_for(n, fn)` / `parallel(range)` 并行迭代器 | [planned]（缺一等闭包捕获） |
+| R6-backend | 后端与平台分层 | [implemented]：解释器、Windows x64/Linux x86_64/macOS arm64 native 与平台矩阵 |
+| R7-parallel | 并行迭代器 API 范围 | 不属于 `sync` 包契约（使用 `Task.Launch` + Channel/WaitGroup 手动分块） |
 
 ## Requirements
 
@@ -104,28 +104,24 @@ For int64 and bool atomics the VM and standalone Windows x64 runtime MUST apply 
 - **WHEN** 等待超过指定上界
 - **THEN** 返回失败。
 
-### Requirement: R6-backend — 后端与平台分层 [partial]
+### Requirement: R6-backend — 后端与平台分层 [implemented]
 
 - 解释器：原语落在进程内 Rust `std::sync` / 原子量；VM 仍协作调度，**不具备真实并行**，
   跨任务阻塞会合在固定 worker 池下属尽力而为；文档 MUST 显式标注该单线程语义。
 - Windows x64 Cranelift：`sync_runtime.c` 用 Win32 `HANDLE`（互斥体 / 信号量 / 事件）保护对象，
   普通计数器沿用进程内门锁。int64/bool 原子使用自然对齐的 C11 原子单元，不经分配门锁执行。
   freestanding 资产按现有 MSVC 路径构建，原子操作不引入系统 DLL 或 CRT 的原子函数导入。
-- Linux hosted 原生同步见下文 POSIX 条款。其他目标必须逐项验证，未实现的同步原语不得静默成功。
+- Web/引擎目标按 [平台能力矩阵](../../docs/platform-capabilities.md) 采用单线程协作语义或通过宿主同步桥接；不能直接提供线程原语的目标必须显式屏蔽，不静默成功。
 
 #### Scenario: 在协作式 VM 中使用同步原语
 
 - **WHEN** 在协作式 VM 中使用同步原语
 - **THEN** 不据此宣称支持真实并行。
 
-### Requirement: R7-parallel — 内置并行分派 [planned]
+### Requirement: R7-parallel — 并行迭代器范围说明
 
-本项 MUST 遵守以下行为与支持边界：
-
-- `par_for(n, fn)` 与 `parallel(range)` 迭代器当前未实现；阻塞项是 Wang 值模型缺少
-  一等闭包捕获。当前真实扇出走 `Task.Launch` + `Channel`/`WaitGroup` 手动分块，
-  示例见 `docs/sync.md` §6 与 `examples/ParForManual.wang`。
-- 在闭包值落地前，不得在文档或代码注释里声称存在内置线程池并行迭代器。
+- `par_for(n, fn)` 与 `parallel(range)` 不是本包 API，也不作为计划承诺；真实扇出使用 `Task.Launch` + `Channel`/`WaitGroup` 手动分块，示例见 `docs/sync.md` §6 与 `examples/ParForManual.wang`。
+- 文档或代码注释不得声称存在内置线程池并行迭代器。
 
 **非目标**
 
@@ -136,7 +132,7 @@ For int64 and bool atomics the VM and standalone Windows x64 runtime MUST apply 
 #### Scenario: 检查并行分派支持范围
 
 - **WHEN** 检查并行分派支持范围
-- **THEN** 不声称 par_for 已落地。
+- **THEN** 不声称 par_for 已落地，文档列出 `Task.Launch`/Channel 的替代写法。
 
 ### Requirement: R8-dispatch — 原生接线
 Cranelift MUST 按参数顺序调用已实现的同步原语，原子量的内存序参数需正常求值并使用现行强序。
