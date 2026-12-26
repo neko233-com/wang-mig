@@ -2027,12 +2027,26 @@ impl Lower<'_> {
 
     fn render_to_string(&mut self, value: Reg, span: Span) -> Option<Reg> {
         let mut value = value;
-        if self.kinds[value.index()] == Kind::Float(crate::types::FloatTy::F32) {
+        let mut kind = self.kinds[value.index()];
+        if matches!(
+            kind,
+            Kind::Integer(
+                Integer::Signed(IntTy::I8 | IntTy::I16)
+                    | Integer::Unsigned(crate::types::UIntTy::U8 | crate::types::UIntTy::U16)
+            )
+        ) {
+            let wide = self.reg(Kind::SIGNED64)?;
+            self.emit(Op::CastInteger { dst: wide, input: value })?;
+            value = wide;
+            kind = Kind::SIGNED64;
+        }
+        if kind == Kind::Float(crate::types::FloatTy::F32) {
             let wide = self.reg(Kind::Float(crate::types::FloatTy::F64))?;
             self.emit(Op::FloatWiden { dst: wide, input: value })?;
             value = wide;
+            kind = Kind::Float(crate::types::FloatTy::F64);
         }
-        let value_kind = self.kinds[value.index()];
+        let value_kind = kind;
         if value_kind == Kind::Str {
             return Some(value);
         }
