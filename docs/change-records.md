@@ -44,7 +44,7 @@
 
 | ID | 类型 | 范围 | 变更 | 兼容/迁移 | 验证与证据 |
 |---|---|---|---|---|---|
-| CR-1.0.5-01 | Feature/Fix | Wasm 嵌入 ABI | 增加 `wang_load_bundle`、`wang_run_loaded`、`wang_unload`；持久 VM 跨入口调用保留 Wang 全局状态；一次性 `wang_run_bundle` 继续冷加载 | 实时宿主需检查 ABI v2，并按 load → repeated run → unload 管理状态；一次性旧入口不变 | `cargo test -p wang-wasm` 3/3；Wasm Release runtime SHA-256 `156a3fe104d6f4dfcb12f85d9de30961e5d297e7a3bc80c8ec4b31127d4f5738`；Release CLI SHA-256 `79203c23623d41de798c2412b7e067c73d8a8540469d94c6a56e9dc5566eadaa`；BlackEngine synthetic session 1120 frames; FlyPet session 1120 frames with x 0→92.68; BlueStacks Air APK render + Back/pause/resume report |
+| CR-1.0.5-01 | Feature/Fix | Wasm 嵌入 ABI | 增加 `wang_load_bundle`、`wang_run_loaded`、`wang_unload`；持久 VM 跨入口调用保留 Wang 全局状态；一次性 `wang_run_bundle` 继续冷加载 | 实时宿主需检查 ABI v2，并按 load → repeated run → unload 管理状态；一次性旧入口不变 | `cargo test -p wang-wasm` 3/3；Wasm Release runtime SHA-256 `156a3fe104d6f4dfcb12f85d9de30961e5d297e7a3bc80c8ec4b31127d4f5738`；Release CLI SHA-256 `c553f1a0df3e58afe3fc5bc0d5c99025340cc1f8bba5a3b89df65674caa99320`；BlackEngine synthetic session 1120 frames; FlyPet session 1120 frames with x 0→92.68; BlueStacks Air APK render + Back/pause/resume report |
 
 
 ### 4.2 `1.0.4`（2026-12-26，补丁候选）

@@ -36,7 +36,7 @@
 ### Audits
 - `cargo test -p wang-wasm`（3/3）；`rustfmt --check crates/wang-wasm/src/lib.rs`。
 - wasm32 Release runtime rebuilt (`156a3fe104d6f4dfcb12f85d9de30961e5d297e7a3bc80c8ec4b31127d4f5738`); the Release CLI was rebuilt with this candidate log.
-- BlackEngine Web ABI test passed 1120 frames (1000-frame fixture average 0.239497 ms/frame); FlyPet gameplay passed 1120 frames (1000-frame average 0.287 ms/frame). Offline Android APK rendered on BlueStacks Air and passed Back/pause/resume validation.
+- BlackEngine Web ABI persistent session passed 1120 frames; FlyPet session passed 1120 frames and moved x from 0 to 92.68. The offline Android APK rendered on BlueStacks Air and passed Back/pause/resume validation.
 
 ## [1.0.3] - 2026-12-26
 
