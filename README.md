@@ -11,7 +11,7 @@ Wang is a game-first programming language for **clients, backends, and game engi
 - Beginner tutorial: [wang.neko233.com/tutorial](https://wang.neko233.com/tutorial/)
 - [Editor plugins and TypeScript API](editors/README.md): Rider / IntelliJ IDEA, VS Code, OpenIDEA and a browser library. Use `git submodule update --init --recursive` to fetch the pinned sources. Single-file navigation and local rename are partial; this is not a project-wide LSP.
 
-> Language and toolchain: **1.0.0**. [Stability checks](PLAN.md) are incomplete; this is not a release announcement. The interpreter, native AOT, `.wanglib`, Git packages, annotations/reflection, interfaces, logging, TCP/UDP/WebSocket, JSON/YAML, containers, parallel tests, workspace projects, embedded C ABI, tasks, Docker scaffolding, `pprof`, and `analysis` are real and exercised. The Wasm bundle is an optional experimental target (`[experimental]`), not maintained as a primary path this cycle. Anything marked `[planned]`, `[partial]`, or `[blocked]` is not production-ready. Do not treat this README as a promise that every target is complete.
+> Language and toolchain: **1.0.1** (patch release). Remaining stability gaps are tracked in [PLAN.md](PLAN.md). The interpreter, native AOT, `.wanglib`, Git packages, annotations/reflection, interfaces, logging, TCP/UDP/WebSocket, JSON/YAML, containers, parallel tests, workspace projects, embedded C ABI, tasks, Docker scaffolding, `pprof`, and `analysis` are real and exercised. The Wasm bundle is an optional experimental target (`[experimental]`), not maintained as a primary path this cycle. Anything marked `[planned]`, `[partial]`, or `[blocked]` is not production-ready. Do not treat this README as a promise that every target is complete.
 
 ## Why Wang exists
 
@@ -497,7 +497,7 @@ Platform compliance is a hard design constraint:
 
 **Published downloads:** See [GitHub Releases](https://github.com/neko233-com/wang/releases). The published [v0.1.0](https://github.com/neko233-com/wang/releases/tag/v0.1.0) uses the former backend. Use its [version-matched guide](https://github.com/neko233-com/wang/blob/v0.1.0/README.md), and verify the package against that release's SHA256SUMS before unpacking. Its Windows x64 package is a ZIP, not an MSI.
 
-**Current development toolchain:** Build this checkout from [source](#build-from-source). 1.0.0 is not a published release. You can [package a local Windows MSI](docs/install.md#3-msi-本地出包) without GitHub Actions; the historical extraction checks there do not establish an installation, upgrade, or rollback pass for the current candidate.
+**Current toolchain release:** **1.0.1** (patch). Build this checkout from [source](#build-from-source) or use the matching release assets. You can [package a local Windows MSI](docs/install.md#3-msi-本地出包) without GitHub Actions; the historical v1.0.0 extraction checks in that guide do not establish an installation, upgrade, or rollback pass for 1.0.1.
 
 ## Build from source
 
@@ -667,7 +667,7 @@ Known boundary: `for` currently supports `for i in 0..n` only; there is no for-e
 
 ## Status and roadmap
 
-See the [1.0.0 stability plan](PLAN.md) and [capability checklist](docs/roadmap.md). The version comes from the Cargo workspace, not a project's package version or a plugin ABI.
+See the [stability plan](PLAN.md) and [capability checklist](docs/roadmap.md). The version comes from the Cargo workspace, not a project's package version or a plugin ABI.
 
 1. Restore reproducible builds, prevent formatter crashes, and reject incomplete test runs.
 2. Close native coverage gaps by comparing output, errors, and state between the interpreter and Cranelift.
@@ -677,7 +677,7 @@ Language extensions and engine work are separate from the stability decision.
 
 ## Known limitations (do not ignore)
 
-- The `1.0.0` workspace contains the interpreter, AOT subset, embed ABI, and toolchain described here; it is not a production engine and several backend surfaces below are still `[planned]` / `[partial]`.
+- The `1.0.1` workspace contains the interpreter, AOT subset, embed ABI, and toolchain described here; it is not a production engine and several backend surfaces below are still `[planned]` / `[partial]`.
 - Native network coverage is partial. Do not infer WebSocket or TLS support from interpreter results. Check the target-specific [AOT notes](docs/aot-cranelift.md) before deploying.
 - Wasm has no networking and no parallel scheduling. `wang func` is a single-threaded FIFO task queue; `time.sleep_ms` is a cooperative yield point, not a real delay.
 - `.wanglib` replacement is whole-module, not per-function. The AOT host interpreter is embedded in the executable by default; `--no-plugins` removes it.

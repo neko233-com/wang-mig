@@ -2814,12 +2814,13 @@ pub fn deadline_more() -> int {\n\
     AssertEq(Json.Type(Runtime.Gpus()), \"array\");\n\
     AssertEq(Json.Type(Runtime.Disks()), \"array\");\n\
     let info = Runtime.Info();\n\
-    AssertEq(Json.AsString(Json.Get(info, \"language\")), \"wang/1.0.0\");\n\
+    AssertEq(Json.AsString(Json.Get(info, \"language\")), \"wang/__VERSION__\");\n\
     AssertEq(Crypto.HmacSha256Hex(\"6b6579\", \"6d7367\"), Crypto.HmacSha256(\"key\", \"msg\"));\n\
     AssertEq(Crypto.Pbkdf2Sha256Hex(\"7077\", \"73616c74\", 2), Crypto.Pbkdf2Sha256(\"pw\", \"salt\", 2));\n\
     return 3;\n\
 }\n\
 \nfn main() {}\n";
+        let source = source.replace("__VERSION__", env!("CARGO_PKG_VERSION"));
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let (_lib, bytes, report) = build_lib2_project(project, "demo").unwrap();
         assert!(

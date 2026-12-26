@@ -8184,8 +8184,8 @@ static slot_t t_win_rt_memory(void) {
 
 static slot_t t_win_rt_info(void) {
     slot_t m = (slot_t)wang_map_new();
-    t_win_rt_set(m, "version", t_sys_str("1.0.0", 5));
-    t_win_rt_set(m, "language", t_sys_str("wang/1.0.0", 10));
+    t_win_rt_set(m, "version", t_sys_str("1.0.1", 5));
+    t_win_rt_set(m, "language", t_sys_str("wang/1.0.1", 10));
     t_win_rt_set(m, "platform", t_win_rt_platform());
     t_win_rt_set(m, "cpu", t_win_rt_cpu());
     t_win_rt_set(m, "memory", t_win_rt_memory());
@@ -8281,7 +8281,7 @@ slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
             ExitProcess((unsigned int)a);
             return 0;
     }
-    else if (op == 210) return t_sys_str("1.0.0", 5);
+    else if (op == 210) return t_sys_str("1.0.1", 5);
     else if (op == 211) return t_win_rt_platform();
     else if (op == 212) return t_win_rt_cpu();
     else if (op == 213) return t_win_rt_memory();

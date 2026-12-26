@@ -2057,7 +2057,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "wang-aot"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -2076,7 +2076,7 @@ dependencies = [
 
 [[package]]
 name = "wang-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "clap",
  "flate2",
@@ -2094,7 +2094,7 @@ dependencies = [
 
 [[package]]
 name = "wang-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2124,7 +2124,7 @@ dependencies = [
 
 [[package]]
 name = "wang-embed"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sha2",
  "wang-core",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "wang-host"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "sha2",
  "wang-core",
@@ -2140,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "wang-wasm"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
