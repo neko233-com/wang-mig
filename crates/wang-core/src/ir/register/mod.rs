@@ -11,7 +11,7 @@ use crate::layout::ValueFieldKind;
 use crate::types::{FloatTy, InlineSum, InlineVariant, IntTy};
 use crate::{Span, Type, Value};
 
-const MAX_REGISTERS: usize = 128;
+const MAX_REGISTERS: usize = 256;
 const MAX_OPS: usize = 4096;
 const MAX_ARGS: usize = 16;
 

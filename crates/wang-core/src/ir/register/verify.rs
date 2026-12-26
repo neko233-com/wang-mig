@@ -602,10 +602,64 @@ fn typed_builtin_signature(id: u32) -> Option<(Vec<Kind>, Kind)> {
     None
 }
 
+/// 256 位寄存器集合（WBC 指令使用 u8 寄存器号），用于确定赋值数据流。
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+struct Mask([u64; 4]);
+
+impl Mask {
+    fn empty() -> Self {
+        Self([0; 4])
+    }
+
+    fn params(count: usize) -> Self {
+        let mut mask = Self::empty();
+        for i in 0..count {
+            mask.set(Reg(i as u8));
+        }
+        mask
+    }
+
+    fn set(&mut self, reg: Reg) {
+        let index = reg.index();
+        self.0[index / 64] |= 1u64 << (index % 64);
+    }
+
+    fn is_empty(self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
+}
+
+impl std::ops::BitOr for Mask {
+    type Output = Self;
+    fn bitor(self, rhs: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] | rhs.0[i]))
+    }
+}
+
+impl std::ops::BitOrAssign for Mask {
+    fn bitor_assign(&mut self, rhs: Self) {
+        *self = *self | rhs;
+    }
+}
+
+impl std::ops::BitAnd for Mask {
+    type Output = Self;
+    fn bitand(self, rhs: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & rhs.0[i]))
+    }
+}
+
+impl std::ops::Not for Mask {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(std::array::from_fn(|i| !self.0[i]))
+    }
+}
+
 struct Step {
-    reads: u128,
-    writes: u128,
-    kills: u128,
+    reads: Mask,
+    writes: Mask,
+    kills: Mask,
     target: Option<usize>,
     fallthrough: bool,
 }
@@ -626,15 +680,15 @@ struct LoopRegion {
 }
 
 impl LoopRegion {
-    fn range_reads(&self, pc: usize, op: &Op) -> u128 {
+    fn range_reads(&self, pc: usize, op: &Op) -> Mask {
         let Some((cursor, limit)) = self.range else {
-            return 0;
+            return Mask::empty();
         };
         if pc == self.header {
             return bit(cursor) | bit(limit); // this range's checked guard
         }
         if !(self.header + 1..self.exit).contains(&pc) {
-            return 0;
+            return Mask::empty();
         }
         // The limit is private to the guard. The only source-visible
         // cursor access is a snapshot into an ordinary register inside
@@ -642,13 +696,15 @@ impl LoopRegion {
         match op {
             Op::Copy(_, source) if *source == cursor => bit(cursor),
             Op::LoopNext { header } if *header == self.header => bit(cursor),
-            _ => 0,
+            _ => Mask::empty(),
         }
     }
 }
 
-fn bit(reg: Reg) -> u128 {
-    1u128 << reg.index()
+fn bit(reg: Reg) -> Mask {
+    let mut mask = Mask::empty();
+    mask.set(reg);
+    mask
 }
 
 fn kind_compatible(actual: Kind, expected: Kind) -> bool {
@@ -719,20 +775,20 @@ impl Program {
         {
             return None;
         }
-        let params = (1u128 << self.params) - 1;
+        let params = Mask::params(self.params);
         let (regions, hidden) = self.loop_regions()?;
-        if hidden & params != 0 {
+        if !(hidden & params).is_empty() {
             return None;
         }
         let mut steps = Vec::with_capacity(self.ops.len());
         for pc in 0..self.ops.len() {
             let step = self.check_op(project, pc, hidden)?;
             let range_reads = step.reads & hidden;
-            if range_reads != 0 {
-                let allowed = regions.iter().fold(0, |bits, region| {
+            if !range_reads.is_empty() {
+                let allowed = regions.iter().fold(Mask::empty(), |bits, region| {
                     bits | region.range_reads(pc, &self.ops[pc])
                 });
-                if range_reads & !allowed != 0 {
+                if !(range_reads & !allowed).is_empty() {
                     return None;
                 }
             }
@@ -784,17 +840,17 @@ impl Program {
             }
         }
         for (step, input) in steps.iter().zip(incoming) {
-            if step.reads & !input? != 0 {
+            if !(step.reads & !input?).is_empty() {
                 return None;
             }
         }
         Some(())
     }
 
-    fn loop_regions(&self) -> Option<(Vec<LoopRegion>, u128)> {
+    fn loop_regions(&self) -> Option<(Vec<LoopRegion>, Mask)> {
         let mut regions = Vec::new();
         let mut nesting = Vec::new();
-        let mut hidden = 0;
+        let mut hidden = Mask::empty();
         for (pc, op) in self.ops.iter().enumerate() {
             let (check, exit, range) = match *op {
                 Op::RangeStart { cursor, limit, .. } => {
@@ -806,14 +862,14 @@ impl Program {
                     if !range_ok
                         || self.kinds.get(limit.index()) != cursor_kind.as_ref()
                         || cursor == limit
-                        || hidden & (bit(cursor) | bit(limit)) != 0
+                        || !(hidden & (bit(cursor) | bit(limit))).is_empty()
                         || !matches!(self.ops.get(pc+1), Some(Op::RangeCheck {
                             cursor: c, limit: l, ..
                         }) if *c == cursor && *l == limit)
                     {
                         return None;
                     }
-                    hidden |= bit(cursor) | bit(limit);
+                    hidden = hidden | bit(cursor) | bit(limit);
                     continue;
                 }
                 Op::RangeCheck {
@@ -912,9 +968,9 @@ impl Program {
         Some((regions, hidden))
     }
 
-    fn check_op(&self, project: &CheckedProject, pc: usize, hidden: u128) -> Option<Step> {
+    fn check_op(&self, project: &CheckedProject, pc: usize, hidden: Mask) -> Option<Step> {
         let kind = |reg: Reg| self.kinds.get(reg.index()).copied();
-        let reads = Cell::new(0);
+        let reads = Cell::new(Mask::empty());
         let read = |reg: Reg| {
             let ty = kind(reg)?;
             reads.set(reads.get() | bit(reg));
@@ -922,8 +978,8 @@ impl Program {
         };
         let mut fallthrough = true;
         let mut target = None;
-        let mut range_writes = 0;
-        let mut kills = 0;
+        let mut range_writes = Mask::empty();
+        let mut kills = Mask::empty();
         let wrote = match self.ops[pc] {
             Op::Statement(_) | Op::EndStatement => None,
             Op::Const(dst, bits) => {
@@ -1658,8 +1714,8 @@ impl Program {
                 None
             }
         };
-        let writes = wrote.map_or(0, bit);
-        if writes & hidden != 0 {
+        let writes = wrote.map_or(Mask::empty(), bit);
+        if !(writes & hidden).is_empty() {
             return None;
         }
         Some(Step {

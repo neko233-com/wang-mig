@@ -6760,6 +6760,42 @@ pub(crate) fn sys_native_call_values(
     sys_call_native_values(op, args, grants, &mut stdio, 0, Span::default())
 }
 
+/// Typed WBC host-call entry: same native table as [`sys_native_call_values`],
+/// but OS queries receive the host process arguments explicitly.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn sys_host_call_values(
+    op: &str,
+    args: &[Value],
+    grants: &std::sync::atomic::AtomicU8,
+    host_args: Option<&[String]>,
+) -> R<Value> {
+    if op == "Sys.Exec" {
+        return sys_exec(args, 0, Span::default());
+    }
+    if op.starts_with("Sys.Os") {
+        let mut os = DefaultSysOs {
+            args: host_args.map(|values| values.to_vec()),
+        };
+        if let Some(result) = sys_os_call_dispatch(&mut os, op, args, 0, Span::default()) {
+            return Ok(match result {
+                Ok(value) => value,
+                Err(e) => sys_err_value(e.kind, e.message, e.path),
+            });
+        }
+    }
+    let mut stdio = |err: bool, text: &str| {
+        use std::io::Write as _;
+        if err {
+            let _ = std::io::stderr().write_all(text.as_bytes());
+            let _ = std::io::stderr().flush();
+        } else {
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            let _ = std::io::stdout().flush();
+        }
+    };
+    sys_call_native_values(op, args, grants, &mut stdio, 0, Span::default())
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn sys_call_native_values(
     op: &str,

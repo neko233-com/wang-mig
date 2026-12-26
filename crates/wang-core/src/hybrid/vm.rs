@@ -1198,32 +1198,6 @@ fn wbc_mock_call(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn wbc_sys_call_values(
-    op: &str,
-    host_args: &[HostValue],
-    cli_args: Option<&[String]>,
-) -> Result<HostValue, VmError> {
-    static WBC_SYS_FS_GRANTS: std::sync::atomic::AtomicU8 =
-        std::sync::atomic::AtomicU8::new(1 | 2 | 8);
-    if op.starts_with("Sys.Os") {
-        return crate::builtins::sys_os_call_values_with_args(op, host_args, cli_args)
-            .map_err(|e| VmError::Native(e.message));
-    }
-    if op.starts_with("Sys.Sync") {
-        return crate::builtins::sys_sync_call_values(op, host_args)
-            .map_err(|e| VmError::Native(e.message));
-    }
-    let mut args = host_args.to_vec();
-    if op == "Sys.FsStat" {
-        if let Some(HostValue::Int(value)) = args.get(1).cloned() {
-            args[1] = HostValue::Bool(value != 0);
-        }
-    }
-    crate::builtins::sys_native_call_values(op, &args, &WBC_SYS_FS_GRANTS)
-        .map_err(|e| VmError::Native(e.message))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn wbc_host_call_values(
     op: &str,
     args: &[HostValue],
@@ -1231,7 +1205,21 @@ fn wbc_host_call_values(
     net: Option<&Arc<Mutex<crate::net::NetRegistry>>>,
 ) -> Result<HostValue, VmError> {
     if op.starts_with("Sys.") {
-        return wbc_sys_call_values(op, args, cli_args);
+        static WBC_HOST_SYS_GRANTS: std::sync::atomic::AtomicU8 =
+            std::sync::atomic::AtomicU8::new(1 | 2 | 8);
+        let mut host_args = args.to_vec();
+        if op == "Sys.FsStat" {
+            if let Some(HostValue::Int(value)) = host_args.get(1).cloned() {
+                host_args[1] = HostValue::Bool(value != 0);
+            }
+        }
+        return crate::builtins::sys_host_call_values(
+            op,
+            &host_args,
+            &WBC_HOST_SYS_GRANTS,
+            cli_args,
+        )
+        .map_err(|error| VmError::Native(error.message));
     }
     if op.starts_with("Net.") || op.starts_with("Websocket") {
         let Some(net) = net else {

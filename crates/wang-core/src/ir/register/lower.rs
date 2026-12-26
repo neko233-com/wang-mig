@@ -316,6 +316,7 @@ pub(super) fn compile(
         kinds: params,
         result,
         scopes: vec![scope],
+        scope_pinned: vec![Vec::new()],
         ops: Vec::new(),
         loops: Vec::new(),
         reflect_new_table: None,
@@ -394,6 +395,8 @@ struct Lower<'a> {
     kinds: Vec<Kind>,
     result: Kind,
     scopes: Vec<HashMap<String, Reg>>,
+    /// Pinned binding registers introduced in each lexical scope, released on pop.
+    scope_pinned: Vec<Vec<Reg>>,
     ops: Vec<Op>,
     loops: Vec<LoopEdges>,
     reflect_new_table: Option<Reg>,
@@ -443,6 +446,7 @@ pub(crate) fn compile_global_inits(
         kinds: Vec::new(),
         result: Kind::SIGNED64,
         scopes: vec![HashMap::new()],
+        scope_pinned: vec![Vec::new()],
         ops: Vec::new(),
         loops: Vec::new(),
         reflect_new_table: None,
@@ -544,6 +548,25 @@ impl Lower<'_> {
         Some(dst)
     }
 
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+        self.scope_pinned.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) -> Option<()> {
+        self.scopes.pop()?;
+        for reg in self.scope_pinned.pop()? {
+            if let Some(pinned) = self.pinned.get_mut(reg.index()) {
+                if *pinned {
+                    *pinned = false;
+                    let kind = self.kinds[reg.index()];
+                    self.free.push((kind, reg));
+                }
+            }
+        }
+        Some(())
+    }
+
     fn reg(&mut self, kind: Kind) -> Option<Reg> {
         let reg = if let Some(pos) = self.free.iter().rposition(|(k, _)| *k == kind) {
             self.free.swap_remove(pos).1
@@ -615,7 +638,7 @@ impl Lower<'_> {
     /// True means a reachable fallthrough. Source was fully checked earlier.
     fn body(&mut self, body: &Body, child: bool) -> Option<bool> {
         if child {
-            self.scopes.push(HashMap::new());
+            self.push_scope();
         }
         let mut live = true;
         for stmt in body.executable_prefix() {
@@ -628,6 +651,7 @@ impl Lower<'_> {
                 Statement::Bind { name, init } => {
                     let reg = self.expr(init)?;
                     self.pin(reg);
+                    self.scope_pinned.last_mut()?.push(reg);
                     self.scopes.last_mut()?.insert(name.clone(), reg);
                     true
                 }
@@ -750,7 +774,7 @@ impl Lower<'_> {
             }
         }
         if child {
-            self.scopes.pop();
+            self.pop_scope()?;
         }
         Some(live)
     }
@@ -1055,10 +1079,12 @@ impl Lower<'_> {
             exit: usize::MAX,
             span,
         })?;
+        self.push_scope();
         self.scopes
-            .push(HashMap::from([(binding.to_owned(), cursor)]));
+            .last_mut()?
+            .insert(binding.to_owned(), cursor);
         let breaks = self.loop_body(id, header, body)?;
-        self.scopes.pop();
+        self.pop_scope()?;
         self.patch_loop_exit(header, breaks);
         Some(())
     }
@@ -1246,7 +1272,8 @@ impl Lower<'_> {
             }
             let has_binding = binding_reg.is_some();
             if let Some((name, reg)) = binding_reg {
-                self.scopes.push(HashMap::from([(name, reg)]));
+                self.push_scope();
+                self.scopes.last_mut()?.insert(name, reg);
             }
             let misses_guard = if let Some(guard) = arm.guard {
                 let input = self.expr(guard)?;
@@ -1261,7 +1288,7 @@ impl Lower<'_> {
             let result = self.expr(arm.result)?;
             let result = self.coerce_literal(arm.result, result, self.kinds[dst.index()])?;
             if has_binding {
-                self.scopes.pop();
+                self.pop_scope()?;
             }
             self.emit(Op::Copy(dst, result))?;
             if is_last {
@@ -1703,7 +1730,8 @@ impl Lower<'_> {
             }
             let has_binding = binding_reg.is_some();
             if let Some((name, reg)) = binding_reg {
-                self.scopes.push(HashMap::from([(name, reg)]));
+                self.push_scope();
+                self.scopes.last_mut()?.insert(name, reg);
             }
             let misses_guard = if let Some(guard) = arm.guard {
                 let input = self.expr(guard)?;
@@ -1718,7 +1746,7 @@ impl Lower<'_> {
             let result = self.expr(arm.result)?;
             let result = self.coerce_literal(arm.result, result, self.kinds[dst.index()])?;
             if has_binding {
-                self.scopes.pop();
+                self.pop_scope()?;
             }
             self.emit(Op::Copy(dst, result))?;
             if is_last {
@@ -2172,9 +2200,6 @@ impl Lower<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {
-        self.expr_inner(expr)
-    }
-    fn expr_inner(&mut self, expr: &Expr) -> Option<Reg> {
         let project = self.project;
         let id = expr.id as usize;
         let ty = project.types.get(id)?;
@@ -2291,13 +2316,10 @@ impl Lower<'_> {
                             if !def.type_params.is_empty() {
                                 return None;
                             }
-                            if def.is_value {
-                                let field_ty = def.field_type(name)?;
-                                if matches!(field_ty, Type::FixedFieldArray(_))
-                                    || !kind_same(kind, Kind::of(field_ty)?)
-                                {
-                                    return None;
-                                }
+                            if def.is_value
+                                && matches!(def.field_type(name)?, Type::FixedFieldArray(_))
+                            {
+                                return None;
                             }
                             key.clone()
                         }
@@ -2364,6 +2386,18 @@ impl Lower<'_> {
                 (ExprKind::Int(n), Kind::Integer(Integer::Signed(_))) => Op::Const(dst, *n),
                 (ExprKind::Int(n), Kind::Integer(Integer::Unsigned(_))) if *n >= 0 => {
                     Op::Const(dst, *n)
+                }
+                (ExprKind::Int(n), Kind::Float(crate::types::FloatTy::F64)) => {
+                    Op::Const(dst, (*n as f64).to_bits() as i64)
+                }
+                (ExprKind::WideInt(n), Kind::Float(crate::types::FloatTy::F64)) => {
+                    Op::Const(dst, (*n as f64).to_bits() as i64)
+                }
+                (ExprKind::Int(n), Kind::Float(crate::types::FloatTy::F32)) => {
+                    Op::Const(dst, i64::from((*n as f32).to_bits()))
+                }
+                (ExprKind::WideInt(n), Kind::Float(crate::types::FloatTy::F32)) => {
+                    Op::Const(dst, i64::from((*n as f32).to_bits()))
                 }
                 (ExprKind::Float(literal), Kind::Float(crate::types::FloatTy::F64)) => {
                     Op::Const(dst, literal.binary64().to_bits() as i64)
