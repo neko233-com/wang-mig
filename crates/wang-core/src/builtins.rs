@@ -3183,9 +3183,9 @@ pub fn call_builtin<H: Host>(
         | "Net.TcpSendHex" | "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpBind"
         | "Net.UdpSend" | "Net.UdpRecv" | "Net.Close" | "Net.SetTimeout" | "Net.LocalAddr"
         | "Net.PeerAddr" | "Net.TcpSendBytes" | "Net.TcpRecvInto" | "Net.UdpSendBytes"
-        | "Net.UdpRecvInto" => net_call_registry(&mut vm.net, name, &args, module, span),
+        | "Net.UdpRecvInto" => net_call(vm, name, &args, module, span),
         "WebsocketConnect" | "WebsocketListen" | "WebsocketAccept" | "WebsocketSend" | "WebsocketRecv" | "WebsocketDisconnect" => {
-            net_call_registry(&mut vm.net, name, &args, module, span)
+            net_call(vm, name, &args, module, span)
         }
         "Log.Configure" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -8102,6 +8102,17 @@ pub(crate) fn net_call_registry(
             format!("unknown network function `{}`", name),
         )),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn net_call<H: Host>(
+    vm: &mut Vm<H>,
+    name: &str,
+    args: &[Value],
+    module: usize,
+    span: Span,
+) -> R<Value> {
+    net_call_registry(&mut vm.net, name, args, module, span)
 }
 
 #[cfg(target_arch = "wasm32")]

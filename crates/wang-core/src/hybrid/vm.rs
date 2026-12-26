@@ -164,6 +164,11 @@ use crate::value::{values_equal, LocalRcOption, Obj, Value as HostValue};
 use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
 use crate::wanglib::ArchiveTarget;
 
+#[cfg(not(target_arch = "wasm32"))]
+type NetRegistryArc = Arc<Mutex<crate::net::NetRegistry>>;
+#[cfg(target_arch = "wasm32")]
+type NetRegistryArc = ();
+
 // ------------------------- 错误类型 -------------------------
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1903,7 +1908,7 @@ pub struct HybridHost<'a> {
     host_args: Option<Arc<Vec<String>>>,
     reload_slot: Option<WbcReloadSlot>,
     /// 网络/WS 句柄注册表，与 WBC 宿主同代存活。
-    net: Option<Arc<Mutex<crate::net::NetRegistry>>>,
+    net: Option<NetRegistryArc>,
 }
 
 impl<'a> HybridHost<'a> {
@@ -1923,7 +1928,7 @@ impl<'a> HybridHost<'a> {
         }
     }
 
-    pub(crate) fn with_net(mut self, net: Option<Arc<Mutex<crate::net::NetRegistry>>>) -> Self {
+    pub(crate) fn with_net(mut self, net: Option<NetRegistryArc>) -> Self {
         self.net = net;
         self
     }
@@ -5746,7 +5751,7 @@ pub struct HybridRegistry {
     /// 当前宿主进程参数，供 WBC `Sys.OsArgs`/`Os.Args` 与 VM 对齐。
     host_args: Option<Arc<Vec<String>>>,
     /// 网络/WS 句柄注册表，跨 WBC 调用存活。
-    net: Arc<Mutex<crate::net::NetRegistry>>,
+    net: NetRegistryArc,
 }
 
 impl HybridRegistry {
