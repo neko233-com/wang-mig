@@ -297,7 +297,6 @@ pub(super) fn compile(
         scopes: vec![scope],
         ops: Vec::new(),
         loops: Vec::new(),
-        sys_sync_ops: HashMap::new(),
         reflect_new_table: None,
         free: Vec::new(),
         pinned: vec![false; count],
@@ -376,7 +375,6 @@ struct Lower<'a> {
     scopes: Vec<HashMap<String, Reg>>,
     ops: Vec<Op>,
     loops: Vec<LoopEdges>,
-    sys_sync_ops: HashMap<String, Reg>,
     reflect_new_table: Option<Reg>,
     free: Vec<(Kind, Reg)>,
     pinned: Vec<bool>,
@@ -426,7 +424,6 @@ pub(crate) fn compile_global_inits(
         scopes: vec![HashMap::new()],
         ops: Vec::new(),
         loops: Vec::new(),
-        sys_sync_ops: HashMap::new(),
         reflect_new_table: None,
         free: Vec::new(),
         pinned: Vec::new(),
@@ -3655,16 +3652,8 @@ impl Lower<'_> {
                     None
                 };
                 if let Some(builtin) = sys_op {
-                    let op = match self.sys_sync_ops.get(name).copied() {
-                        Some(reg) => reg,
-                        None => {
-                            let reg = self.reg(Kind::Str)?;
-                            self.pin(reg);
-                            self.emit(Op::StrConst(reg, name.clone().into_boxed_str()))?;
-                            self.sys_sync_ops.insert(name.clone(), reg);
-                            reg
-                        }
-                    };
+                    let op = self.reg(Kind::Str)?;
+                    self.emit(Op::StrConst(op, name.clone().into_boxed_str()))?;
                     let mut regs = Vec::with_capacity(call_args.len() + 1);
                     regs.push(op);
                     for arg in call_args {
