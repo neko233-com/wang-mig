@@ -2159,11 +2159,11 @@ fn http_request_line(request: &str) -> (&str, &str) {
     (method, target)
 }
 
-fn http_request_method(request: &str) -> String {
+pub(crate) fn http_request_method(request: &str) -> String {
     http_request_line(request).0.to_string()
 }
 
-fn http_request_path(request: &str) -> String {
+pub(crate) fn http_request_path(request: &str) -> String {
     http_request_line(request)
         .1
         .split(['?', '#'])
@@ -2172,7 +2172,7 @@ fn http_request_path(request: &str) -> String {
         .to_string()
 }
 
-fn http_request_query(request: &str) -> String {
+pub(crate) fn http_request_query(request: &str) -> String {
     let target = http_request_line(request).1;
     target
         .split_once('?')
@@ -2180,7 +2180,7 @@ fn http_request_query(request: &str) -> String {
         .unwrap_or_default()
 }
 
-fn http_request_header(request: &str, name: &str) -> String {
+pub(crate) fn http_request_header(request: &str, name: &str) -> String {
     let wanted = name.to_ascii_lowercase();
     for line in request.lines().skip(1) {
         if line.is_empty() {
@@ -2195,7 +2195,7 @@ fn http_request_header(request: &str, name: &str) -> String {
     String::new()
 }
 
-fn http_response_text(status: i64, content_type: &str, body: &str) -> String {
+pub(crate) fn http_response_text(status: i64, content_type: &str, body: &str) -> String {
     let reason = match status {
         200 => "OK",
         201 => "Created",
@@ -3183,9 +3183,9 @@ pub fn call_builtin<H: Host>(
         | "Net.TcpSendHex" | "Net.TcpRecv" | "Net.TcpRecvHex" | "Net.UdpBind"
         | "Net.UdpSend" | "Net.UdpRecv" | "Net.Close" | "Net.SetTimeout" | "Net.LocalAddr"
         | "Net.PeerAddr" | "Net.TcpSendBytes" | "Net.TcpRecvInto" | "Net.UdpSendBytes"
-        | "Net.UdpRecvInto" => net_call(vm, name, &args, module, span),
+        | "Net.UdpRecvInto" => net_call_registry(&mut vm.net, name, &args, module, span),
         "WebsocketConnect" | "WebsocketListen" | "WebsocketAccept" | "WebsocketSend" | "WebsocketRecv" | "WebsocketDisconnect" => {
-            net_call(vm, name, &args, module, span)
+            net_call_registry(&mut vm.net, name, &args, module, span)
         }
         "Log.Configure" => {
             let path = as_str(&arg(&args, 0, module, span)?, module, span)?;
@@ -7765,8 +7765,8 @@ pub(crate) fn send_checked_tcp_window<H: Host>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn net_call<H: Host>(
-    vm: &mut Vm<H>,
+pub(crate) fn net_call_registry(
+    net: &mut crate::net::NetRegistry,
     name: &str,
     args: &[Value],
     module: usize,
@@ -7776,15 +7776,15 @@ fn net_call<H: Host>(
     match name {
         "Net.TcpListen" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.tcp_listen(&addr).map_err(map_err)?))
+            Ok(Value::Int(net.tcp_listen(&addr).map_err(map_err)?))
         }
         "Net.TcpAccept" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.tcp_accept(handle).map_err(map_err)?))
+            Ok(Value::Int(net.tcp_accept(handle).map_err(map_err)?))
         }
         "Net.TcpConnect" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.tcp_connect(&addr).map_err(map_err)?))
+            Ok(Value::Int(net.tcp_connect(&addr).map_err(map_err)?))
         }
         "Net.TryTcpConnect" => {
             use crate::types::{InlineSum, InlineVariant, SumPayload, SumWidth};
@@ -7794,11 +7794,11 @@ fn net_call<H: Host>(
             // only because the checked inline Result carrier admits scalar
             // payloads; the connected socket handle is not retained here.
             let layout = InlineSum::Result(SumPayload::Bool, SumPayload::Signed(SumWidth::W32));
-            match vm.net.tcp_connect(&addr) {
+            match net.tcp_connect(&addr) {
                 Ok(handle) => {
                     // The probe only reports reachability; drop the socket
                     // handle instead of leaking it in the handle registry.
-                    let _ = vm.net.close(handle);
+                    let _ = net.close(handle);
                     Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::Bool(true)))
                         .expect("checked Result<bool,int32> Ok layout"))
                 }
@@ -7819,22 +7819,22 @@ fn net_call<H: Host>(
                 Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(code as i64)))
                     .expect("checked Result<string,int32> Err layout")
             };
-            let handle = match vm.net.tcp_connect(&addr) {
+            let handle = match net.tcp_connect(&addr) {
                 Ok(handle) => handle,
                 Err(_) => return Ok(fail(1)),
             };
-            if let Err(_) = vm.net.tcp_send(handle, &payload) {
-                let _ = vm.net.close(handle);
+            if let Err(_) = net.tcp_send(handle, &payload) {
+                let _ = net.close(handle);
                 return Ok(fail(2));
             }
-            let reply = match vm.net.tcp_recv(handle, 65536) {
+            let reply = match net.tcp_recv(handle, 65536) {
                 Ok(reply) => reply,
                 Err(_) => {
-                    let _ = vm.net.close(handle);
+                    let _ = net.close(handle);
                     return Ok(fail(3));
                 }
             };
-            let _ = vm.net.close(handle);
+            let _ = net.close(handle);
             Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::str(reply)))
                 .expect("checked Result<string,int32> Ok layout"))
         }
@@ -7848,7 +7848,7 @@ fn net_call<H: Host>(
                 SumPayload::Signed(SumWidth::W32),
                 SumPayload::Signed(SumWidth::W32),
             );
-            match vm.net.tcp_send(handle, &data) {
+            match net.tcp_send(handle, &data) {
                 Ok(n) => Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::Int(n as i64)))
                     .expect("checked Result<int32,int32> Ok layout")),
                 Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(2)))
@@ -7862,7 +7862,7 @@ fn net_call<H: Host>(
             // Recoverable receive on an already-connected stream. A transport
             // failure (reset/closed peer) returns Err(3) instead of a trap.
             let layout = InlineSum::Result(SumPayload::OwnedStr, SumPayload::Signed(SumWidth::W32));
-            match vm.net.tcp_recv(handle, max as i32) {
+            match net.tcp_recv(handle, max as i32) {
                 Ok(reply) => Ok(Value::sum_value(layout, InlineVariant::Ok, Some(&Value::str(reply)))
                     .expect("checked Result<string,int32> Ok layout")),
                 Err(_) => Ok(Value::sum_value(layout, InlineVariant::Err, Some(&Value::Int(3)))
@@ -7873,7 +7873,7 @@ fn net_call<H: Host>(
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::Int(
-                vm.net.tcp_send(handle, &data).map_err(map_err)? as i64
+                net.tcp_send(handle, &data).map_err(map_err)? as i64
             ))
         }
         "Net.TcpSendHex" => {
@@ -7882,20 +7882,20 @@ fn net_call<H: Host>(
             let data = hex::decode(encoded.trim())
                 .map_err(|e| err(module, span, format!("net.tcp_send_hex: {}", e)))?;
             Ok(Value::Int(
-                vm.net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64,
+                net.tcp_send_bytes(handle, &data).map_err(map_err)? as i64,
             ))
         }
         "Net.TcpRecv" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
-                vm.net.tcp_recv(handle, max as i32).map_err(map_err)?,
+                net.tcp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
         "Net.TcpRecvHex" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
-            let bytes = vm.net.tcp_recv_bytes(handle, max as i32).map_err(map_err)?;
+            let bytes = net.tcp_recv_bytes(handle, max as i32).map_err(map_err)?;
             Ok(Value::str(hex::encode(bytes)))
         }
         "Net.TcpSendBytes" => {
@@ -7911,7 +7911,7 @@ fn net_call<H: Host>(
             let guard = data.borrow();
             let slice = &guard[off..off + len];
             Ok(Value::Int(
-                vm.net.tcp_send_bytes(handle, slice).map_err(map_err)? as i64,
+                net.tcp_send_bytes(handle, slice).map_err(map_err)? as i64,
             ))
         }
         "Net.TcpRecvInto" => {
@@ -7943,26 +7943,26 @@ fn net_call<H: Host>(
             let start = base + off as usize;
             let dst = &mut guard[start..start + len as usize];
             Ok(Value::Int(
-                vm.net.tcp_recv_into(handle, dst).map_err(map_err)? as i64,
+                net.tcp_recv_into(handle, dst).map_err(map_err)? as i64,
             ))
         }
         "Net.UdpBind" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.udp_bind(&addr).map_err(map_err)?))
+            Ok(Value::Int(net.udp_bind(&addr).map_err(map_err)?))
         }
         "Net.UdpSend" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let addr = as_str(&arg(args, 1, module, span)?, module, span)?;
             let data = as_str(&arg(args, 2, module, span)?, module, span)?;
             Ok(Value::Int(
-                vm.net.udp_send(handle, &addr, &data).map_err(map_err)? as i64,
+                net.udp_send(handle, &addr, &data).map_err(map_err)? as i64,
             ))
         }
         "Net.UdpRecv" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let max = as_i64(&arg(args, 1, module, span)?, module, span)?;
             Ok(Value::str(
-                vm.net.udp_recv(handle, max as i32).map_err(map_err)?,
+                net.udp_recv(handle, max as i32).map_err(map_err)?,
             ))
         }
         "Net.UdpSendBytes" => {
@@ -7979,7 +7979,7 @@ fn net_call<H: Host>(
             let guard = data.borrow();
             let slice = &guard[off..off + len];
             Ok(Value::Int(
-                vm.net.udp_send_slice(handle, &addr, slice).map_err(map_err)? as i64,
+                net.udp_send_slice(handle, &addr, slice).map_err(map_err)? as i64,
             ))
         }
         "Net.UdpRecvInto" => {
@@ -8011,49 +8011,49 @@ fn net_call<H: Host>(
             let start = base + off as usize;
             let dst = &mut guard[start..start + len as usize];
             Ok(Value::Int(
-                vm.net.udp_recv_into(handle, dst).map_err(map_err)? as i64,
+                net.udp_recv_into(handle, dst).map_err(map_err)? as i64,
             ))
         }
         "Net.Close" | "WebsocketDisconnect" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            vm.net.close(handle).map_err(map_err)?;
+            net.close(handle).map_err(map_err)?;
             Ok(Value::Void)
         }
         "Net.SetTimeout" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let ms = as_i64(&arg(args, 1, module, span)?, module, span)?;
-            vm.net.set_timeout(handle, ms as i32).map_err(map_err)?;
+            net.set_timeout(handle, ms as i32).map_err(map_err)?;
             Ok(Value::Void)
         }
         "Net.LocalAddr" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::str(vm.net.local_addr(handle).map_err(map_err)?))
+            Ok(Value::str(net.local_addr(handle).map_err(map_err)?))
         }
         "Net.PeerAddr" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::str(vm.net.peer_addr(handle).map_err(map_err)?))
+            Ok(Value::str(net.peer_addr(handle).map_err(map_err)?))
         }
         "WebsocketConnect" => {
             let url = as_str(&arg(args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.ws_connect(&url).map_err(map_err)?))
+            Ok(Value::Int(net.ws_connect(&url).map_err(map_err)?))
         }
         "WebsocketListen" => {
             let addr = as_str(&arg(args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.ws_listen(&addr).map_err(map_err)?))
+            Ok(Value::Int(net.ws_listen(&addr).map_err(map_err)?))
         }
         "WebsocketAccept" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::Int(vm.net.ws_accept(handle).map_err(map_err)?))
+            Ok(Value::Int(net.ws_accept(handle).map_err(map_err)?))
         }
         "WebsocketSend" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
             let data = as_str(&arg(args, 1, module, span)?, module, span)?;
-            vm.net.ws_send(handle, &data).map_err(map_err)?;
+            net.ws_send(handle, &data).map_err(map_err)?;
             Ok(Value::Void)
         }
         "WebsocketRecv" => {
             let handle = as_i64(&arg(&args, 0, module, span)?, module, span)?;
-            Ok(Value::str(vm.net.ws_recv(handle).map_err(map_err)?))
+            Ok(Value::str(net.ws_recv(handle).map_err(map_err)?))
         }
         _ => Err(err(
             module,

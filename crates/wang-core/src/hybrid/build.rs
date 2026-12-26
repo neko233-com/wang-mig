@@ -1184,9 +1184,9 @@ fn main() { let _x = add(1, 2); }";
 
     #[test]
     fn caller_of_unlowered_function_is_not_lowered() {
-        // `sum` 调用的 `helper` 使用了未 lowering 的 Net 命名空间（保持 AOT-only），
+        // `sum` 调用的 `helper` 使用了未 lowering 的 Ptr 命名空间（保持 AOT-only），
         // sum 必须保持 AOT-only，而不是生成一个悬空调用。
-        let source = "fn helper() { let _ = Net.TcpListen(\"127.0.0.1:0\"); }\n\
+        let source = "fn helper() { let _ = Ptr.Alloc(8); }\n\
 pub fn sum(n: int) -> int { helper(); return n; }\nfn main() {}";
         let project = build_sources("main.wang", &[("main.wang".into(), source.into())]).unwrap();
         let (_lib, _bytes, report) = build_lib2_project(project, "demo").unwrap();

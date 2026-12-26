@@ -1228,13 +1228,51 @@ fn wbc_host_call_values(
     op: &str,
     args: &[HostValue],
     cli_args: Option<&[String]>,
+    net: Option<&Arc<Mutex<crate::net::NetRegistry>>>,
 ) -> Result<HostValue, VmError> {
     if op.starts_with("Sys.") {
         return wbc_sys_call_values(op, args, cli_args);
     }
-    Err(VmError::Native(format!(
-        "WBC host builtin `{op}` is not supported"
-    )))
+    if op.starts_with("Net.") || op.starts_with("Websocket") {
+        let Some(net) = net else {
+            return Err(VmError::Native("WBC network registry is not installed".into()));
+        };
+        let mut registry = net.lock().map_err(|_| {
+            VmError::Native("WBC network registry lock poisoned".into())
+        })?;
+        return crate::builtins::net_call_registry(&mut registry, op, args, 0, Default::default())
+            .map_err(|error| VmError::Native(error.message));
+    }
+    let text = |i: usize| -> Result<&str, VmError> {
+        match args.get(i) {
+            Some(HostValue::Str(value)) => Ok(value),
+            _ => Err(VmError::Native(format!(
+                "WBC {op} arg {i}: expected string"
+            ))),
+        }
+    };
+    let integer = |i: usize| -> Result<i64, VmError> {
+        match args.get(i) {
+            Some(HostValue::Int(value)) => Ok(*value),
+            _ => Err(VmError::Native(format!(
+                "WBC {op} arg {i}: expected integer"
+            ))),
+        }
+    };
+    match op {
+        "Http.Method" => Ok(HostValue::Str(crate::builtins::http_request_method(text(0)?).into())),
+        "Http.Path" => Ok(HostValue::Str(crate::builtins::http_request_path(text(0)?).into())),
+        "Http.Query" => Ok(HostValue::Str(crate::builtins::http_request_query(text(0)?).into())),
+        "Http.Header" => Ok(HostValue::Str(
+            crate::builtins::http_request_header(text(0)?, text(1)?).into(),
+        )),
+        "Http.Response" => Ok(HostValue::Str(
+            crate::builtins::http_response_text(integer(0)?, text(1)?, text(2)?).into(),
+        )),
+        other => Err(VmError::Native(format!(
+            "WBC host builtin `{other}` is not supported"
+        ))),
+    }
 }
 
 fn wbc_ownership_call(
@@ -1871,6 +1909,8 @@ pub struct HybridHost<'a> {
     globals: Option<Arc<Mutex<GlobalStorage>>>,
     host_args: Option<Arc<Vec<String>>>,
     reload_slot: Option<WbcReloadSlot>,
+    /// 网络/WS 句柄注册表，与 WBC 宿主同代存活。
+    net: Option<Arc<Mutex<crate::net::NetRegistry>>>,
 }
 
 impl<'a> HybridHost<'a> {
@@ -1886,7 +1926,13 @@ impl<'a> HybridHost<'a> {
             globals: None,
             host_args: None,
             reload_slot: None,
+            net: None,
         }
+    }
+
+    pub(crate) fn with_net(mut self, net: Option<Arc<Mutex<crate::net::NetRegistry>>>) -> Self {
+        self.net = net;
+        self
     }
 
     pub(crate) fn with_reload_slot(mut self, slot: Option<WbcReloadSlot>) -> Self {
@@ -1912,6 +1958,7 @@ impl<'a> HybridHost<'a> {
             globals,
             host_args: None,
             reload_slot: None,
+            net: None,
         }
     }
 
@@ -2197,6 +2244,7 @@ impl VmHost for HybridHost<'_> {
         let globals = self.globals.clone();
         let host_args = self.host_args.clone();
         let natives = self.natives.clone();
+        let net = self.net.clone();
         let unit = unit.clone();
         let method_codes = method_codes.clone();
         let Some(&local) = method_codes.get(&MethodHandle(method as u32)) else {
@@ -2254,7 +2302,8 @@ impl VmHost for HybridHost<'_> {
                     Some(&symbols),
                     globals.clone(),
                 )
-                .with_host_args(host_args.clone());
+                .with_host_args(host_args.clone())
+                .with_net(net.clone());
                 crate::hybrid::bytecode::run_worker_method(
                     &unit,
                     local as usize,
@@ -2862,6 +2911,7 @@ impl VmHost for HybridHost<'_> {
                         &op,
                         &values,
                         self.host_args.as_ref().map(|a| a.as_slice()),
+                        self.net.as_ref(),
                     )?;
                     let ty = match id {
                         BUILTIN_HOST_CALL_I32 => RegType::I32,
@@ -5697,6 +5747,8 @@ pub struct HybridRegistry {
     reload_slot: WbcReloadSlot,
     /// 当前宿主进程参数，供 WBC `Sys.OsArgs`/`Os.Args` 与 VM 对齐。
     host_args: Option<Arc<Vec<String>>>,
+    /// 网络/WS 句柄注册表，跨 WBC 调用存活。
+    net: Arc<Mutex<crate::net::NetRegistry>>,
 }
 
 impl HybridRegistry {
@@ -5997,7 +6049,8 @@ impl HybridRegistry {
                 Some(&symbols),
                 Some(Arc::clone(&storage)),
             )
-            .with_host_args(self.host_args.clone());
+            .with_host_args(self.host_args.clone())
+            .with_net(Some(self.net.clone()));
             lib.call_method(init, &[], &mut host)?;
         }
         if preserve_hot {
@@ -6203,7 +6256,8 @@ impl HybridRegistry {
                 storage,
             )
             .with_reload_slot(Some(self.reload_slot.clone()))
-            .with_host_args(self.host_args.clone());
+            .with_host_args(self.host_args.clone())
+            .with_net(Some(self.net.clone()));
             lib.call_method(handle, args, &mut host)
         };
         self.exit_frame();

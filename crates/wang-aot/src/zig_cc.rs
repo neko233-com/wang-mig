@@ -496,12 +496,6 @@ mod tests {
         assert_eq!(d.inner_dir, format!("zig-{}-{}", d.plat, ZIG_VERSION));
         assert_eq!(d.sha256.len(), 64);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::choose_cached_before_path;
-    use std::path::PathBuf;
 
     #[test]
     fn pinned_cached_zig_wins_over_unpinned_path_zig() {

@@ -455,10 +455,7 @@ pub(crate) fn compile_global_inits(
         let kind = Kind::of(&g.ty)?;
         let value = if let Some(init) = &g.init {
             let reg = lower.expr(init)?;
-            if !kind_same(lower.kinds[reg.index()], kind) {
-                return None;
-            }
-            reg
+            lower.coerce_literal(init, reg, kind)?
         } else {
             let _ = slot;
             lower.default_global(&g.ty, kind, g.span)?
@@ -1892,12 +1889,7 @@ impl Lower<'_> {
                 Some(dst)
             }
             ExprKind::Ident(name) => self.local(name),
-            _ if matches!(
-                self.project.resolutions.get(expr.id as usize),
-                Some(Res::Builtin { name })
-                    if name == "Reflect.New" || name == "Json.Order.Get"
-            ) => self.expr(expr),
-            _ => None,
+            _ => self.expr(expr),
         }
     }
 
@@ -2866,14 +2858,28 @@ impl Lower<'_> {
             },
             Res::Global { module, name } => {
                 let g = project.globals.get(&format!("m{module}::{name}"))?;
-                if !kind_same(kind, Kind::of(&g.ty)?) {
+                let gkind = Kind::of(&g.ty)?;
+                if kind_same(kind, gkind) {
+                    Op::GlobalGet {
+                        dst,
+                        module: *module,
+                        name: name.clone().into_boxed_str(),
+                        span: expr.span,
+                    }
+                } else if kind == Kind::SIGNED64
+                    && gkind == Kind::Integer(Integer::Signed(IntTy::I32))
+                {
+                    let tmp = self.reg(gkind)?;
+                    self.emit(Op::GlobalGet {
+                        dst: tmp,
+                        module: *module,
+                        name: name.clone().into_boxed_str(),
+                        span: expr.span,
+                    })?;
+                    self.emit(Op::CastInteger { dst, input: tmp })?;
+                    return Some(dst);
+                } else {
                     return None;
-                }
-                Op::GlobalGet {
-                    dst,
-                    module: *module,
-                    name: name.clone().into_boxed_str(),
-                    span: expr.span,
                 }
             }
             Res::Compute { op } => match op.bind(expr).ok()? {
@@ -3709,6 +3715,20 @@ impl Lower<'_> {
                     regs.push(op);
                     for arg in call_args {
                         regs.push(self.expr(arg)?);
+                    }
+                    return self.emit_builtin_result(dst, kind, builtin, regs, ret, expr.span);
+                }
+                if name.starts_with("Net.")
+                    || name.starts_with("Http.")
+                    || name.starts_with("Websocket")
+                {
+                    let (builtin, ret) = host_call_variant(kind);
+                    let op = self.reg(Kind::Str)?;
+                    self.emit(Op::StrConst(op, name.clone().into_boxed_str()))?;
+                    let mut regs = Vec::with_capacity(call_args.len() + 1);
+                    regs.push(op);
+                    for arg in call_args {
+                        regs.push(self.lower_erased_value(arg)?);
                     }
                     return self.emit_builtin_result(dst, kind, builtin, regs, ret, expr.span);
                 }
