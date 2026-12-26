@@ -143,6 +143,7 @@ impl FunctionBody {
 struct BodyCache {
     statements: OnceLock<Result<Body, LowerError>>,
     registers: OnceLock<Option<super::register::Program>>,
+    wbc_registers: OnceLock<Option<super::register::Program>>,
 }
 
 pub(crate) fn register_program<'a>(
@@ -161,6 +162,49 @@ fn register_entry_program<'a>(
         let body = executable_body(project, function).ok().flatten()?;
         super::register::compile_entry(project, function, body)
     }).as_ref()
+}
+
+fn register_wbc_program<'a>(
+    project: &CheckedProject, function: &'a FnDef,
+) -> Option<&'a super::register::Program> {
+    function.statements.0.wbc_registers.get_or_init(|| {
+        let body = executable_body(project, function).ok().flatten()?;
+        super::register::compile_wbc(project, function, body)
+    }).as_ref()
+}
+
+fn register_wbc_entry_program<'a>(
+    project: &CheckedProject, function: &'a FnDef,
+) -> Option<&'a super::register::Program> {
+    function.statements.0.wbc_registers.get_or_init(|| {
+        let body = executable_body(project, function).ok().flatten()?;
+        super::register::compile_wbc_entry(project, function, body)
+    }).as_ref()
+}
+
+/// WBC lowering view that accepts annotation metadata without touching the
+/// ordinary scalar graph cache or dispatch query.
+pub(crate) fn checked_scalar_register_graph_wbc<'a>(
+    project: &'a CheckedProject,
+    function: &FnDef,
+) -> Option<super::register::ScalarRegisterGraph<'a>> {
+    let current = project.functions.get(&function.key)?;
+    if !function.statements.same_cache(&current.statements) {
+        return None;
+    }
+    register_wbc_program(project, current).map(super::register::ScalarRegisterGraph::new)
+}
+
+/// Entry variant of the WBC lowering view.
+pub(crate) fn checked_scalar_register_graph_wbc_entry<'a>(
+    project: &'a CheckedProject,
+    function: &FnDef,
+) -> Option<super::register::ScalarRegisterGraph<'a>> {
+    let current = project.functions.get(&function.key)?;
+    if !function.statements.same_cache(&current.statements) {
+        return None;
+    }
+    register_wbc_entry_program(project, current).map(super::register::ScalarRegisterGraph::new)
 }
 
 /// Entry variant used only by executable WBC bundles; ordinary builds keep main AOT-only.

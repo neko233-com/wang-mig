@@ -299,6 +299,7 @@ pub(super) fn compile(
     body: &Body,
     params: Vec<Kind>,
     result: Kind,
+    wbc_annotations: bool,
 ) -> Option<Program> {
     let count = params.len();
     let is_method = is_class_method(f);
@@ -323,6 +324,7 @@ pub(super) fn compile(
         free: Vec::new(),
         pinned: vec![false; count],
         frames: Vec::new(),
+        wbc_annotations,
     };
     if lower.body(body, false)? {
         if result != Kind::Void {
@@ -332,6 +334,7 @@ pub(super) fn compile(
     }
     Some(Program {
         direct_leaf: false,
+        wbc_annotations,
         params: count,
         kinds: lower.kinds.into_boxed_slice(),
         ops: lower.ops.into_boxed_slice(),
@@ -403,6 +406,7 @@ struct Lower<'a> {
     free: Vec<(Kind, Reg)>,
     pinned: Vec<bool>,
     frames: Vec<Vec<Reg>>,
+    wbc_annotations: bool,
 }
 
 struct LoopEdges {
@@ -453,6 +457,7 @@ pub(crate) fn compile_global_inits(
         free: Vec::new(),
         pinned: Vec::new(),
         frames: Vec::new(),
+        wbc_annotations: false,
     };
     for (slot, g) in entries {
         lower.frames.push(Vec::new());
@@ -478,6 +483,7 @@ pub(crate) fn compile_global_inits(
     lower.emit(Op::Return(ret))?;
     Some(Program {
         direct_leaf: false,
+        wbc_annotations: false,
         params: 0,
         kinds: lower.kinds.into_boxed_slice(),
         ops: lower.ops.into_boxed_slice(),
@@ -1529,7 +1535,7 @@ impl Lower<'_> {
         span: Span,
     ) -> Option<Reg> {
         let target = self.project.functions.get(&format!("m{module}::{name}"))?;
-        let (params, ret) = signature(target)?;
+        let (params, ret) = self.target_signature(target)?;
         if params.len() != 1 {
             return None;
         }
@@ -2199,6 +2205,10 @@ impl Lower<'_> {
         }
     }
 
+    fn target_signature(&self, target: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+        super::signature_with_annotations(target, self.wbc_annotations)
+    }
+
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {
         let project = self.project;
         let id = expr.id as usize;
@@ -2679,7 +2689,7 @@ impl Lower<'_> {
                     span: expr.span,
                 })?;
                 let target = project.functions.get(&format!("m{module}::{reader}"))?;
-                let (params, ret) = signature(target)?;
+                let (params, ret) = self.target_signature(target)?;
                 if params.len() != 1 || params[0] != Kind::Ref || ret != Kind::Integer(Integer::Signed(IntTy::I32)) {
                     return None;
                 }
@@ -5750,7 +5760,7 @@ impl Lower<'_> {
                     return None;
                 };
                 let target = project.functions.get(&format!("m{module}::{name}"))?;
-                let (params, ret) = signature(target)?;
+                let (params, ret) = self.target_signature(target)?;
                 if params.len() != args.len() + 1 {
                     return None;
                 }
@@ -5805,7 +5815,7 @@ impl Lower<'_> {
                         .collect::<Option<Vec<_>>>()?;
                     (params, Kind::of(&target.ret)?)
                 } else {
-                    signature(target)?
+                    self.target_signature(target)?
                 };
                 if params.len() != call.arguments().len() {
                     return None;

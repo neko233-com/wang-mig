@@ -762,6 +762,10 @@ fn fixed_field_kind(
 }
 
 impl Program {
+    fn target_signature(&self, target: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+        super::signature_with_annotations(target, self.wbc_annotations)
+    }
+
     pub(super) fn verify(&self, project: &CheckedProject) -> bool {
         self.verify_inner(project).is_some()
     }
@@ -1291,7 +1295,7 @@ impl Program {
                     return None;
                 }
                 let target = project.functions.get(&format!("m{module}::{name}"))?;
-                let _ = signature(target)?;
+                let _ = self.target_signature(target)?;
                 Some(dst)
             }
             Op::GlobalGet { dst, module, ref name, .. } => {
@@ -1377,7 +1381,7 @@ impl Program {
                 if !is_class_method(target) {
                     return None;
                 }
-                let (params, returned) = signature(target)?;
+                let (params, returned) = self.target_signature(target)?;
                 if params.len() != args.len() {
                     return None;
                 }
@@ -1688,7 +1692,7 @@ impl Program {
                     }
                 }
                 let function = project.functions.get(&format!("m{module}::{name}"))?;
-                let (params, returned) = signature(function)?;
+                let (params, returned) = self.target_signature(function)?;
                 if params.len() != args.len() || kind(dst)? != returned {
                     return None;
                 }

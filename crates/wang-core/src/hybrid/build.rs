@@ -311,9 +311,9 @@ fn lower_candidates(
         for key in &provision {
             let f = &project.functions[key];
             let graph = if include_main && f.name == "main" && f.module == project.entry {
-                crate::ir::checked_scalar_register_graph_entry(project, f)
+                crate::ir::checked_scalar_register_graph_wbc_entry(project, f)
             } else {
-                crate::ir::checked_scalar_register_graph(project, f)
+                crate::ir::checked_scalar_register_graph_wbc(project, f)
             };
             let Some(graph) = graph else {
                 newly_failed.push((key.clone(), "not a scalar register graph".into()));
@@ -826,9 +826,9 @@ fn build_lib2_inner(
     for key in &lowered_keys {
         let f = &project.functions[key];
         let graph = if include_main && f.name == "main" && f.module == project.entry {
-            crate::ir::checked_scalar_register_graph_entry(project, f)
+            crate::ir::checked_scalar_register_graph_wbc_entry(project, f)
         } else {
-            crate::ir::checked_scalar_register_graph(project, f)
+            crate::ir::checked_scalar_register_graph_wbc(project, f)
         };
         let Some(graph) = graph else {
             failures.insert(key.clone(), "no scalar register graph".into());

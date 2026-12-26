@@ -147,7 +147,7 @@ pub use register::{
 };
 #[doc(hidden)]
 pub use statement::checked_scalar_register_graph;
-pub(crate) use statement::checked_scalar_register_graph_entry;
+pub(crate) use statement::{checked_scalar_register_graph_entry, checked_scalar_register_graph_wbc, checked_scalar_register_graph_wbc_entry};
 pub use statement::{
     executable_body, Body, Instruction, Jump, LoopId, LowerError, RangeBounds, ResultSuccess, Statement,
 };

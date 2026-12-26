@@ -405,6 +405,8 @@ pub(crate) struct Program {
     pub(crate) ops: Box<[Op]>,
     pub(crate) result: Kind,
     pub(crate) direct_leaf: bool,
+    /// WBC lowering accepts annotated callees as metadata; ordinary graphs reject them.
+    pub(crate) wbc_annotations: bool,
 }
 
 /// Borrow of the verified cache, with no constructor for downstream code.
@@ -503,15 +505,42 @@ pub(crate) fn is_class_method(f: &FnDef) -> bool {
     method_owner_key(f).is_some()
 }
 
+fn is_scalar_annotation(name: &str) -> bool {
+    // Reflection/effect annotations are metadata only for the ordinary scalar
+    // graph; determinism replay and generic specialization keep their dedicated
+    // paths and must not publish into ordinary dispatch.
+    !matches!(name, "Deterministic" | "Specialize")
+}
+
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
-    // Checked annotations are metadata for the scalar graph. Determinism replay
-    // still enforces its own `[i32;3] -> i32` contract in `compile_scalar_replay`,
-    // and generic specialization still follows the checker's monomorphization
-    // rules; neither excludes ordinary WBC lowering of scalar functions.
+    signature_with_annotations(f, false)
+}
+
+pub(super) fn signature_with_annotations(
+    f: &FnDef,
+    allow_annotations: bool,
+) -> Option<(Vec<Kind>, Kind)> {
+    if !allow_annotations
+        && f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name))
+    {
+        return None;
+    }
     scalar_signature(f)
 }
 
 fn entry_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+    if f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name)) {
+        return None;
+    }
+    scalar_signature_allow_main(f)
+}
+
+/// WBC compilation accepts any checked annotation as metadata; the ordinary
+/// scalar graph query keeps its annotation refusal contract above.
+fn wbc_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
+    if f.name == "main" {
+        return None;
+    }
     scalar_signature_allow_main(f)
 }
 
@@ -548,12 +577,22 @@ fn scalar_signature_allow_main(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
 }
 
 pub(crate) fn compile(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
-    compile_with_signature(project, f, body, signature(f)?)
+    compile_with_signature(project, f, body, signature(f)?, false)
 }
 
 /// Compile the executable entry (`main`), which ordinary library compilation excludes.
 pub(crate) fn compile_entry(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
-    compile_with_signature(project, f, body, entry_signature(f)?)
+    compile_with_signature(project, f, body, entry_signature(f)?, false)
+}
+
+/// Compile a scalar function for WBC lowering, ignoring annotation metadata.
+pub(crate) fn compile_wbc(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
+    compile_with_signature(project, f, body, wbc_signature(f)?, true)
+}
+
+/// Entry WBC compilation for `main`.
+pub(crate) fn compile_wbc_entry(project: &CheckedProject, f: &FnDef, body: &Body) -> Option<Program> {
+    compile_with_signature(project, f, body, scalar_signature_allow_main(f)?, true)
 }
 
 /// Deliberately not cached in the ordinary register slot: annotation support
@@ -574,7 +613,7 @@ pub(crate) fn compile_scalar_replay(
     if params.as_slice() != [i32_kind; 3] || result != i32_kind {
         return None;
     }
-    compile_with_signature(project, f, body, (params, result))
+    compile_with_signature(project, f, body, (params, result), false)
 }
 
 fn compile_with_signature(
@@ -582,8 +621,9 @@ fn compile_with_signature(
     f: &FnDef,
     body: &Body,
     (params, result): (Vec<Kind>, Kind),
+    wbc_annotations: bool,
 ) -> Option<Program> {
-    let mut program = lower::compile(project, f, body, params, result)?;
+    let mut program = lower::compile(project, f, body, params, result, wbc_annotations)?;
     if !program.verify(project) {
         return None;
     }
@@ -624,6 +664,7 @@ mod tests {
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let make = || Program {
             direct_leaf: false,
+            wbc_annotations: false,
             params: 0,
             kinds: Box::new([
                 Kind::PayloadEnum,
@@ -703,6 +744,7 @@ mod tests {
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let program = |ops, kinds: Vec<Kind>| Program {
             direct_leaf: false,
+            wbc_annotations: false,
             params: 0,
             kinds: kinds.into_boxed_slice(),
             ops,
@@ -767,7 +809,7 @@ mod tests {
             .unwrap();
         let make = || {
             let (params, result) = signature(function).unwrap();
-            lower::compile(&project, function, body, params, result).unwrap()
+            lower::compile(&project, function, body, params, result, false).unwrap()
         };
         let valid = make();
         assert!(valid.verify(&project));
@@ -802,6 +844,7 @@ mod tests {
             kinds[0] = Kind::Bool;
             Program {
                 direct_leaf: false,
+                wbc_annotations: false,
                 params: 1,
                 kinds: kinds.into_boxed_slice(),
                 ops: Box::new([
@@ -871,6 +914,7 @@ mod tests {
             build_sources("main.wang", &[("main.wang".into(), "fn main() {}".into())]).unwrap();
         let make = || Program {
             direct_leaf: false,
+            wbc_annotations: false,
             params: 2,
             kinds: Box::new([Kind::SIGNED64, Kind::Bool, Kind::Bool]),
             result: Kind::SIGNED64,
@@ -948,6 +992,7 @@ mod tests {
         let wide = Kind::Integer(Integer::Unsigned(U64));
         let make = || Program {
             direct_leaf: false,
+            wbc_annotations: false,
             params: 0,
             kinds: Box::new([small; 4]),
             ops: Box::new([
@@ -1012,6 +1057,7 @@ mod tests {
         let check = |params, from, result| {
             Program {
                 direct_leaf: false,
+                wbc_annotations: false,
                 params,
                 kinds: Box::new([from, result]),
                 ops: Box::new([
@@ -1049,6 +1095,7 @@ mod tests {
             let kind = Kind::Integer(integer);
             let mut program = Program {
                 direct_leaf: false,
+                wbc_annotations: false,
                 params: 0,
                 kinds: Box::new([kind; 3]),
                 result: kind,
