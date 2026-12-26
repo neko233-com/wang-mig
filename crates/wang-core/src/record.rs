@@ -163,7 +163,7 @@ impl RecordWire {
         &WIRE_TYPES[self.0].1
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         WIRE_TYPES[self.0].0
     }
 }

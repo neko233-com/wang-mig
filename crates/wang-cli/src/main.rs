@@ -610,7 +610,7 @@ enum Command {
     Version,
     /// Show bundled release notes; readable by default, JSON for agents.
     Changelog {
-        /// Show only one version (for example `1.0.2` or `v1.0.2`).
+        /// Show only one version (for example `1.0.3` or `v1.0.3`).
         #[arg(long, conflicts_with = "all")]
         version: Option<String>,
         /// Show every bundled release instead of the current version.

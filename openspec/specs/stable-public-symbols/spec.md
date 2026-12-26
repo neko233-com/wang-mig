@@ -33,3 +33,15 @@ The query MUST verify unique pins and actual installed Git origin and commit wit
 #### Scenario: Cache or archive cannot prove the declared binding
 - **WHEN** the cache is uninstalled, dirty, on another commit or ambiguous, or the input is a `.wanglib` / sidecar claim without checked local source
 - **THEN** stable identity is refused without mutating the cache or emitting a partial result (archive input reports `E_STABLE_SYMBOL_ARCHIVE`)
+
+### Requirement: SI4-persistent-schema-fields — Package-scoped schema and field identities
+
+The same `wang-stable-symbols/1` response MUST include `schemas` for checked `@WangSchema` and `@WangRecord` class declarations. A `wsch1:` SchemaId MUST be derived from the package namespace, contract kind and explicit schema ID without package version, module path, class name or field ordering. A `wfld1:` FieldId MUST be derived from that SchemaId and the declared numeric field ID, remaining stable across renames and preserving reserved tombstones without permitting reuse. The query MUST fail without partial output if an included package cannot prove its source identity.
+
+#### Scenario: Version, rename and reorder preserve identities
+- **WHEN** a schema increments version, renames its class or fields, reorders fields, and converts a removed field to a reserved field
+- **THEN** the schema ID, surviving field IDs and reserved field ID stay unchanged and newly added fields receive distinct IDs.
+
+#### Scenario: Namespace separation
+- **WHEN** two checked packages declare the same explicit schema ID under different package stable namespaces
+- **THEN** their schema and field identities MUST be distinct.

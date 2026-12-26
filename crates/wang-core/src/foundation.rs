@@ -42,13 +42,13 @@ pub const CONTRACTS: &[Contract] = &[
         id: "nullability",
         priority: "P0",
         status: "signed",
-        scope: "默认非空；内联 Option 有穷尽匹配与合法解包；读取前所有入边须确定初始化，分支漏赋、零次循环、未完成构造在检查期拒绝。",
+        scope: "默认非空；内联标量 Option 有穷尽匹配、合法解包与命名函数回调组合子 IsSome/IsNone/UnwrapOr/Map/AndThen/OrElse（VM/WBC/native AOT 对拍，tests/OptionCombinators.test.wang 4/4）；读取前所有入边须确定初始化，分支漏赋、零次循环、未完成构造在检查期拒绝；嵌套/owned 载荷与匿名闭包回调仍未开放。",
     },
     Contract {
         id: "errors",
         priority: "P0",
         status: "signed",
-        scope: "Diagnostic、Panic、受检任务失败；内联标量 Result 与 boxed 非 Copy `Result<string/bytes/int32, ...>` 载荷；`Result.Try` 早返回与 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 组合子 VM+native（`ErrorsStringResult` 4/4、`ErrorsResultCombinators` 3、`ErrorsResultCombinatorApi` 2）；`Fs.try_exists`/`try_write_text`/`read_text_try`/`try_read_text_result`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect`/`TryTcpExchange`/`TryTcpSend`/`TryTcpRecv` 失败返回 `Result.Error`（错误码连接 1/发送 2/接收 3，`ErrorsNetResult`/`ErrorsNetExchange` VM+native）；稳定 `E_TRAP_*` 码与 native 编译期 `file:line` 诊断对齐（`errors_native_location` 5、`errors_trap_codes` 6），退出码 trap=1/成功=0 双端对拍。`ErrorsNetExchange` 补稳定断言：`TryTcpSend(0,\"x\")`→`Err(2)`、`TryTcpRecv(0,16)`→`Err(3)`、loopback 关闭后 `TryTcpSend`→`Err(2)`（VM 与 `--strict --native` 双端 5 passed）；native 缺口 `pn_borrow` 对 recoverable TRY_SEND/TRY_RECV 查找失败改为映射 `Err(2)/Err(3)` 不 trap，非 recoverable 入口不变。Windows 真机交叉 PE `ErrorsNetResult`/`ErrorsNetExchange` EXIT=0；Win64 `t_net_lookup` 对未知/类型不符句柄改为可恢复探针（trap 参数），与 POSIX `pn_borrow` 对称。",
+        scope: "Diagnostic、Panic、受检任务失败；内联标量 Result 与 boxed 非 Copy `Result<string/bytes/int32, ...>` 载荷；`Result.Try` 早返回与 `Result.IsOk`/`IsErr`/`UnwrapOr`/`ErrorOr` 组合子 VM+native（`ErrorsStringResult` 4/4、`ErrorsResultCombinators` 3、`ErrorsResultCombinatorApi` 2）；`Fs.try_exists`/`try_write_text`/`read_text_try`/`try_read_text_result`/`read_text_record` 可恢复文件入口；`Net.TryTcpConnect`/`TryTcpExchange`/`TryTcpSend`/`TryTcpRecv` 失败返回 `Result.Error`（错误码连接 1/发送 2/接收 3，`ErrorsNetResult`/`ErrorsNetExchange` VM+native）；稳定 `E_TRAP_*` 码与 native 编译期 `file:line` 诊断对齐（`errors_native_location` 5、`errors_trap_codes` 6），退出码 trap=1/成功=0 双端对拍。`ErrorsNetExchange` 补稳定断言：`TryTcpSend(0,\"x\")`→`Err(2)`、`TryTcpRecv(0,16)`→`Err(3)`、loopback 关闭后 `TryTcpSend`→`Err(2)`（VM 与 `--strict --native` 双端 5 passed）；native 缺口 `pn_borrow` 对 recoverable TRY_SEND/TRY_RECV 查找失败改为映射 `Err(2)/Err(3)` 不 trap，非 recoverable 入口不变。Windows 真机交叉 PE `ErrorsNetResult`/`ErrorsNetExchange` EXIT=0；Win64 `t_net_lookup` 对未知/类型不符句柄改为可恢复探针（trap 参数），与 POSIX `pn_borrow` 对衬；Option 标量组合子 IsSome/IsNone/UnwrapOr/Map/AndThen/OrElse 支持命名函数引用回调并与 VM/WBC/native AOT 对拍（tests/OptionCombinators.test.wang 4/4、crates/wang-core/tests/option_combinators.rs、crates/wang-cli/tests/wbc_option_combinators.rs）。",
     },
     Contract {
         id: "memory-order",
@@ -126,7 +126,7 @@ pub const CONTRACTS: &[Contract] = &[
         id: "schema",
         priority: "P0",
         status: "signed",
-        scope: "显式标量记录 C ABI 与热更字段采用独立版本和稳定字段 ID；未覆盖通用持久化。",
+        scope: "显式标量记录 C ABI 与热更字段采用独立版本和稳定字段 ID；wang stable-symbols 的 schemas 统一输出包限定 wsch1:/wfld1: 持久身份（跨版本/改名/重排稳定，墓碑 ID 不复用）；WANGWBC1 section 13 内嵌同源元数据（Lib2Image.schema_identities，解码校验）；自动迁移链仍未开放。",
     },
     Contract {
         id: "capabilities",

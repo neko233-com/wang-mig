@@ -93,7 +93,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
-fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
+pub(crate) fn read(def: &StructDef) -> Result<Option<Schema<'_>>, DeclarationError> {
     read_schema(def, SCHEMA)
 }
 

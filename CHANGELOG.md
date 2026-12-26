@@ -4,6 +4,24 @@
 
 机器读取请使用 `wang changelog --json`（`wang-changelog/1`）。破坏性变化会明确标注迁移方式；未完成的计划项不会写成已发布能力。
 
+## [1.0.3] - 2026-12-26
+
+### Release
+- 补丁候选：本地 fast-check 与 Kiri Stable 通过后按发布流程打 `v1.0.3` 标签；六平台资产、SHA256SUMS 与发布结果在发布后回填本节。
+
+### Added
+- `Option.IsSome` / `Option.IsNone` / `Option.UnwrapOr` 与命名同步函数回调组合子 `Option.Map` / `Option.AndThen` / `Option.OrElse`：仅支持既有内联标量载荷，`None`/`Some` 路径按语义短路回调，不引入堆包装；VM、WBC 与 native AOT 共享同一受检 IR，非法操作数或回调布局在检查期拒绝。
+- `wang stable-symbols --json` 新增 `schemas` 数组：把 `@WangSchema` / `@WangRecord` 显式声明统一为包限定持久身份（`wsch1:` SchemaId + `wfld1:` FieldId），跨包版本/类改名/字段重排稳定并保留墓碑字段编号；原 `symbols` 协议不变。
+- `WANGWBC1` 可选 section 13 携带上述 schema/字段身份（仅在包声明 `[package].stable_id` 时写入），`Lib2Image::decode` 校验后暴露 `schema_identities`；无 `stable_id` 不合成身份。
+
+### Changed
+- 版本号同步为 `1.0.3`（Cargo workspace/lock、AOT 运行时版本常量、`RuntimeInfo` 测试、README/安装文档/i18n 版本标记与 OpenIDEA 市场指引），重建 Win64 `runtime-types-x64-windows.obj` 以匹配运行时版本字符串。
+- 更新语言参考 §7.8、`docs/stable-symbols.md`、`docs/wbc-full-runtime-target.md`、`docs/foundation.md`、`docs/agent-cli.md` 与 capability 摘要，登记 Option 组合子、SchemaId/FieldId 与 WBC section 13 边界。
+
+### Audits
+- `cargo test -p wang-core --test option_combinators` 2/2；`cargo test -p wang-cli --test wbc_option_combinators` 1/1；`tests/OptionCombinators.test.wang` VM 4/4 与 `--strict --native` 4/4；生成的 native 可执行文件运行通过。
+- `cargo test -p wang-cli --test stable_symbols` 5/5；`cargo test -p wang-core --test wbc_schema_identity` 2/2；container section 13 roundtrip/invalid 1/1；`f4_stable_field_ids` 4/4；`build_lib2_format` 11/11。
+
 ## [1.0.2] - 2026-12-26
 
 ### Release

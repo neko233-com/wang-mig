@@ -100,6 +100,7 @@ pub fn is_builtin_namespace(name: &str) -> bool {
             | "Arena"
             | "Runtime"
             | "Result"
+            | "Option"
     )
 }
 
@@ -306,6 +307,13 @@ pub enum Res {
         name: String,
     },
     ResultCombinator {
+        name: String,
+        input: crate::types::InlineSum,
+        output: crate::types::InlineSum,
+        callback_module: usize,
+        callback_name: String,
+    },
+    OptionCombinator {
         name: String,
         input: crate::types::InlineSum,
         output: crate::types::InlineSum,
@@ -3696,8 +3704,9 @@ impl Checker {
                     Some(Res::Fn { is_extern: false, .. }));
                 let result_combinator = matches!(self.resolutions.get(e.id as usize),
                         Some(Res::Builtin { name }) if matches!(name.as_str(),
-                            "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"))
-                    || matches!(self.resolutions.get(e.id as usize), Some(Res::ResultCombinator { .. }));
+                            "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"
+                            | "Option.IsSome" | "Option.IsNone" | "Option.UnwrapOr"))
+                    || matches!(self.resolutions.get(e.id as usize), Some(Res::ResultCombinator { .. } | Res::OptionCombinator { .. }));
                 if !direct_wang && !result_combinator {
                     if let Some(family) = self.sum_argument(args) {
                         return self.reject_sum(module, e.span, family, "erased, indirect, builtin or method arguments");
@@ -5912,6 +5921,7 @@ impl Checker {
             Ok(None) => {}
         }
         let mut result_combinator: Option<Res> = None;
+        let mut option_combinator: Option<Res> = None;
         let ret = match name {
             "Io.Print" | "Io.Println" | "Io.Eprintln" => {
                 if args.len() != 1 {
@@ -7178,6 +7188,128 @@ impl Checker {
                     }
                 }
             }
+            name if name.starts_with("Option.") => {
+                match name {
+                    "Option.IsSome" | "Option.IsNone" => {
+                        let [o] = args else {
+                            self.error(module, span, format!("`{name}` expects one argument"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let actual = self.check_expr(o, None);
+                        match actual {
+                            Type::InlineSum(InlineSum::Option(_)) => Type::Bool,
+                            _ if actual.is_error() => Type::Error,
+                            _ => {
+                                self.error(module, o.span, format!(
+                                    "`{name}` expects a scalar Option operand, found `{actual}`"
+                                ));
+                                Type::Error
+                            }
+                        }
+                    }
+                    "Option.UnwrapOr" => {
+                        let [o, fallback] = args else {
+                            self.error(module, span, format!("`{name}` expects two arguments"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let ot = self.check_expr(o, None);
+                        let Type::InlineSum(InlineSum::Option(payload)) = ot else {
+                            if !ot.is_error() {
+                                self.error(module, o.span, format!(
+                                    "`{name}` expects a scalar Option operand, found `{ot}`"
+                                ));
+                            }
+                            return Some(Type::Error);
+                        };
+                        let ft = self.check_expr(fallback, Some(&payload.ty()));
+                        if ft.is_error() { Type::Error } else { payload.ty() }
+                    }
+                    "Option.Map" | "Option.AndThen" | "Option.OrElse" => {
+                        let [o, callback] = args else {
+                            self.error(module, span, format!("`{name}` expects two arguments"));
+                            for arg in args { self.check_expr(arg, None); }
+                            return Some(Type::Error);
+                        };
+                        let ot = self.check_expr(o, None);
+                        let Type::InlineSum(input @ InlineSum::Option(payload)) = ot else {
+                            if !ot.is_error() {
+                                self.error(module, o.span, format!(
+                                    "`{name}` expects a scalar Option operand, found `{ot}`"
+                                ));
+                            }
+                            return Some(Type::Error);
+                        };
+                        self.allow_result_fn_ref += 1;
+                        let ct = self.check_expr(callback, None);
+                        self.allow_result_fn_ref -= 1;
+                        let Type::Fn(cparams, cret) = ct.clone() else {
+                            self.error(module, callback.span, format!(
+                                "`{name}` expects a named function reference, found `{ct}`"
+                            ));
+                            return Some(Type::Error);
+                        };
+                        let (params_ok, param_label) = match name {
+                            "Option.OrElse" => (cparams.is_empty(), "no arguments"),
+                            _ => (
+                                cparams.len() == 1 && assignable(&cparams[0], &payload.ty()),
+                                "one payload value",
+                            ),
+                        };
+                        if !params_ok {
+                            self.error(module, callback.span, format!(
+                                "`{name}` callback must take {param_label}"
+                            ));
+                            return Some(Type::Error);
+                        }
+                        let Some(Res::FnRef { module: cm, name: cn }) = self.resolutions.get(callback.id as usize).cloned() else {
+                            self.error(module, callback.span, format!(
+                                "`{name}` requires a named function reference callback"
+                            ));
+                            return Some(Type::Error);
+                        };
+                        let output = match name {
+                            "Option.Map" => {
+                                let Some(mapped) = SumPayload::from_option_scalar(&cret) else {
+                                    self.error(module, callback.span, format!(
+                                        "`{name}` callback returns unsupported Option payload `{cret}`"
+                                    ));
+                                    return Some(Type::Error);
+                                };
+                                InlineSum::Option(mapped)
+                            }
+                            "Option.AndThen" => {
+                                let Type::InlineSum(output @ InlineSum::Option(_)) = *cret.clone() else {
+                                    self.error(module, callback.span, format!(
+                                        "`{name}` callback must return a scalar Option, found `{cret}`"
+                                    ));
+                                    return Some(Type::Error);
+                                };
+                                output
+                            }
+                            _ => {
+                                if *cret != Type::InlineSum(input) {
+                                    self.error(module, callback.span, format!(
+                                        "`{name}` callback must return the input Option layout"
+                                    ));
+                                    return Some(Type::Error);
+                                }
+                                input
+                            }
+                        };
+                        option_combinator = Some(Res::OptionCombinator {
+                            name: name.to_owned(), input, output,
+                            callback_module: cm, callback_name: cn,
+                        });
+                        Type::InlineSum(output)
+                    }
+                    _ => {
+                        self.error(module, span, format!("builtin namespace `Option` has no function `{}`", &name[7..]));
+                        Type::Error
+                    }
+                }
+            }
             _ => return None,
         };
         if args.iter().filter_map(|arg| self.types.get(arg.id as usize))
@@ -7201,7 +7333,7 @@ impl Checker {
         {
             self.error(module, span, format!("`{name}` cannot accept SIMD vector arguments (`int32x4` or `float32x4`)"));
         }
-        if let Some(res) = result_combinator {
+        if let Some(res) = result_combinator.or(option_combinator) {
             self.set_res(id, res);
         } else {
             self.set_res(id, Res::Builtin { name: name.to_owned() });

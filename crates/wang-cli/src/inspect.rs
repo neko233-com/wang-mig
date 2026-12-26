@@ -216,8 +216,12 @@ fn inspect(input: &Input, view: View) -> Result<Value, Vec<Diagnostic>> {
     let project = Project::discover(&input.path).map_err(plain)?;
     validate_profile(&project, input.profile.as_deref()).map_err(plain)?;
     if matches!(&view, View::StableSymbols) {
-        let rows = wang_core::stable_symbols::query(&project, input.profile.as_deref())?;
-        return Ok(json!({"scope":"checked-source-with-provenance","symbols":rows}));
+        let identities = wang_core::stable_symbols::query_identities(&project, input.profile.as_deref())?;
+        return Ok(json!({
+            "scope":"checked-source-with-provenance",
+            "symbols":identities.symbols,
+            "schemas":identities.schemas,
+        }));
     }
     let build = build_project(&project, input.profile.as_deref())?;
     let p = &build.program;

@@ -4665,6 +4665,78 @@ impl<'a> AotCompiler<'a> {
         let plan = self.call_plan(call_expr)?;
         let args = plan.arguments();
         match plan.target {
+            CallTarget::OptionCombinator { name, input, output, .. } => {
+                use wang_core::types::InlineVariant;
+                let [receiver, callback] = args else {
+                    return Err("AOT Option combinator expects two operands".into());
+                };
+                let key = self.fn_key_of(callback)
+                    .ok_or_else(|| format!("AOT `{name}` requires a named function callback"))?;
+                let (callee_id, sig) = self.funcs.get(&key).cloned()
+                    .ok_or_else(|| format!("AOT callback `{key}` was not compiled"))?;
+                let zero_args = name == "Option.OrElse";
+                let expected_params = if zero_args { 0 } else { 1 };
+                if sig.params.len() != expected_params || sig.returns.len() != 1 {
+                    return Err(format!(
+                        "AOT callback `{key}` must take {expected_params} and return one value"
+                    ));
+                }
+                let callee = self.module.declare_func_in_func(callee_id, builder.func);
+                let rty = self.expr_type(receiver.id)?;
+                let raw = self.expr(builder, state, receiver)?;
+                let release_raw = state.temps.contains(&raw);
+                let is_some = inline_sum::is_variant(builder, input, raw, InlineVariant::Some);
+                let some_block = builder.create_block();
+                let none_block = builder.create_block();
+                let done = builder.create_block();
+                let out_ty = self.register_type(&Type::InlineSum(output))?
+                    .ok_or("AOT Option combinator output has no register")?;
+                builder.append_block_param(done, out_ty.ir());
+                builder.ins().brif(is_some, some_block, &[], none_block, &[]);
+
+                builder.switch_to_block(some_block);
+                let some_result = match name {
+                    "Option.Map" => {
+                        let (payload, _) =
+                            inline_sum::payload(builder, input, raw, InlineVariant::Some)?;
+                        let arg = self.coerce_sig_arg(builder, payload, sig.params[0].value_type);
+                        let call = builder.ins().call(callee, &[arg]);
+                        let mapped = builder.inst_results(call)[0];
+                        inline_sum::pack(builder, output, InlineVariant::Some, Some(mapped))?
+                    }
+                    "Option.AndThen" => {
+                        let (payload, _) =
+                            inline_sum::payload(builder, input, raw, InlineVariant::Some)?;
+                        let arg = self.coerce_sig_arg(builder, payload, sig.params[0].value_type);
+                        let call = builder.ins().call(callee, &[arg]);
+                        let mapped = builder.inst_results(call)[0];
+                        self.coerce_sig_arg(builder, mapped, out_ty.ir())
+                    }
+                    "Option.OrElse" => self.coerce_sig_arg(builder, raw, out_ty.ir()),
+                    _ => return Err("AOT unknown Option combinator".into()),
+                };
+                builder.ins().jump(done, &[BlockArg::Value(some_result)]);
+
+                builder.switch_to_block(none_block);
+                let none_result = match name {
+                    "Option.Map" | "Option.AndThen" => {
+                        inline_sum::pack(builder, output, InlineVariant::None, None)?
+                    }
+                    "Option.OrElse" => {
+                        let call = builder.ins().call(callee, &[]);
+                        let mapped = builder.inst_results(call)[0];
+                        self.coerce_sig_arg(builder, mapped, out_ty.ir())
+                    }
+                    _ => return Err("AOT unknown Option combinator".into()),
+                };
+                builder.ins().jump(done, &[BlockArg::Value(none_result)]);
+                builder.switch_to_block(done);
+                let result = builder.block_params(done)[0];
+                if release_raw {
+                    self.own(builder, drop_op(&rty).unwrap_or(0), raw, None);
+                }
+                Ok(result)
+            }
             CallTarget::ResultCombinator { name, input, output, .. } => {
                 use wang_core::types::{InlineSum, InlineVariant};
                 let [receiver, callback] = args else {
@@ -6182,32 +6254,52 @@ fn map_method(
         if matches!(
             name,
             "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"
+            | "Option.IsSome" | "Option.IsNone" | "Option.UnwrapOr"
         ) {
             use wang_core::types::{InlineSum, InlineVariant};
+            let option = name.starts_with("Option.");
             let [r, rest @ ..] = args else {
-                return Err(format!("AOT `{name}` expects its Result operand"));
+                return Err(format!("AOT `{name}` expects its operand"));
             };
             let rty = self.expr_type(r.id)?;
-            let Type::InlineSum(layout @ InlineSum::Result(..)) = rty else {
-                return Err(format!("AOT `{name}` expects a Result operand, found `{rty}`"));
+            let Type::InlineSum(layout) = rty else {
+                return Err(format!("AOT `{name}` expects a scalar Option/Result operand, found `{rty}`"));
             };
+            let family_ok = if option {
+                matches!(layout, InlineSum::Option(_))
+            } else {
+                matches!(layout, InlineSum::Result(..))
+            };
+            if !family_ok {
+                return Err(format!("AOT `{name}` expects a scalar Option/Result operand, found `{rty}`"));
+            }
             let rv = self.expr(builder, state, r)?;
-            let owned = layout.has_owned_payload();
+            let owned = !option && layout.has_owned_payload();
             let fallback = match name {
-                "Result.IsOk" | "Result.IsErr" => None,
+                "Result.IsOk" | "Result.IsErr" | "Option.IsSome" | "Option.IsNone" => None,
                 _ => Some(rest.first().ok_or_else(|| {
                     format!("AOT `{name}` expects a fallback operand")
                 })?),
             };
             let release_rv = state.temps.contains(&rv);
             let out = match name {
-                "Result.IsOk" | "Result.IsErr" => {
-                    let want = if name == "Result.IsOk" { InlineVariant::Ok } else { InlineVariant::Err };
+                "Result.IsOk" | "Result.IsErr" | "Option.IsSome" | "Option.IsNone" => {
+                    let want = match name {
+                        "Result.IsOk" | "Option.IsSome" => InlineVariant::Some,
+                        "Result.IsErr" => InlineVariant::Err,
+                        _ => InlineVariant::None,
+                    };
+                    let want = if name == "Result.IsOk" { InlineVariant::Ok } else { want };
                     if owned { self.result_matches(builder, rv, want)? }
                     else { inline_sum::is_variant(builder, layout, rv, want) }
                 }
-                "Result.UnwrapOr" | "Result.ErrorOr" => {
-                    let want = if name == "Result.UnwrapOr" { InlineVariant::Ok } else { InlineVariant::Err };
+                "Result.UnwrapOr" | "Result.ErrorOr" | "Option.UnwrapOr" => {
+                    let want = match name {
+                        "Result.UnwrapOr" | "Option.UnwrapOr" => {
+                            if option { InlineVariant::Some } else { InlineVariant::Ok }
+                        }
+                        _ => InlineVariant::Err,
+                    };
                     let fb_expr = fallback.unwrap();
                     let fb_raw = self.expr(builder, state, fb_expr)?;
                     let fb_temp = state.temps.contains(&fb_raw);
@@ -8215,7 +8307,9 @@ fn collect_calls_expr(expr: &Expr, program: &CheckedProject, calls: &mut BTreeSe
                         }
                     }
                 }
-                CallTarget::Builtin(_) | CallTarget::ResultCombinator { .. } | CallTarget::BuiltinMethod { .. } | CallTarget::IntegerShift(_) | CallTarget::Fma32
+                CallTarget::Builtin(_) | CallTarget::ResultCombinator { .. }
+                | CallTarget::OptionCombinator { .. } | CallTarget::BuiltinMethod { .. }
+                | CallTarget::IntegerShift(_) | CallTarget::Fma32
                 | CallTarget::Simd(_) | CallTarget::InlineSum { .. } | CallTarget::PayloadCase(_) => {}
             }
             // A direct FnRef operand (e.g. Task.Launch or a query predicate)

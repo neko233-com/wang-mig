@@ -10,7 +10,7 @@ Wang CLI 默认输出面向人类可读；给 Agent/CI 的操作使用单份带 
 | 发布变化与审计 | `wang changelog` / `wang changelog --json` | 人类可读发布说明 / `wang-changelog/1`；可加 `--version VERSION` 或 `--all` |
 | 检查且不执行 | `wang check PATH --json` | `wang-check/1`；诊断含稳定 `code`、UTF-8 `span` 与行列 |
 | 布局与类型身份 | `wang layout PATH --type NAME --json` | `wang-layout/1`；类对象不暴露布局 |
-| 符号与 CFG | `wang symbols PATH --json` / `wang ir PATH --json` | `wang-symbols/1` / `wang-ir/1`；内部编号不是持久身份 |
+| 符号与 CFG | `wang symbols PATH --json` / `wang stable-symbols PATH --json` / `wang ir PATH --json` | `wang-symbols/1` / `wang-stable-symbols/1` / `wang-ir/1`；`stable-symbols` 同时返回 `symbols`（`wsym1:`）、`schemas`（`wsch1:`）与字段（`wfld1:`），内部编号不是持久身份 |
 | 诊断解释 | `wang explain CODE` | 注册码的严重度、摘要、修复建议；未注册码明确报告 |
 | 单文档符号查询 | stdin + `wang editor --offset N [--rename NAME]` | UTF-16 偏移；只验证候选名，不写文件 |
 | 语义重命名计划 | `wang refactor find-usages ...`、`rename ...`、`rename-patch ... --multi-file` | `wang-refactor-*/1`；先校验快照摘要，只读计划/补丁，不写源码 |

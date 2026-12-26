@@ -262,8 +262,8 @@ static slot_t px_rt_gpus(void) {
 
 static slot_t px_rt_info(void) {
     slot_t m = (slot_t)wang_map_new();
-    px_json_set(m, "version", px_string("1.0.2"));
-    px_json_set(m, "language", px_string("wang/1.0.2"));
+    px_json_set(m, "version", px_string("1.0.3"));
+    px_json_set(m, "language", px_string("wang/1.0.3"));
     px_json_set(m, "platform", px_rt_platform());
     px_json_set(m, "cpu", px_rt_cpu());
     px_json_set(m, "memory", px_rt_memory());
@@ -326,7 +326,7 @@ slot_t wang_posix_os(int64_t op, slot_t a, slot_t b, slot_t c) {
             return t_sys_ok(0);
         }
         case T_SYS_OS_EXIT: exit((int)a);
-        case 210: return px_string("1.0.2");
+        case 210: return px_string("1.0.3");
         case 211: return px_rt_platform();
         case 212: return px_rt_cpu();
         case 213: return px_rt_memory();

@@ -2703,6 +2703,22 @@ pub fn call_builtin<H: Host>(
         return apply_assertion(vm, failure, &args, None, module, span);
     }
     match name {
+        "Option.IsSome" | "Option.IsNone" => {
+            let value = arg(&args, 0, module, span)?;
+            let Some(variant) = value.inline_variant() else {
+                return Err(err(module, span, format!("`{name}` expects an Option operand")));
+            };
+            let is_some = variant == InlineVariant::Some;
+            Ok(Value::Bool(if name == "Option.IsSome" { is_some } else { !is_some }))
+        }
+        "Option.UnwrapOr" => {
+            let option = arg(&args, 0, module, span)?;
+            let fallback = arg(&args, 1, module, span)?;
+            match option.inline_variant() {
+                Some(InlineVariant::Some) => Ok(option.inline_payload().unwrap_or(fallback)),
+                _ => Ok(fallback),
+            }
+        }
         "Result.IsOk" | "Result.IsErr" => {
             let value = arg(&args, 0, module, span)?;
             let Some(variant) = value.inline_variant() else {

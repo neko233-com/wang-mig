@@ -37,6 +37,11 @@ const SECTION_POLICY: u8 = 10;
 const SECTION_PROFILE: u8 = 11;
 /// 可选静态文件路径清单段（构建期字面量/常量拼接的 `Fs` 路径，宿主安装前预检）。
 const SECTION_STATIC_PATHS: u8 = 12;
+/// 可选持久 schema/字段身份段（检查期显式标注的 `@WangSchema`/`@WangRecord`）。
+const SECTION_IDENTITY: u8 = 13;
+const MAX_SCHEMA_IDENTITIES: usize = 4096;
+const MAX_SCHEMA_FIELDS: usize = 4096;
+const MAX_IDENTITY_TEXT_BYTES: usize = 4096;
 /// profile 名上限（字节）。
 const MAX_PROFILE_NAME_BYTES: usize = 256;
 /// 静态路径条数上限与单条字节上限。
@@ -69,6 +74,7 @@ pub enum Lib2Error {
     InvalidPolicy(String),
     InvalidProfile(String),
     InvalidStaticPaths(String),
+    InvalidSchemaIdentities(String),
 }
 
 impl From<WireError> for Lib2Error {
@@ -101,6 +107,223 @@ impl std::fmt::Display for Lib2Error {
 
 impl std::error::Error for Lib2Error {}
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WbcSchemaFieldIdentity {
+    pub field_id: String,
+    pub declared_id: u32,
+    pub name: Option<String>,
+    pub ty: Option<String>,
+    pub wire: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WbcSchemaIdentity {
+    pub schema_id: String,
+    pub package_namespace: String,
+    pub module: String,
+    pub kind: String,
+    pub declared_id: String,
+    pub version: u32,
+    pub class: String,
+    pub fields: Vec<WbcSchemaFieldIdentity>,
+    pub reserved: Vec<WbcSchemaFieldIdentity>,
+}
+
+fn valid_identity_hex_id(id: &str, prefix: &str) -> bool {
+    id.len() == prefix.len() + 64
+        && id.starts_with(prefix)
+        && id[prefix.len()..].bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn validate_schema_identity(entry: &WbcSchemaIdentity) -> Result<(), Lib2Error> {
+    let bad = |message: &str| Lib2Error::InvalidSchemaIdentities(message.to_string());
+    if !valid_identity_hex_id(&entry.schema_id, "wsch1:") {
+        return Err(bad("invalid schema id"));
+    }
+    if !crate::hot_schema::valid_id(&entry.package_namespace)
+        || entry.package_namespace.is_empty()
+        || entry.package_namespace.len() > MAX_IDENTITY_TEXT_BYTES
+    {
+        return Err(bad("invalid schema package namespace"));
+    }
+    if !matches!(entry.kind.as_str(), "hot" | "record") {
+        return Err(bad("schema kind must be hot or record"));
+    }
+    if !crate::hot_schema::valid_id(&entry.declared_id)
+        || entry.declared_id.is_empty()
+        || entry.declared_id.len() > MAX_IDENTITY_TEXT_BYTES
+    {
+        return Err(bad("invalid declared schema id"));
+    }
+    if entry.version == 0 {
+        return Err(bad("schema version must be positive"));
+    }
+    if entry.class.is_empty()
+        || entry.module.is_empty()
+        || entry.class.len() > MAX_IDENTITY_TEXT_BYTES
+        || entry.module.len() > MAX_IDENTITY_TEXT_BYTES
+    {
+        return Err(bad("schema class or module is invalid"));
+    }
+    if entry.fields.len() > MAX_SCHEMA_FIELDS || entry.reserved.len() > MAX_SCHEMA_FIELDS {
+        return Err(bad("schema field count exceeds limit"));
+    }
+    for (list, active) in [(&entry.fields, true), (&entry.reserved, false)] {
+        let mut prior_id = 0u32;
+        for field in list {
+            if field.declared_id == 0 || field.declared_id <= prior_id {
+                return Err(bad("schema field ids must be positive and strictly increasing"));
+            }
+            prior_id = field.declared_id;
+            if !valid_identity_hex_id(&field.field_id, "wfld1:") {
+                return Err(bad("invalid field id"));
+            }
+            if active {
+                if field.name.as_deref().is_none_or(|v| v.is_empty() || v.len() > MAX_IDENTITY_TEXT_BYTES)
+                    || field.ty.as_deref().is_none_or(|v| v.is_empty() || v.len() > MAX_IDENTITY_TEXT_BYTES)
+                    || field.wire.is_some()
+                {
+                    return Err(bad("active schema field requires name and type only"));
+                }
+            } else if field.name.is_some()
+                || field.ty.is_some()
+                || field
+                    .wire
+                    .as_deref()
+                    .is_some_and(|v| v.is_empty() || v.len() > MAX_IDENTITY_TEXT_BYTES)
+            {
+                return Err(bad("reserved schema field accepts only optional wire type"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_schema_identities(entries: &[WbcSchemaIdentity]) -> Result<(), Lib2Error> {
+    if entries.len() > MAX_SCHEMA_IDENTITIES {
+        return Err(Lib2Error::InvalidSchemaIdentities(format!(
+            "schema identity count {} exceeds limit {MAX_SCHEMA_IDENTITIES}",
+            entries.len()
+        )));
+    }
+    let mut prior: Option<&str> = None;
+    for entry in entries {
+        validate_schema_identity(entry)?;
+        if prior.is_some_and(|previous| previous >= entry.schema_id.as_str()) {
+            return Err(Lib2Error::InvalidSchemaIdentities(
+                "schema identities must be unique and sorted by schema_id".into(),
+            ));
+        }
+        prior = Some(entry.schema_id.as_str());
+    }
+    Ok(())
+}
+
+fn encode_schema_field(w: &mut Writer, field: &WbcSchemaFieldIdentity) -> Result<(), Lib2Error> {
+    w.str(&field.field_id);
+    w.u32(field.declared_id);
+    for value in [&field.name, &field.ty, &field.wire] {
+        match value {
+            Some(text) => {
+                w.u8(1);
+                w.str(text);
+            }
+            None => w.u8(0),
+        }
+    }
+    Ok(())
+}
+
+fn decode_schema_field(r: &mut Reader) -> Result<WbcSchemaFieldIdentity, Lib2Error> {
+    let field_id = r.str()?;
+    let declared_id = r.u32()?;
+    let mut optional = || -> Result<Option<String>, Lib2Error> {
+        match r.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(r.str()?)),
+            _ => Err(Lib2Error::InvalidSchemaIdentities(
+                "invalid optional schema field text marker".into(),
+            )),
+        }
+    };
+    let name = optional()?;
+    let ty = optional()?;
+    let wire = optional()?;
+    Ok(WbcSchemaFieldIdentity {
+        field_id,
+        declared_id,
+        name,
+        ty,
+        wire,
+    })
+}
+
+impl WbcSchemaIdentity {
+    pub fn encode(&self) -> Result<Vec<u8>, Lib2Error> {
+        validate_schema_identity(self)?;
+        let mut w = Writer::new();
+        w.str(&self.schema_id);
+        w.str(&self.package_namespace);
+        w.str(&self.module);
+        w.str(&self.kind);
+        w.str(&self.declared_id);
+        w.u32(self.version);
+        w.str(&self.class);
+        w.u32(self.fields.len() as u32);
+        for field in &self.fields {
+            encode_schema_field(&mut w, field)?;
+        }
+        w.u32(self.reserved.len() as u32);
+        for field in &self.reserved {
+            encode_schema_field(&mut w, field)?;
+        }
+        Ok(w.buf)
+    }
+
+    pub fn decode(r: &mut Reader) -> Result<Self, Lib2Error> {
+        let schema_id = r.str()?;
+        let package_namespace = r.str()?;
+        let module = r.str()?;
+        let kind = r.str()?;
+        let declared_id = r.str()?;
+        let version = r.u32()?;
+        let class = r.str()?;
+        let fields_len = r.u32()? as usize;
+        if fields_len > MAX_SCHEMA_FIELDS {
+            return Err(Lib2Error::InvalidSchemaIdentities(
+                "schema field count exceeds limit".into(),
+            ));
+        }
+        let mut fields = Vec::with_capacity(fields_len.min(64));
+        for _ in 0..fields_len {
+            fields.push(decode_schema_field(r)?);
+        }
+        let reserved_len = r.u32()? as usize;
+        if reserved_len > MAX_SCHEMA_FIELDS {
+            return Err(Lib2Error::InvalidSchemaIdentities(
+                "schema reserved field count exceeds limit".into(),
+            ));
+        }
+        let mut reserved = Vec::with_capacity(reserved_len.min(64));
+        for _ in 0..reserved_len {
+            reserved.push(decode_schema_field(r)?);
+        }
+        let entry = Self {
+            schema_id,
+            package_namespace,
+            module,
+            kind,
+            declared_id,
+            version,
+            class,
+            fields,
+            reserved,
+        };
+        validate_schema_identity(&entry)?;
+        Ok(entry)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lib2Image {
     pub target: ArchiveTarget,
@@ -121,6 +344,8 @@ pub struct Lib2Image {
     pub selected_profile: Option<String>,
     /// 构建期可静态判定的 `Fs` 路径字面量清单（排序去重）；宿主可在安装前预检。
     pub static_paths: Vec<String>,
+    /// 包限定持久 schema/字段身份（按 schema_id 排序）；从显式标注构建，空表示没有可发布身份。
+    pub schema_identities: Vec<WbcSchemaIdentity>,
 }
 
 impl Lib2Image {
@@ -155,6 +380,7 @@ impl Lib2Image {
             policy: None,
             selected_profile: None,
             static_paths: Vec::new(),
+            schema_identities: Vec::new(),
         })
     }
 
@@ -266,6 +492,16 @@ impl Lib2Image {
             }
             sections.push((SECTION_STATIC_PATHS, payload.buf));
         }
+        if !self.schema_identities.is_empty() {
+            validate_schema_identities(&self.schema_identities)?;
+            let mut payload = Writer::new();
+            payload.u32(self.schema_identities.len() as u32);
+            for entry in &self.schema_identities {
+                let bytes = entry.encode()?;
+                payload.bytes(&bytes);
+            }
+            sections.push((SECTION_IDENTITY, payload.buf));
+        }
 
         let mut out = Vec::new();
         out.extend_from_slice(WBC_MAGIC);
@@ -328,7 +564,8 @@ impl Lib2Image {
         let mut policy_bytes: Option<Vec<u8>> = None;
         let mut profile_bytes: Option<Vec<u8>> = None;
         let mut static_paths_bytes: Option<Vec<u8>> = None;
-        let mut seen = [false; 13];
+        let mut identity_bytes: Option<Vec<u8>> = None;
+        let mut seen = [false; 14];
         while r.remaining() > 0 {
             let id = r.u8()?;
             if id == 0 || id as usize >= seen.len() {
@@ -357,6 +594,7 @@ impl Lib2Image {
                 SECTION_POLICY => policy_bytes = Some(payload.to_vec()),
                 SECTION_PROFILE => profile_bytes = Some(payload.to_vec()),
                 SECTION_STATIC_PATHS => static_paths_bytes = Some(payload.to_vec()),
+                SECTION_IDENTITY => identity_bytes = Some(payload.to_vec()),
                 // 可选段：assets 未识别时跳过，不参与校验。
                 SECTION_ASSETS => {}
                 _ => return Err(Lib2Error::UnknownSection(id)),
@@ -446,6 +684,33 @@ impl Lib2Image {
             }
             Self::validate_static_paths(&paths)?;
             lib.static_paths = paths;
+        }
+        if let Some(bytes) = identity_bytes {
+            let mut ir = Reader::new(&bytes);
+            let count = ir.u32()? as usize;
+            if count > MAX_SCHEMA_IDENTITIES {
+                return Err(Lib2Error::InvalidSchemaIdentities(format!(
+                    "schema identity count {count} exceeds limit {MAX_SCHEMA_IDENTITIES}"
+                )));
+            }
+            let mut entries = Vec::with_capacity(count.min(64));
+            for _ in 0..count {
+                let mut er = Reader::new(ir.bytes()?);
+                let entry = WbcSchemaIdentity::decode(&mut er)?;
+                if er.remaining() != 0 {
+                    return Err(Lib2Error::InvalidSchemaIdentities(
+                        "trailing schema identity bytes".into(),
+                    ));
+                }
+                entries.push(entry);
+            }
+            if ir.remaining() != 0 {
+                return Err(Lib2Error::InvalidSchemaIdentities(
+                    "trailing schema identity section bytes".into(),
+                ));
+            }
+            validate_schema_identities(&entries)?;
+            lib.schema_identities = entries;
         }
         Ok(lib)
     }
@@ -665,6 +930,58 @@ mod tests {
         let mut too_many = sample();
         too_many.static_paths = (0..=MAX_STATIC_PATHS).map(|i| format!("p{i}")).collect();
         assert!(matches!(too_many.encode(), Err(Lib2Error::InvalidStaticPaths(_))));
+    }
+
+    #[test]
+    fn identity_section_roundtrips_and_rejects_invalid_entries() {
+        let schema_id = format!("wsch1:{:064x}", 1u8);
+        let field_id = format!("wfld1:{:064x}", 2u8);
+        let entry = WbcSchemaIdentity {
+            schema_id: schema_id.clone(),
+            package_namespace: "test.app".into(),
+            module: "src/main.wang".into(),
+            kind: "hot".into(),
+            declared_id: "game.room".into(),
+            version: 2,
+            class: "Room".into(),
+            fields: vec![WbcSchemaFieldIdentity {
+                field_id: field_id.clone(),
+                declared_id: 1,
+                name: Some("hp".into()),
+                ty: Some("int".into()),
+                wire: None,
+            }],
+            reserved: vec![WbcSchemaFieldIdentity {
+                field_id: format!("wfld1:{:064x}", 3u8),
+                declared_id: 2,
+                name: None,
+                ty: None,
+                wire: Some("int64".into()),
+            }],
+        };
+        let mut lib = sample();
+        lib.schema_identities = vec![entry.clone()];
+        let bytes = lib.encode().unwrap();
+        let decoded = Lib2Image::decode(&bytes).unwrap();
+        assert_eq!(decoded.schema_identities, vec![entry.clone()]);
+
+        let mut invalid_kind = entry.clone();
+        invalid_kind.kind = "other".into();
+        let mut bad = sample();
+        bad.schema_identities = vec![invalid_kind];
+        assert!(matches!(bad.encode(), Err(Lib2Error::InvalidSchemaIdentities(_))));
+
+        let mut invalid_field = entry.clone();
+        invalid_field.fields[0].field_id = "wfld1:short".into();
+        let mut bad = sample();
+        bad.schema_identities = vec![invalid_field];
+        assert!(matches!(bad.encode(), Err(Lib2Error::InvalidSchemaIdentities(_))));
+
+        let mut unsorted = entry.clone();
+        unsorted.schema_id = format!("wsch1:{:064x}", 9u8);
+        let mut bad = sample();
+        bad.schema_identities = vec![unsorted, entry];
+        assert!(matches!(bad.encode(), Err(Lib2Error::InvalidSchemaIdentities(_))));
     }
 
     #[test]

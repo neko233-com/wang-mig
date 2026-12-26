@@ -17,7 +17,9 @@ use crate::hybrid::abi::{
     STRING_TYPE_HANDLE,
 };
 use crate::hybrid::bytecode::CodeUnit;
-use crate::hybrid::container::{Lib2Error, Lib2Image};
+use crate::hybrid::container::{
+    Lib2Error, Lib2Image, WbcSchemaFieldIdentity, WbcSchemaIdentity,
+};
 use crate::hybrid::image::{
     compute_struct_layout, layout_hash, CodeRef, ExportEntry, ExportKind, FieldDef,
     FieldLayoutInput, MethodDef, MethodFlags, TypeDef, TypeKind, TypeLayout, TypeRef, WangImage,
@@ -386,6 +388,77 @@ fn logical_module_path(build: &Build, module: &crate::checker::CheckedModule) ->
     .or_else(|| raw.file_name().map(PathBuf::from))
     .unwrap_or_else(|| raw.to_path_buf());
     relative.to_string_lossy().replace('\\', "/")
+}
+
+/// Collect checked schema/field identities that have an author-declared
+/// package namespace. Builds without a readable manifest or stable_id simply
+/// omit persistent metadata; archive encoding never invents an identity.
+fn collect_wbc_schema_identities(build: &Build) -> Vec<WbcSchemaIdentity> {
+    let project = build.program.as_ref();
+    let mut namespaces: HashMap<PathBuf, Option<String>> = HashMap::new();
+    let mut defs: Vec<_> = project
+        .structs
+        .values()
+        .filter(|def| !def.is_value && def.type_params.is_empty() && def.generic_instance.is_none())
+        .collect();
+    defs.sort_by_key(|def| (def.module, def.span.start));
+    let mut entries = Vec::new();
+    for def in defs {
+        let module = &project.modules[def.module];
+        let namespace = namespaces
+            .entry(module.package_root.clone())
+            .or_insert_with(|| {
+                crate::manifest::Manifest::load(&module.package_root)
+                    .ok()
+                    .and_then(|manifest| manifest.package.stable_id)
+                    .filter(|id| crate::hot_schema::valid_id(id))
+            })
+            .clone();
+        let Some(namespace) = namespace else { continue };
+        let Ok(module_path) = crate::stable_symbols::module_path(module) else { continue };
+        for (kind, parsed) in [
+            ("hot", crate::hot_schema::read(def)),
+            ("record", crate::hot_schema::read_record(def)),
+        ] {
+            let Ok(Some(schema)) = parsed else { continue };
+            let schema_id = crate::stable_symbols::schema_identity_id(&namespace, kind, schema.id);
+            let fields = schema
+                .fields
+                .iter()
+                .map(|(id, field)| WbcSchemaFieldIdentity {
+                    field_id: crate::stable_symbols::field_identity_id(&schema_id, *id),
+                    declared_id: *id,
+                    name: Some(field.name.to_string()),
+                    ty: Some(field.ty.to_string()),
+                    wire: None,
+                })
+                .collect();
+            let reserved = schema
+                .reserved
+                .iter()
+                .map(|id| WbcSchemaFieldIdentity {
+                    field_id: crate::stable_symbols::field_identity_id(&schema_id, *id),
+                    declared_id: *id,
+                    name: None,
+                    ty: None,
+                    wire: schema.pinned_retired.get(id).map(|wire| wire.name().to_string()),
+                })
+                .collect();
+            entries.push(WbcSchemaIdentity {
+                schema_id,
+                package_namespace: namespace.clone(),
+                module: module_path.clone(),
+                kind: kind.to_string(),
+                declared_id: schema.id.to_string(),
+                version: schema.version,
+                class: def.name.clone(),
+                fields,
+                reserved,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.schema_id.cmp(&b.schema_id));
+    entries
 }
 
 pub fn build_lib2(
@@ -1052,6 +1125,7 @@ fn build_lib2_inner(
         .map_err(|e| format!("E_HYBRID_PROGRAM: {e}"))?;
     let mut lib = Lib2Image::new(target, image, code, stackmaps, None, Some(program))
         .map_err(|e: Lib2Error| format!("E_HYBRID_IMAGE: {e}"))?;
+    lib.schema_identities = collect_wbc_schema_identities(build);
     let mut capabilities: Vec<String> = project
         .required_capabilities()
         .chain(project.referenced_capabilities())

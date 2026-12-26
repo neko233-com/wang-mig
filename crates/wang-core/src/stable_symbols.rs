@@ -42,6 +42,37 @@ pub struct StableSymbol {
     pub name: String,
 }
 
+#[derive(Serialize)]
+pub struct StableSchemaField {
+    pub field_id: String,
+    pub declared_id: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct StableSchema {
+    pub schema_id: String,
+    pub package: PackageIdentity,
+    pub module: String,
+    pub kind: &'static str,
+    pub declared_id: String,
+    pub version: u32,
+    pub class: String,
+    pub fields: Vec<StableSchemaField>,
+    pub reserved: Vec<StableSchemaField>,
+}
+
+#[derive(Serialize)]
+pub struct StableIdentities {
+    pub symbols: Vec<StableSymbol>,
+    pub schemas: Vec<StableSchema>,
+}
+
 /// Hash length-prefixed UTF-8 parts rather than names joined by delimiters.
 /// Domain byte strings and field order are the durable format.
 fn identity(domain: &[u8], prefix: &str, parts: &[&str]) -> String {
@@ -54,7 +85,7 @@ fn identity(domain: &[u8], prefix: &str, parts: &[&str]) -> String {
     format!("{prefix}{}", hex::encode(hash.finalize()))
 }
 
-fn module_path(module: &CheckedModule) -> Result<String, String> {
+pub(crate) fn module_path(module: &CheckedModule) -> Result<String, String> {
     let relative = module
         .source
         .path
@@ -260,6 +291,22 @@ fn annotation<'a>(decl: &Decl<'a>) -> Result<Option<(&'a str, Span)>, (Span, Str
     }
 }
 
+pub(crate) fn schema_identity_id(namespace: &str, kind: &str, declared: &str) -> String {
+    identity(
+        b"WANG-SCHEMA\x01",
+        "wsch1:",
+        &[namespace, kind, declared],
+    )
+}
+
+pub(crate) fn field_identity_id(schema_id: &str, declared: u32) -> String {
+    identity(
+        b"WANG-FIELD\x01",
+        "wfld1:",
+        &[schema_id, &declared.to_string()],
+    )
+}
+
 /// Shape validation for `@WangSymbol` declarations that ordinary
 /// `wang check` can enforce without package lock provenance.
 pub(crate) fn annotation_shape_diagnostics(project: &CheckedProject) -> Vec<Diagnostic> {
@@ -287,6 +334,28 @@ pub fn query(
 ) -> Result<Vec<StableSymbol>, Vec<Diagnostic>> {
     let source = check_source(project, profile)?;
     collect(&source)
+}
+
+/// All explicitly opted-in public symbols plus durable schema and field
+/// identities. Schema IDs are scoped by author namespace and remain stable
+/// across package versions, class renames and field reordering; field IDs
+/// additionally bind the declared numeric field ID so deleted IDs cannot be
+/// silently reused under a new name.
+pub fn query_identities(
+    project: &Project,
+    profile: Option<&str>,
+) -> Result<StableIdentities, Vec<Diagnostic>> {
+    let source = check_source(project, profile)?;
+    let symbols = collect_checked(
+        &source.build.program,
+        |module| source.location(module),
+        |_, _| {},
+    )?;
+    let schemas = collect_schemas_checked(
+        &source.build.program,
+        |module| source.location(module),
+    )?;
+    Ok(StableIdentities { symbols, schemas })
 }
 
 pub(crate) struct IdentitySource {
@@ -454,6 +523,120 @@ fn collect_checked<'a>(
     }
     if errors.is_empty() {
         Ok(identifiers.into_values().collect())
+    } else {
+        Err(errors)
+    }
+}
+
+
+fn collect_schemas_checked(
+    checked: &CheckedProject,
+    location: impl Fn(&CheckedModule) -> Result<(PackageIdentity, String), String>,
+) -> Result<Vec<StableSchema>, Vec<Diagnostic>> {
+    let mut defs: Vec<_> = checked
+        .structs
+        .values()
+        .filter(|def| !def.is_value && def.type_params.is_empty() && def.generic_instance.is_none())
+        .collect();
+    defs.sort_by_key(|def| (def.module, def.span.start));
+    let mut locations = HashMap::new();
+    let mut schemas: BTreeMap<String, StableSchema> = BTreeMap::new();
+    let mut errors = Vec::new();
+    for def in defs {
+        for (kind, parsed) in [
+            ("hot", crate::hot_schema::read(def)),
+            ("record", crate::hot_schema::read_record(def)),
+        ] {
+            let schema = match parsed {
+                Ok(Some(schema)) => schema,
+                Ok(None) => continue,
+                Err((span, reason)) => {
+                    errors.push(Diagnostic::error_code(
+                        Some(checked.modules[def.module].source.clone()),
+                        span,
+                        INVALID,
+                        reason,
+                    ));
+                    continue;
+                }
+            };
+            let resolved = locations
+                .entry(def.module)
+                .or_insert_with(|| location(&checked.modules[def.module]));
+            let (pkg, relative) = match resolved {
+                Ok(value) => value.clone(),
+                Err(reason) => {
+                    let span = def
+                        .annotations
+                        .iter()
+                        .find(|a| a.name == if kind == "hot" { "WangSchema" } else { "WangRecord" })
+                        .map(|a| a.span)
+                        .unwrap_or(def.span);
+                    errors.push(Diagnostic::error_code(
+                        Some(checked.modules[def.module].source.clone()),
+                        span,
+                        INVALID,
+                        reason.clone(),
+                    ));
+                    continue;
+                }
+            };
+            let schema_id = schema_identity_id(&pkg.namespace, kind, schema.id);
+            let field_id = |id: u32| field_identity_id(&schema_id, id);
+            let fields = schema
+                .fields
+                .iter()
+                .map(|(id, field)| StableSchemaField {
+                    field_id: field_id(*id),
+                    declared_id: *id,
+                    name: Some(field.name.to_string()),
+                    ty: Some(field.ty.to_string()),
+                    wire: None,
+                })
+                .collect();
+            let reserved = schema
+                .reserved
+                .iter()
+                .map(|id| StableSchemaField {
+                    field_id: field_id(*id),
+                    declared_id: *id,
+                    name: None,
+                    ty: None,
+                    wire: schema
+                        .pinned_retired
+                        .get(id)
+                        .map(|wire| wire.name().to_string()),
+                })
+                .collect();
+            let entry = StableSchema {
+                schema_id: schema_id.clone(),
+                package: pkg,
+                module: relative,
+                kind,
+                declared_id: schema.id.to_string(),
+                version: schema.version,
+                class: def.name.clone(),
+                fields,
+                reserved,
+            };
+            if schemas.insert(schema_id, entry).is_some() {
+                let span = def
+                    .annotations
+                    .iter()
+                    .find(|a| a.name == if kind == "hot" { "WangSchema" } else { "WangRecord" })
+                    .map(|a| a.span)
+                    .unwrap_or(def.span);
+                errors.push(Diagnostic::error_code(
+                    Some(checked.modules[def.module].source.clone()),
+                    span,
+                    INVALID,
+                    "stable schema identity collision".to_string(),
+                ));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(schemas.into_values().collect())
     } else {
         Err(errors)
     }

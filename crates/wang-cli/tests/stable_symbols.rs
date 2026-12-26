@@ -447,3 +447,121 @@ fn marked_ids_require_public_unambiguous_source_declarations() {
         "conflicting checked package owners",
     );
 }
+
+#[test]
+fn schema_and_field_identity_is_package_scoped_and_stable_across_versions() {
+    let scratch = root("schema-identity");
+    let manifest = |namespace: &str, version: &str| {
+        format!(
+            "[package]\nname = \"app\"\nstable_id = \"{namespace}\"\nversion = \"{version}\"\nentry = \"src/main.wang\"\n"
+        )
+    };
+    let query = |namespace: &str, version: &str, source: &str| {
+        write(&scratch.join("wang.toml"), &manifest(namespace, version));
+        write(&scratch.join("src/main.wang"), source);
+        stable(&scratch, &scratch.join("home"))
+    };
+
+    let v1 = query(
+        "test.app",
+        "1.0.0",
+        r#"
+@WangSchema(id = "game.room", version = 1)
+class Room {
+    @WangField(id = 1) health: int;
+    @WangField(id = 2) retired: int;
+}
+@WangRecord(id = "game.save", version = 1)
+class Save {
+    @WangField(id = 1) health: int;
+}
+fn main() {}
+"#,
+    );
+    let schemas = v1["schemas"].as_array().unwrap();
+    assert_eq!(schemas.len(), 2, "{v1}");
+    let find_schema = |doc: &Value, kind: &str, declared: &str| {
+        doc["schemas"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["kind"] == kind && s["declared_id"] == declared)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing {kind} schema {declared}: {doc}"))
+    };
+    let room_v1 = find_schema(&v1, "hot", "game.room");
+    assert_eq!(room_v1["version"], 1);
+    assert_eq!(room_v1["class"], "Room");
+    assert_eq!(room_v1["package"]["namespace"], "test.app");
+    let room_id = room_v1["schema_id"].as_str().unwrap().to_string();
+    assert!(room_id.starts_with("wsch1:"), "{room_id}");
+    let save_v1 = find_schema(&v1, "record", "game.save");
+    let save_id = save_v1["schema_id"].as_str().unwrap().to_string();
+    assert_ne!(room_id, save_id);
+    let field_v1 = |schema: &Value, id: u64| {
+        schema["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(schema["reserved"].as_array().unwrap())
+            .find(|f| f["declared_id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing field id {id}: {schema}"))
+    };
+    let health_v1 = field_v1(&room_v1, 1);
+    let health_id = health_v1["field_id"].as_str().unwrap().to_string();
+    assert!(health_id.starts_with("wfld1:"), "{health_id}");
+    let retired_v1 = field_v1(&room_v1, 2);
+    let retired_id = retired_v1["field_id"].as_str().unwrap().to_string();
+    assert_ne!(health_id, retired_id);
+
+    let v2 = query(
+        "test.app",
+        "2.0.0",
+        r#"
+@WangSchema(id = "game.room", version = 2)
+@WangReservedField(id = 2)
+class RenamedRoom {
+    @WangField(id = 3) label: string;
+    @WangField(id = 1) hp: int;
+}
+@WangRecord(id = "game.save", version = 2)
+@WangReservedField(id = 2, wire = "int64")
+class RenamedSave {
+    @WangField(id = 1) hp: int;
+}
+fn main() {}
+"#,
+    );
+    let room_v2 = find_schema(&v2, "hot", "game.room");
+    assert_eq!(room_v2["schema_id"], room_id.as_str(), "{v2}");
+    assert_eq!(room_v2["version"], 2);
+    assert_eq!(room_v2["class"], "RenamedRoom");
+    assert_eq!(field_v1(&room_v2, 1)["field_id"], health_id.as_str());
+    assert_eq!(field_v1(&room_v2, 1)["name"], "hp");
+    assert_eq!(field_v1(&room_v2, 2)["field_id"], retired_id.as_str());
+    let label = field_v1(&room_v2, 3);
+    assert!(label["field_id"].as_str().unwrap().starts_with("wfld1:"));
+    assert_ne!(label["field_id"], health_id.as_str());
+    let save_v2 = find_schema(&v2, "record", "game.save");
+    assert_eq!(save_v2["schema_id"], save_id.as_str());
+    assert_eq!(field_v1(&save_v2, 2)["wire"], "int64");
+
+    let other = query(
+        "test.other",
+        "2.0.0",
+        r#"
+@WangSchema(id = "game.room", version = 2)
+class RenamedRoom {
+    @WangField(id = 1) hp: int;
+}
+fn main() {}
+"#,
+    );
+    let other_room = find_schema(&other, "hot", "game.room");
+    assert_ne!(other_room["schema_id"], room_id.as_str());
+    assert_ne!(
+        field_v1(&other_room, 1)["field_id"],
+        health_id.as_str()
+    );
+}

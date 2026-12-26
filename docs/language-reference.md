@@ -1,6 +1,6 @@
 # Wang 语言参考手册
 
-> **语言版本：1.0.2**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对；发布变化见 [CHANGELOG.md](../CHANGELOG.md) 与 `wang changelog`。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
+> **语言版本：1.0.3**，与 [workspace 版本](../Cargo.toml)一致，可用 `wang version` 核对；发布变化见 [CHANGELOG.md](../CHANGELOG.md) 与 `wang changelog`。业务包版本、注解元数据与宿主 ABI 独立编号。版本号不等于所有后端均已验收；见[稳定性计划](../PLAN.md)和[缺口清单](roadmap.md)。
 >
 > 状态口径：`[implemented]` 表示解析、检查、解释执行链路已通并有源码/实机依据；`[partial]` 表示链路部分打通、存在已知缺陷；`[planned]` 表示仅为规划，当前不能编译运行。
 > 状态时间锚点：**截至 2026-12-06 21:25 构建实测**。源码正在并行推进，每条状态后附可复跑的探测命令；不要把当前状态读成永久结论，也不写"稳定 / 生产可用"。
@@ -891,6 +891,24 @@ fn label(value: Option<bool>) -> string {
 普通同步的 `Option<float32>` / `Option<float64>` 也可传递采样值；例如物理查询没有采样时返回 `None`，采样结果为零、负零或 NaN 时返回 `Some`。它们分别复用已有 32 位载荷加标签、64 位载荷加独立标签的内部载体，匹配后恢复原宽度和受支持的位表示，不改变 `Math.Float32ToBits` / `Math.Float64ToBits` 的现行 NaN 规范化。两个 `None` 相等，`None` 与 `Some` 不相等；两个 `Some` 按已有浮点相等规则比较（正负零相等，NaN 与自身不相等）。需要明确宽度时，用类型上下文或先生成已标注宽度的浮点值。此切片不拓宽 `Result`、存储、引用权限、泛型擦除、任务或外部 ABI。
 
 唯一引用切片是 `Weak<int64>.Upgrade()` 返回的 `Option<rc<int64>>`，存活与过期必须用 `Some` / `None` 区分；不能恢复为裸句柄。它在 Windows x64 的私有调用槽内复用一次保留的 Rc 句柄，缺失另用空槽，不新增包装分配。它仅用于不可变局部和可证明的直接同步函数；不支持用户构造 `Some`、比较或动态/宿主/跨线程边界。
+
+普通同步标量 `Option<P>`（`bool`、定宽有/无符号整数、`float32`/`float64`）现提供不分配堆对象的组合子：
+
+```wang
+let present: Option<int32> = Option.Some(41);
+let mapped = Option.Map(present, double);   // fn double(v: int32) -> int32
+let kept = Option.AndThen(mapped, halve);   // fn halve(v: int32) -> Option<int32>
+let value = Option.UnwrapOr(kept, 0);
+let fallback = Option.OrElse(Option.None(), default_option); // fn default_option() -> Option<int32>
+```
+
+- `Option.IsSome(value)` / `Option.IsNone(value)` 返回 `bool`，不调用回调。
+- `Option.UnwrapOr(value, fallback)` 在 `Some` 时返回标量载荷，否则返回同型回退值；回退表达式仅在不取载荷时求值。
+- `Option.Map(value, callback)` 仅在 `Some` 时调用一个具名同步函数引用，把标量载荷映射为另一种受支持标量并返回同输出载荷的 `Option`；`None` 不调用回调。
+- `Option.AndThen(value, callback)` 仅在 `Some` 时调用一个具名函数引用，回调返回新的标量 `Option`，`None` 原样短路。
+- `Option.OrElse(value, callback)` 在 `Some` 时原样返回可选值；`None` 时才调用无参具名函数引用以产生同布局 `Option`。
+
+回调只接受具名同步函数引用，不接受匿名闭包或动态函数值；载荷仍限制为受支持标量，不接受 `string`、`bytes`、容器、引用、泛型或任务载荷。组合子在 VM、WBC 与 native AOT 走同一份受检 IR，不增加堆包装；非法操作数、错误参数个数、非 `Option` 回调返回或布局不一致在检查期拒绝。见[组合子回归](../tests/OptionCombinators.test.wang)与[检查期正反例](../crates/wang-core/tests/option_combinators.rs)。
 
 ### 7.9 可恢复的标量结果 `Result<Ok, Err>` [partial]
 

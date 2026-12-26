@@ -1,0 +1,144 @@
+// Option 组合子契约：IsSome/IsNone/UnwrapOr 与 Map/AndThen/OrElse。
+// 回调只接受具名同步函数引用；None 路径不调用 Map/AndThen 回调。
+var calls: int32 = 0;
+
+fn inc(value: int32) -> int32 {
+    calls = calls * 10 + 1;
+    return value + 1;
+}
+
+fn halve(value: int32) -> Option<int32> {
+    calls = calls * 10 + 2;
+    if (value % 2 == 0) {
+        return Option.Some(value / 2);
+    }
+    return Option.None();
+}
+
+fn odd(value: int32) -> Option<bool> {
+    calls = calls * 10 + 3;
+    return Option.Some(value % 2 == 1);
+}
+
+fn fallback() -> Option<int32> {
+    calls = calls * 10 + 4;
+    return Option.Some(77);
+}
+
+fn widen(value: int8) -> int32 {
+    return (value as int32) + 1;
+}
+
+fn half_float(value: float64) -> float64 {
+    return value / 2.0;
+}
+
+fn wide_from(value: int32) -> Option<int64> {
+    if (value > 0) {
+        return Option.Some(10000000000 + (value as int64));
+    }
+    return Option.None();
+}
+
+fn default_wide() -> Option<int64> {
+    return Option.Some(9000000000);
+}
+
+@Test
+fn predicates_and_fallback_preserve_scalar_payloads() {
+    let present: Option<int32> = Option.Some(41);
+    let absent: Option<int32> = Option.None();
+    Assert(Option.IsSome(present));
+    Assert(!Option.IsNone(present));
+    AssertEq(Option.UnwrapOr(present, 0), 41);
+    Assert(!Option.IsSome(absent));
+    Assert(Option.IsNone(absent));
+    AssertEq(Option.UnwrapOr(absent, 99), 99);
+
+    let flag: Option<bool> = Option.Some(false);
+    Assert(Option.IsSome(flag));
+    AssertEq(Option.UnwrapOr(flag, true), false);
+    let wide: Option<int64> = Option.Some(10000000000);
+    AssertEq(Option.UnwrapOr(wide, 0), 10000000000);
+    Assert(Option.IsSome(Option.Some(0.25)));
+    let absent_float: Option<float64> = Option.None();
+    AssertEq(Option.UnwrapOr(absent_float, 0.5), 0.5);
+}
+
+@Test
+fn map_calls_only_for_some_and_changes_payload_type() {
+    calls = 0;
+    let present: Option<int32> = Option.Some(4);
+    let mapped = Option.Map(present, inc);
+    AssertEq(Option.UnwrapOr(mapped, 0), 5);
+    AssertEq(calls, 1);
+
+    calls = 0;
+    let absent: Option<int32> = Option.None();
+    let skipped = Option.Map(absent, inc);
+    Assert(Option.IsNone(skipped));
+    AssertEq(calls, 0);
+
+    let small: Option<int8> = Option.Some(127);
+    let widened = Option.Map(small, widen);
+    AssertEq(Option.UnwrapOr(widened, -1), 128);
+
+    let measured: Option<float64> = Option.Some(3.0);
+    let halved = Option.Map(measured, half_float);
+    AssertEq(Option.UnwrapOr(halved, 0.0), 1.5);
+    let empty: Option<float64> = Option.None();
+    Assert(Option.IsNone(Option.Map(empty, half_float)));
+}
+
+@Test
+fn and_then_short_circuits_none_and_may_change_layout() {
+    calls = 0;
+    let even = Option.AndThen(Option.Some(8), halve);
+    AssertEq(Option.UnwrapOr(even, 0), 4);
+    AssertEq(calls, 2);
+
+    calls = 0;
+    let odd_value = Option.AndThen(Option.Some(9), halve);
+    Assert(Option.IsNone(odd_value));
+    AssertEq(calls, 2);
+
+    calls = 0;
+    let absent: Option<int32> = Option.None();
+    Assert(Option.IsNone(Option.AndThen(absent, halve)));
+    AssertEq(calls, 0);
+
+    let flag = Option.AndThen(Option.Some(7), odd);
+    AssertEq(Option.UnwrapOr(flag, false), true);
+
+    let wide = Option.AndThen(Option.Some(5), wide_from);
+    AssertEq(Option.UnwrapOr(wide, 0), 10000000005);
+    let wide_none = Option.AndThen(Option.Some(-1), wide_from);
+    Assert(Option.IsNone(wide_none));
+}
+
+@Test
+fn or_else_invokes_zero_argument_fallback_only_for_none() {
+    calls = 0;
+    let keep = Option.OrElse(Option.Some(5), fallback);
+    AssertEq(Option.UnwrapOr(keep, 0), 5);
+    AssertEq(calls, 0);
+
+    let recovered: Option<int32> = Option.None();
+    let filled = Option.OrElse(recovered, fallback);
+    AssertEq(Option.UnwrapOr(filled, 0), 77);
+    AssertEq(calls, 4);
+
+    let absent_wide: Option<int64> = Option.None();
+    let wide = Option.OrElse(absent_wide, default_wide);
+    AssertEq(Option.UnwrapOr(wide, 0), 9000000000);
+    let kept_wide: Option<int64> = Option.Some(42);
+    AssertEq(Option.UnwrapOr(Option.OrElse(kept_wide, default_wide), 0), 42);
+}
+
+fn main() {
+    predicates_and_fallback_preserve_scalar_payloads();
+    map_calls_only_for_some_and_changes_payload_type();
+    and_then_short_circuits_none_and_may_change_layout();
+    or_else_invokes_zero_argument_fallback_only_for_none();
+    Io.Println("option combinators passed");
+}

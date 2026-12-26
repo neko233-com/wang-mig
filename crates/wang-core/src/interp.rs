@@ -3983,6 +3983,74 @@ impl<H: Host> Vm<H> {
                 let values = self.eval_args(module, scopes, atomic.operands())?;
                 crate::builtins::call_checked_ordered_atomic(self, atomic.op(), &values, module, span)
             }
+            CallTarget::OptionCombinator { name, input, output, callback_module, callback_name } => {
+                let name = name;
+                let input = input;
+                let output = output;
+                let callback_module = callback_module;
+                let callback_name = callback_name;
+                let [receiver, callback] = plan.arguments() else {
+                    return Err(RuntimeError::new(module, span, "invalid Option combinator operands"));
+                };
+                let value = self.eval(module, scopes, receiver)?;
+                if value.inline_layout() != Some(input) {
+                    return Err(RuntimeError::new(module, span, "Option combinator input layout mismatch"));
+                }
+                let variant = value.inline_variant()
+                    .ok_or_else(|| RuntimeError::new(module, span, "Option combinator expects an Option"))?;
+                let payload = value.inline_payload();
+                let mut invoke = |vm: &mut Self, args: Vec<Value>| -> Result<Value, RuntimeError> {
+                    let callback_value = vm.eval(module, scopes, callback)?;
+                    if !matches!(&callback_value, Value::Fn(f)
+                        if f.module == callback_module && f.name == callback_name)
+                    {
+                        return Err(RuntimeError::new(module, span,
+                            "Option combinator callback must be the checked named function"));
+                    }
+                    vm.call_function(callback_module, callback_name, args, span)
+                };
+                match name {
+                    "Option.Map" => {
+                        if variant != crate::types::InlineVariant::Some {
+                            return Value::sum_value(output, crate::types::InlineVariant::None, None)
+                                .ok_or_else(|| RuntimeError::new(module, span, "Option.Map output layout mismatch"));
+                        }
+                        let Some(payload) = payload else {
+                            return Err(RuntimeError::new(module, span, "Option.Map payload missing"));
+                        };
+                        let mapped = invoke(self, vec![payload.clone()])?;
+                        Value::sum_value(output, crate::types::InlineVariant::Some, Some(&mapped))
+                            .ok_or_else(|| RuntimeError::new(module, span, "Option.Map output layout mismatch"))
+                    }
+                    "Option.AndThen" => {
+                        if variant != crate::types::InlineVariant::Some {
+                            return Value::sum_value(output, crate::types::InlineVariant::None, None)
+                                .ok_or_else(|| RuntimeError::new(module, span, "Option.AndThen output layout mismatch"));
+                        }
+                        let Some(payload) = payload else {
+                            return Err(RuntimeError::new(module, span, "Option.AndThen payload missing"));
+                        };
+                        let mapped = invoke(self, vec![payload.clone()])?;
+                        if mapped.inline_layout() != Some(output) {
+                            return Err(RuntimeError::new(module, span,
+                                "Option.AndThen callback returned the wrong Option layout"));
+                        }
+                        Ok(mapped)
+                    }
+                    "Option.OrElse" => {
+                        if variant == crate::types::InlineVariant::Some {
+                            return Ok(value);
+                        }
+                        let mapped = invoke(self, Vec::new())?;
+                        if mapped.inline_layout() != Some(output) {
+                            return Err(RuntimeError::new(module, span,
+                                "Option.OrElse callback returned the wrong Option layout"));
+                        }
+                        Ok(mapped)
+                    }
+                    _ => Err(RuntimeError::new(module, span, "unknown Option combinator")),
+                }
+            }
             CallTarget::ResultCombinator { name, input, output, callback_module, callback_name } => {
                 let name = name;
                 let input = input;

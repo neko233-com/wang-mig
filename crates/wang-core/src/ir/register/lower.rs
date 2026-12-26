@@ -1531,21 +1531,24 @@ impl Lower<'_> {
         &mut self,
         module: usize,
         name: &str,
-        arg: Reg,
+        args: &[Reg],
         span: Span,
     ) -> Option<Reg> {
         let target = self.project.functions.get(&format!("m{module}::{name}"))?;
         let (params, ret) = self.target_signature(target)?;
-        if params.len() != 1 {
+        if params.len() != args.len() {
             return None;
         }
-        let arg = self.coerce_kind(arg, params[0])?;
+        let mut coerced = Vec::with_capacity(args.len());
+        for (arg, want) in args.iter().zip(params) {
+            coerced.push(self.coerce_kind(*arg, want)?);
+        }
         let dst = self.reg(ret)?;
         self.emit(Op::Call {
             dst,
             module,
             name: name.to_owned().into_boxed_str(),
-            args: vec![arg].into_boxed_slice(),
+            args: coerced.into_boxed_slice(),
             source_file: None,
             span,
         })?;
@@ -1590,7 +1593,7 @@ impl Lower<'_> {
         let ok_result = match name {
             "Result.Map" => {
                 let mapped =
-                    self.call_named_callback(callback_module, callback_name, ok_payload, expr.span)?;
+                    self.call_named_callback(callback_module, callback_name, &[ok_payload], expr.span)?;
                 let expected = Kind::of(&output.payload(InlineVariant::Ok)?.ty())?;
                 let mapped = self.coerce_kind(mapped, expected)?;
                 let packed = self.reg(Kind::InlineSum)?;
@@ -1604,7 +1607,7 @@ impl Lower<'_> {
                 packed
             }
             "Result.AndThen" => {
-                self.call_named_callback(callback_module, callback_name, ok_payload, expr.span)?
+                self.call_named_callback(callback_module, callback_name, &[ok_payload], expr.span)?
             }
             "Result.MapErr" | "Result.OrElse" => {
                 let expected = Kind::of(&output.payload(InlineVariant::Ok)?.ty())?;
@@ -1632,7 +1635,7 @@ impl Lower<'_> {
                 let mapped = self.call_named_callback(
                     callback_module,
                     callback_name,
-                    err_payload,
+                    &[err_payload],
                     expr.span,
                 )?;
                 let expected = Kind::of(&output.payload(InlineVariant::Err)?.ty())?;
@@ -1648,7 +1651,7 @@ impl Lower<'_> {
                 packed
             }
             "Result.OrElse" => {
-                self.call_named_callback(callback_module, callback_name, err_payload, expr.span)?
+                self.call_named_callback(callback_module, callback_name, &[err_payload], expr.span)?
             }
             "Result.Map" | "Result.AndThen" => {
                 let expected = Kind::of(&output.payload(InlineVariant::Err)?.ty())?;
@@ -1667,6 +1670,104 @@ impl Lower<'_> {
         };
         let err_result = self.coerce_kind(err_result, Kind::InlineSum)?;
         self.emit(Op::Copy(dst, err_result))?;
+        self.patch(join);
+        Some(dst)
+    }
+
+    fn lower_option_combinator(
+        &mut self,
+        expr: &Expr,
+        dst: Reg,
+        name: &str,
+        input: InlineSum,
+        output: InlineSum,
+        callback_module: usize,
+        callback_name: &str,
+    ) -> Option<Reg> {
+        let ExprKind::Call { args, .. } = &expr.kind else {
+            return None;
+        };
+        let [receiver, _callback] = args.as_slice() else {
+            return None;
+        };
+        let subject = self.expr(receiver)?;
+        if self.kinds[subject.index()] != Kind::InlineSum {
+            return None;
+        }
+        let test = self.reg(Kind::Bool)?;
+        self.emit(Op::InlineSumVariant {
+            dst: test,
+            input: subject,
+            variant: InlineVariant::Some,
+            layout: input,
+            span: expr.span,
+        })?;
+        let none_jump = self.emit(Op::If {
+            input: test,
+            equals: false,
+            target: usize::MAX,
+        })?;
+
+        let some_result = match name {
+            "Option.Map" => {
+                let payload = self.inline_extract(subject, input, InlineVariant::Some, expr.span)?;
+                let mapped = self.call_named_callback(
+                    callback_module,
+                    callback_name,
+                    &[payload],
+                    expr.span,
+                )?;
+                let expected = Kind::of(&output.payload(InlineVariant::Some)?.ty())?;
+                let mapped = self.coerce_kind(mapped, expected)?;
+                let packed = self.reg(Kind::InlineSum)?;
+                self.emit(Op::InlineSumPack {
+                    dst: packed,
+                    variant: InlineVariant::Some,
+                    layout: output,
+                    input: Some(mapped),
+                    span: expr.span,
+                })?;
+                packed
+            }
+            "Option.AndThen" => {
+                let payload = self.inline_extract(subject, input, InlineVariant::Some, expr.span)?;
+                self.call_named_callback(
+                    callback_module,
+                    callback_name,
+                    &[payload],
+                    expr.span,
+                )?
+            }
+            "Option.OrElse" => subject,
+            _ => return None,
+        };
+        let some_result = self.coerce_kind(some_result, Kind::InlineSum)?;
+        self.emit(Op::Copy(dst, some_result))?;
+        let join = self.emit(Op::Jump(usize::MAX))?;
+
+        self.patch(none_jump);
+        let none_result = match name {
+            "Option.Map" | "Option.AndThen" => {
+                let packed = self.reg(Kind::InlineSum)?;
+                self.emit(Op::InlineSumPack {
+                    dst: packed,
+                    variant: InlineVariant::None,
+                    layout: output,
+                    input: None,
+                    span: expr.span,
+                })?;
+                packed
+            }
+            "Option.OrElse" => self.call_named_callback(
+                callback_module,
+                callback_name,
+                &[],
+                expr.span,
+            )?,
+            _ => return None,
+        };
+        let none_result = self.coerce_kind(none_result, Kind::InlineSum)?;
+        self.emit(Op::Copy(dst, none_result))?;
         self.patch(join);
         Some(dst)
     }
@@ -2787,6 +2888,23 @@ impl Lower<'_> {
                     callback_name,
                 );
             }
+            Res::OptionCombinator {
+                name,
+                input,
+                output,
+                callback_module,
+                callback_name,
+            } => {
+                return self.lower_option_combinator(
+                    expr,
+                    dst,
+                    name,
+                    *input,
+                    *output,
+                    *callback_module,
+                    callback_name,
+                );
+            }
             Res::PayloadConstructor(case) if kind == Kind::PayloadEnum => {
                 let ExprKind::Call { args, .. } = &expr.kind else {
                     return None;
@@ -3465,17 +3583,19 @@ impl Lower<'_> {
                 if matches!(
                     name.as_str(),
                     "Result.IsOk" | "Result.IsErr" | "Result.UnwrapOr" | "Result.ErrorOr"
+                    | "Option.IsSome" | "Option.IsNone" | "Option.UnwrapOr"
                 ) {
+                    let option = name.starts_with("Option.");
                     let ExprKind::Call { args, .. } = &expr.kind else {
                         return None;
                     };
-                    if name == "Result.IsOk" || name == "Result.IsErr" {
+                    let matches_family = |layout: InlineSum| if option {
+                        matches!(layout, InlineSum::Option(_))
+                    } else {
+                        matches!(layout, InlineSum::Result(..))
+                    };
+                    if matches!(name.as_str(), "Result.IsOk" | "Result.IsErr" | "Option.IsSome" | "Option.IsNone") {
                         let [receiver] = args.as_slice() else {
-                            return None;
-                        };
-                        let Some(Type::InlineSum(InlineSum::Result(..))) =
-                            project.types.get(receiver.id as usize).cloned()
-                        else {
                             return None;
                         };
                         let Some(Type::InlineSum(layout)) =
@@ -3483,19 +3603,29 @@ impl Lower<'_> {
                         else {
                             return None;
                         };
+                        if !matches_family(layout) {
+                            return None;
+                        }
                         let subject = self.expr(receiver)?;
                         if self.kinds[subject.index()] != Kind::InlineSum {
                             return None;
                         }
                         let test = self.reg(Kind::Bool)?;
+                        let variant = if option {
+                            if name == "Option.IsSome" {
+                                InlineVariant::Some
+                            } else {
+                                InlineVariant::None
+                            }
+                        } else if name == "Result.IsOk" {
+                            InlineVariant::Ok
+                        } else {
+                            InlineVariant::Err
+                        };
                         self.emit(Op::InlineSumVariant {
                             dst: test,
                             input: subject,
-                            variant: if name == "Result.IsOk" {
-                                InlineVariant::Ok
-                            } else {
-                                InlineVariant::Err
-                            },
+                            variant,
                             layout,
                             span: expr.span,
                         })?;
@@ -3508,15 +3638,19 @@ impl Lower<'_> {
                     let [receiver, fallback] = args.as_slice() else {
                         return None;
                     };
-                    let Some(Type::InlineSum(layout @ InlineSum::Result(..))) =
+                    let Some(Type::InlineSum(layout)) =
                         project.types.get(receiver.id as usize).cloned()
                     else {
                         return None;
                     };
-                    let variant = if name == "Result.UnwrapOr" {
-                        InlineVariant::Ok
-                    } else {
-                        InlineVariant::Err
+                    if !matches_family(layout) {
+                        return None;
+                    }
+                    let variant = match name.as_str() {
+                        "Result.UnwrapOr" | "Option.UnwrapOr" => {
+                            if option { InlineVariant::Some } else { InlineVariant::Ok }
+                        }
+                        _ => InlineVariant::Err,
                     };
                     let payload_ty = layout.payload(variant)?.ty();
                     let payload_kind = Kind::of(&payload_ty)?;
