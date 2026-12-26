@@ -1235,6 +1235,14 @@ impl LoadedLib {
             }
         }
         let symbols = LoadedSymbols::from_image(&lib.image);
+        // Reject malformed bytecode before any install/activation. Previously
+        // verification only ran on the first call, so a bad candidate could
+        // publish method slots before failing.
+        let verify = VerifyContext {
+            natives: &symbols.natives,
+            fields: &symbols.fields,
+        };
+        crate::hybrid::bytecode::verify_unit(&lib.code.methods, &verify)?;
         let globals = lib
             .program
             .as_ref()
@@ -5916,6 +5924,32 @@ pub fn add(a: int, b: int) -> int { return a + b; }\nfn main() { let _x = add(1,
             Err(VmModuleError::Load(Lib2Error::DigestMismatch))
         ));
         assert!(LoadedLib::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn registry_rejects_invalid_bytecode_before_install() {
+        let (bytes, fib, _) = demo_lib();
+        let mut bad = Lib2Image::decode(&bytes).unwrap();
+        bad.code.methods[0].code = vec![
+            Instruction::new(Op::CallNative, 0, 0, 0, 424242),
+            Instruction::new(Op::Ret, 0, 0, 0, 0),
+        ];
+        let bad_bytes = bad.encode().unwrap();
+        let mut registry = HybridRegistry::new();
+        registry.load(&bytes).unwrap();
+        assert_eq!(
+            registry.call_export(&fib, &[BcValue::I64(10)]).unwrap(),
+            BcValue::I64(55)
+        );
+        let err = registry.load(&bad_bytes).unwrap_err();
+        assert!(
+            matches!(err, VmModuleError::Verify(BytecodeError::UnknownNative { handle: 424242, .. })),
+            "{err:?}"
+        );
+        assert_eq!(
+            registry.call_export(&fib, &[BcValue::I64(10)]).unwrap(),
+            BcValue::I64(55)
+        );
     }
 
     #[test]
