@@ -706,6 +706,8 @@ pub const BUILTIN_SEQ_INSERT_I32: u32 = 567;
 pub const BUILTIN_SEQ_INSERT_I64: u32 = 568;
 pub const BUILTIN_SEQ_INSERT_F64: u32 = 569;
 pub const BUILTIN_SEQ_INSERT_BOOL: u32 = 570;
+pub const BUILTIN_CHANNEL_TRY_RECEIVE_ANY: u32 = 571;
+pub const BUILTIN_ANY_AS_I64: u32 = 572;
 
 const TYPED_ELEM_REGS: &[RegType] = &[
     RegType::Ref,
@@ -941,6 +943,8 @@ pub fn builtin_sig(id: u32) -> Option<BuiltinSig> {
         BUILTIN_CHANNEL_RECEIVE_OR_BOOL => BuiltinSig { params: &[R, I64], ret: I64 },
         BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64
         | BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64 => BuiltinSig { params: R1, ret: R },
+        BUILTIN_CHANNEL_TRY_RECEIVE_ANY => BuiltinSig { params: R1, ret: R },
+        BUILTIN_ANY_AS_I64 => BuiltinSig { params: R1, ret: I64 },
         BUILTIN_RUNTIME_PLATFORM
         | BUILTIN_RUNTIME_CPU
         | BUILTIN_RUNTIME_MEMORY

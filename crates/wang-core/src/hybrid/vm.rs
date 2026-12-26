@@ -135,6 +135,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_RECEIVE_OR_I64, BUILTIN_CHANNEL_RECEIVE_OR_F64,
     BUILTIN_CHANNEL_RECEIVE_OR_BOOL, BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64,
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
+    BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -2344,7 +2345,11 @@ impl VmHost for HybridHost<'_> {
                         Ok(BcValue::I64(0))
                     }
                     BUILTIN_REFLECT_IS_TYPE => {
-                        let value = ref_arg(handles, 0)?;
+                        let value = if matches!(args.first(), Some(BcValue::Ref(0))) {
+                            HostValue::Void
+                        } else {
+                            ref_arg(handles, 0)?
+                        };
                         let target = str_arg(handles, 1)?;
                         if target.as_ref() == "Any" || value.type_name() == target.as_ref() {
                             return Ok(BcValue::I64(1));
@@ -2557,7 +2562,30 @@ impl VmHost for HybridHost<'_> {
                     _ => unreachable!(),
                 }
             }
-            id if (BUILTIN_CHANNEL_CREATE..=BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64).contains(&id) => {
+            BUILTIN_ANY_AS_I64 => {
+                let Some(BcValue::Ref(h)) = args.first().copied() else {
+                    return Err(VmError::Native("WBC any-to-i64 expects a reference".into()));
+                };
+                let value = if h == 0 {
+                    HostValue::Void
+                } else {
+                    handles.resolve(h).cloned().unwrap_or(HostValue::Void)
+                };
+                let number = match value {
+                    HostValue::Int(v) => v,
+                    HostValue::UInt(v) => v as i64,
+                    HostValue::Bool(v) => i64::from(v),
+                    HostValue::Float(v) => v as i64,
+                    other => {
+                        return Err(VmError::Native(format!(
+                            "cannot cast `{}` to int64",
+                            other.type_name()
+                        )))
+                    }
+                };
+                Ok(BcValue::I64(number))
+            }
+            id if (BUILTIN_CHANNEL_CREATE..=BUILTIN_CHANNEL_TRY_RECEIVE_ANY).contains(&id) => {
                 let channel_of = |args: &[BcValue]| -> Result<Arc<WbcChannel>, VmError> {
                     let value = args.first().copied().unwrap_or(BcValue::Ref(0));
                     wbc_channel_lookup(value)
@@ -2638,6 +2666,15 @@ impl VmHost for HybridHost<'_> {
                                 },
                             },
                         }
+                    }
+                    BUILTIN_CHANNEL_TRY_RECEIVE_ANY => {
+                        let channel = channel_of(args)?;
+                        Ok(match wbc_channel_try_receive(&channel) {
+                            Some(value) => {
+                                wbc_channel_to_bc(BUILTIN_CHANNEL_RECEIVE_REF, value, handles)?
+                            }
+                            None => BcValue::Ref(0),
+                        })
                     }
                     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64
                     | BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64 => {

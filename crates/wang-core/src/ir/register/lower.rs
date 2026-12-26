@@ -108,6 +108,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_RECEIVE_OR_I64, BUILTIN_CHANNEL_RECEIVE_OR_F64,
     BUILTIN_CHANNEL_RECEIVE_OR_BOOL, BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64,
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
+    BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -2177,6 +2178,36 @@ impl Lower<'_> {
                 let dst = self.reg(Kind::Ref)?;
                 self.emit(Op::Copy(dst, src))?;
                 return Some(dst);
+            }
+            if *inner_ty == Type::Any
+                && matches!(
+                    kind,
+                    Kind::Integer(Integer::Signed(IntTy::I32 | IntTy::I64))
+                        | Kind::Integer(Integer::Unsigned(
+                            crate::types::UIntTy::U32 | crate::types::UIntTy::U64
+                        ))
+                )
+            {
+                let src = self.lower_erased_value(inner)?;
+                if self.kinds[src.index()] != Kind::Ref {
+                    return None;
+                }
+                let wide = self.reg(Kind::SIGNED64)?;
+                self.emit(Op::Builtin {
+                    dst: wide,
+                    builtin: BUILTIN_ANY_AS_I64,
+                    args: vec![src].into_boxed_slice(),
+                    span: expr.span,
+                })?;
+                return match kind {
+                    Kind::Integer(Integer::Signed(IntTy::I64))
+                    | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U64)) => Some(wide),
+                    _ => {
+                        let dst = self.reg(kind)?;
+                        self.emit(Op::CastInteger { dst, input: wide })?;
+                        Some(dst)
+                    }
+                };
             }
         }
         let dst = self.reg(kind)?;
@@ -5403,6 +5434,19 @@ impl Lower<'_> {
                                     receive,
                                     vec![receiver],
                                     elem_kind,
+                                    expr.span,
+                                );
+                            }
+                            "TryReceive" | "TryRecv" if call_args.is_empty() => {
+                                if kind != Kind::Ref {
+                                    return None;
+                                }
+                                return self.emit_builtin_result(
+                                    dst,
+                                    kind,
+                                    BUILTIN_CHANNEL_TRY_RECEIVE_ANY,
+                                    vec![receiver],
+                                    Kind::Ref,
                                     expr.span,
                                 );
                             }
