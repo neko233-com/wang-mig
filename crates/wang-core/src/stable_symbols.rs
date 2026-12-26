@@ -260,6 +260,24 @@ fn annotation<'a>(decl: &Decl<'a>) -> Result<Option<(&'a str, Span)>, (Span, Str
     }
 }
 
+/// Shape validation for `@WangSymbol` declarations that ordinary
+/// `wang check` can enforce without package lock provenance.
+pub(crate) fn annotation_shape_diagnostics(project: &CheckedProject) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for decl in declarations(project) {
+        if let Err((span, reason)) = annotation(&decl) {
+            let module = &project.modules[decl.module];
+            errors.push(Diagnostic::error_code(
+                Some(module.source.clone()),
+                span,
+                INVALID,
+                reason,
+            ));
+        }
+    }
+    errors
+}
+
 /// Check source projects without executing code, downloading dependencies,
 /// or mutating installed Git cache entries. Old source archives do not carry
 /// the provenance needed by this entry point.

@@ -52,8 +52,9 @@ if ($Batch) {
     Invoke-Check 'wang-test-examples' { & $wang test examples --strict -q -j 4 }
 } else {
     $files = @()
-    if ($Paths.Count -gt 0) {
-        $files = $Paths
+    $expanded = @($Paths | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+    if ($expanded.Count -gt 0) {
+        $files = $expanded
     } else {
         if ($Base) { $files += git diff --name-only $Base -- }
         $files += git diff --name-only --

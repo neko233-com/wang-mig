@@ -1012,6 +1012,9 @@ fn check_profile(
         diagnostics = crate::layout::check(&mut project);
     }
     if diagnostics.is_empty() {
+        diagnostics = crate::stable_symbols::annotation_shape_diagnostics(&project);
+    }
+    if diagnostics.is_empty() {
         diagnostics = checker.prove_stock_record_worker(&project);
     }
     if diagnostics.is_empty() {
