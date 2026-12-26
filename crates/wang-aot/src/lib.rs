@@ -374,6 +374,25 @@ fn sys_op(name: &str) -> Option<(i64, usize)> {
     })
 }
 
+/// Maps a direct (legacy `PascalCase`) Fs/Os builtin to the hosted runtime
+/// dispatch opcode and argument count. Unlike `Sys.*`, these ops return the
+/// raw Wang value and trap directly on failure; the opcodes mirror
+/// `T_DIRECT_*` in `runtime_types.c`.
+fn direct_builtin_op(name: &str) -> Option<(i64, usize)> {
+    Some(match name {
+        "Os.Platform" => (217, 0),
+        "Os.Getenv" => (218, 1),
+        "Fs.ReadToString" => (219, 1),
+        "Fs.WriteString" => (220, 2),
+        "Fs.Remove" => (221, 1),
+        "Fs.CreateDirAll" => (222, 1),
+        "Fs.ListDir" => (223, 1),
+        "Fs.Cwd" => (224, 0),
+        "Fs.Canonicalize" => (225, 1),
+        _ => return None,
+    })
+}
+
 /// Types that AOT passes around as a 64-bit handle (pointer to a runtime
 /// object). Scalars stay unboxed inside the generated code.
 fn is_handle_type(ty: &Type) -> bool {
@@ -756,6 +775,7 @@ struct Runtime {
     json_as_f64: RuntimeId,
     json_checked_f64: RuntimeId,
     yaml_parse: RuntimeId,
+    yaml_stringify: RuntimeId,
     str_len: RuntimeId,
     str_contains: RuntimeId,
     str_starts: RuntimeId,
@@ -1078,6 +1098,7 @@ impl Runtime {
             json_as_f64: declare("wang_json_as_f64", &[types::I64], &[types::F64])?,
             json_checked_f64: declare("wang_json_checked_f64", &[types::I64], &[types::F64])?,
             yaml_parse: declare("wang_yaml_parse", &[ptr], &[ptr])?,
+            yaml_stringify: declare("wang_yaml_stringify", &[ptr], &[ptr])?,
             str_len: declare("wang_str_len", &[ptr], &[types::I64])?,
             str_contains: declare("wang_str_contains", &[ptr, ptr], &[types::I64])?,
             str_starts: declare("wang_str_starts", &[ptr, ptr], &[types::I64])?,
@@ -6378,6 +6399,34 @@ fn map_method(
             };
             return self.make_string(builder, simple.as_bytes());
         }
+        if let Some((op, arity)) = direct_builtin_op(name) {
+            if args.len() != arity {
+                return Err(format!("AOT {name} expects {arity} arguments"));
+            }
+            for (i, arg) in args.iter().enumerate() {
+                if self.expr_type(arg.id)? != Type::Str {
+                    return Err(format!("AOT {name} expects a string argument at position {i}"));
+                }
+            }
+            let platform = self.module.isa().triple().operating_system;
+            let windows = platform == OperatingSystem::Windows;
+            let zero = builder.ins().iconst(types::I64, 0);
+            let mut slots = [zero; 3];
+            for (i, arg) in args.iter().enumerate() {
+                slots[i] = self.expr(builder, state, arg)?;
+            }
+            self.emit_fail_loc(builder, state)?;
+            let symbol = if matches!(op, 217 | 218 | 224) {
+                if windows { "wang_win_os" } else { "wang_posix_os" }
+            } else {
+                if windows { "wang_win_fs" } else { "wang_posix_fs" }
+            };
+            let dispatch = self.hosted_import(symbol, &[types::I64; 4], &[types::I64])?;
+            let op_value = builder.ins().iconst(types::I64, op);
+            return self
+                .call_runtime(builder, dispatch, &[op_value, slots[0], slots[1], slots[2]])
+                .ok_or_else(|| format!("AOT `{name}` returned no value"));
+        }
         let syscall = if name == "Sys.FsReadByteBuf" { Some((63, 1)) } else { sys_op(name) };
         if let Some((op, arity)) = syscall {
             let ordered_atomic = wang_core::ir::OrderedAtomicOp::from_builtin(name).is_some();
@@ -6740,6 +6789,19 @@ fn map_method(
             return self
                 .call_runtime(builder, self.runtime.yaml_parse, &[s])
                 .ok_or_else(|| "AOT `yaml.parse` returned no handle".to_string());
+        }
+        if name == "Yaml.Stringify" {
+            let [arg] = args else {
+                return Err("AOT Yaml.Stringify expects one argument".into());
+            };
+            if self.expr_type(arg.id)? != Type::Json {
+                return Err("AOT Yaml.Stringify expects a json argument".into());
+            }
+            let doc = self.expr(builder, state, arg)?;
+            self.emit_fail_loc(builder, state)?;
+            return self
+                .call_runtime(builder, self.runtime.yaml_stringify, &[doc])
+                .ok_or_else(|| "AOT `yaml.stringify` returned no value".to_string());
         }
         if name == "Channel.Select" {
             let pair = wang_core::ir::ChannelSelectPair::bind(args, &self.program.types)?;

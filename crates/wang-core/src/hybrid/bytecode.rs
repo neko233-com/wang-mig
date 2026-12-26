@@ -712,6 +712,8 @@ pub const BUILTIN_OWNERSHIP_REF: u32 = 573;
 pub const BUILTIN_OWNERSHIP_I32: u32 = 574;
 pub const BUILTIN_OWNERSHIP_I64: u32 = 575;
 pub const BUILTIN_OWNERSHIP_F64: u32 = 576;
+pub const BUILTIN_MOCK_REF: u32 = 577;
+pub const BUILTIN_MOCK_I64: u32 = 578;
 
 const TYPED_ELEM_REGS: &[RegType] = &[
     RegType::Ref,
@@ -953,6 +955,8 @@ pub fn builtin_sig(id: u32) -> Option<BuiltinSig> {
         BUILTIN_OWNERSHIP_I32 => BuiltinSig { params: &[], ret: I32 },
         BUILTIN_OWNERSHIP_I64 => BuiltinSig { params: &[], ret: I64 },
         BUILTIN_OWNERSHIP_F64 => BuiltinSig { params: &[], ret: F64 },
+        BUILTIN_MOCK_REF => BuiltinSig { params: &[], ret: R },
+        BUILTIN_MOCK_I64 => BuiltinSig { params: &[], ret: I64 },
         BUILTIN_RUNTIME_PLATFORM
         | BUILTIN_RUNTIME_CPU
         | BUILTIN_RUNTIME_MEMORY
@@ -1834,7 +1838,7 @@ pub fn verify_method_types(
                 let variadic_sys = ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
                     || ins.imm == BUILTIN_SYS_NATIVE_CALL
-                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&ins.imm);
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_MOCK_I64).contains(&ins.imm);
                 if variadic_log || variadic_sys {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
@@ -2108,7 +2112,7 @@ pub fn verify_method_types(
                     || ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
                     || ins.imm == BUILTIN_SYS_NATIVE_CALL
-                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&ins.imm);
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_MOCK_I64).contains(&ins.imm);
                 if variadic {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });

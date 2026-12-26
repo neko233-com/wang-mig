@@ -333,6 +333,31 @@ slot_t wang_posix_os(int64_t op, slot_t a, slot_t b, slot_t c) {
         case 214: return px_rt_disks();
         case 215: return px_rt_gpus();
         case 216: return px_rt_info();
+        case T_DIRECT_OS_PLATFORM:
+#if defined(__APPLE__)
+            return px_string("macos");
+#elif defined(__linux__)
+            return px_string("linux");
+#else
+            wang_fail("[E_NATIVE_UNSUPPORTED] Os.Platform on this operating system",
+                      sizeof("[E_NATIVE_UNSUPPORTED] Os.Platform on this operating system") - 1);
+            return 0;
+#endif
+        case T_DIRECT_OS_GETENV: {
+            if (!str || memchr(str->data, 0, str->len))
+                return px_string("");
+            const char *v = getenv(str->data);
+            if (!v || !bytes_valid_utf8((const unsigned char *)v, (t_u64)strlen(v)))
+                return px_string("");
+            return px_string(v);
+        }
+        case T_DIRECT_FS_CWD: {
+            char *cwd = getcwd(NULL, 0);
+            if (!cwd) return px_string("");
+            slot_t result = px_string(cwd);
+            free(cwd);
+            return result;
+        }
         default: return t_sys_err("Unsupported", "unknown process operation", "");
     }
 }

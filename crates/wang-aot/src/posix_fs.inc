@@ -463,12 +463,52 @@ static slot_t px_policy(int op, slot_t a) {
     return t_sys_ok(0);
 }
 
+static int px_compare_plain(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Immediate children only, sorted like Rust's `entries.sort()` on UTF-8. */
+static int px_directory_immediate(PXPath p, slot_t *result) {
+    int fd = openat(p.parent, p.leaf, px_dir_flags);
+    if (fd < 0) return errno;
+    DIR *dir = fdopendir(fd);
+    if (!dir) { int err = errno; close(fd); return err; }
+    PXNames names = {0};
+    int error = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) { error = errno; break; }
+        const char *name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        if (names.len == names.cap) {
+            size_t cap = names.cap ? names.cap * 2 : 32;
+            char **items = realloc(names.items, cap * sizeof(char *));
+            if (!items) { error = ENOMEM; break; }
+            names.items = items;
+            names.cap = cap;
+        }
+        char *copy = strdup(name);
+        if (!copy) { error = ENOMEM; break; }
+        names.items[names.len++] = copy;
+    }
+    closedir(dir);
+    if (!error) {
+        if (names.len > 1) qsort(names.items, names.len, sizeof(char *), px_compare_plain);
+        *result = wang_list_new();
+        for (size_t i = 0; i < names.len; ++i) wang_list_push(*result, px_string(names.items[i]));
+    }
+    for (size_t i = 0; i < names.len; ++i) free(names.items[i]);
+    free(names.items);
+    return error;
+}
+
 static int px_required(int op) {
     switch (op) {
         case T_SYS_FS_READ_HEX_LIMITED:
         case T_SYS_FS_READ_TEXT: case T_SYS_FS_READ_BYTES: case T_SYS_FS_OPEN_READER:
         case T_SYS_FS_STAT: case T_SYS_FS_EXISTS: case T_FS_EXISTS: case 63: return PX_READ;
-        case T_SYS_FS_WALK: return PX_WALK;
+        case T_SYS_FS_WALK: case T_DIRECT_FS_LIST_DIR: return PX_WALK;
         case T_SYS_FS_REMOVE: case T_SYS_FS_REMOVE_ALL: return PX_DELETE;
         case T_SYS_FS_COPY: return PX_READ | PX_WRITE;
         case T_SYS_FS_NORMALIZE: case T_SYS_FS_JOIN: case T_SYS_FS_SET_ROOT:
@@ -571,6 +611,7 @@ static int px_operate(int op, PXPath p, const char *full, slot_t a, slot_t b, sl
             break;
         }
         case T_SYS_FS_WALK: return px_directory(p, 0, result);
+        case T_DIRECT_FS_LIST_DIR: return px_directory_immediate(p, result);
         case T_SYS_FS_SYMLINK: {
             const char *target = px_text(a);
             if (!target) return EINVAL;
@@ -586,27 +627,46 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
     if (op >= T_SYS_FS_GRANT && op <= T_SYS_FS_CAPS) return px_policy(op, a);
     if (op == T_SYS_FS_SEEK || op == T_SYS_FS_UNLOCK ||
         (op >= T_SYS_FS_READ_CHUNK && op <= T_SYS_FS_CLOSE)) return px_stream(op, a, b, c);
+    if (op == T_DIRECT_FS_CANONICALIZE) {
+        /* The VM's Fs.Canonicalize resolves the raw path without sandboxing. */
+        const char *raw = px_text(a);
+        char resolved[PATH_MAX];
+        if (!raw) return t_sys_err("InvalidPath", "empty path", "");
+        if (!realpath(raw, resolved)) return px_error(errno, raw);
+        return t_sys_ok(px_string(resolved));
+    }
+    int int_op = (int)op;
+    switch (int_op) {
+        case T_DIRECT_FS_READ_TO_STRING: int_op = T_SYS_FS_READ_TEXT; break;
+        case T_DIRECT_FS_WRITE_STRING: int_op = T_SYS_FS_WRITE_TEXT; break;
+        case T_DIRECT_FS_REMOVE: int_op = T_SYS_FS_REMOVE_ALL; break;
+        case T_DIRECT_FS_CREATE_DIR_ALL: int_op = T_SYS_FS_MKDIR_ALL; break;
+        default: break;
+    }
     int err = px_init();
     if (err) return px_error(err, "");
-    if (op == T_SYS_FS_ROOT) return t_sys_ok(px_string(px_root));
-    const char *path = px_text(op == T_SYS_FS_SYMLINK ? b : a);
-    if (!path && op != T_SYS_FS_READ_HEX_LIMITED) return px_error(EINVAL, "");
-    if (op == T_SYS_FS_IS_ABS) return t_sys_ok(t_json_bool(*path == '/'));
-    int need = px_required(op);
+    if (int_op == T_SYS_FS_ROOT) return t_sys_ok(px_string(px_root));
+    const char *path = px_text(int_op == T_SYS_FS_SYMLINK ? b : a);
+    if (!path && int_op != T_SYS_FS_READ_HEX_LIMITED) return px_error(EINVAL, "");
+    if (int_op == T_SYS_FS_IS_ABS) return t_sys_ok(t_json_bool(*path == '/'));
+    int need = px_required(int_op);
+    /* Direct Fs.Remove has no Sys capability gate in the VM; default native
+     * capability starts without PX_DELETE, so authorize it under PX_WRITE. */
+    if (op == T_DIRECT_FS_REMOVE) need = PX_WRITE;
     if ((px_caps & need) != need) return px_error(EACCES, path ? path : "");
-    if (op == T_SYS_FS_READ_HEX_LIMITED) {
+    if (int_op == T_SYS_FS_READ_HEX_LIMITED) {
         if (b < 0 || b > 1048576)
             return t_sys_err("InvalidLimit", "file byte limit must be 0..1048576", path ? path : "");
         if (!path) return px_error(EINVAL, "");
         if (!(px_caps & PX_WALK)) return px_error(EACCES, path);
     }
     slot_t result = 0;
-    if (op == T_SYS_FS_TEMP_DIR || op == T_SYS_FS_CREATE_TEMP) {
-        err = px_temp(path, op == T_SYS_FS_TEMP_DIR, &result);
+    if (int_op == T_SYS_FS_TEMP_DIR || int_op == T_SYS_FS_CREATE_TEMP) {
+        err = px_temp(path, int_op == T_SYS_FS_TEMP_DIR, &result);
         return err ? px_error(err, path) : t_sys_ok(result);
     }
     char joined[PATH_MAX], full[PATH_MAX];
-    if (op == T_SYS_FS_JOIN) {
+    if (int_op == T_SYS_FS_JOIN) {
         const char *suffix = px_text(b);
         if (!suffix) return px_error(EINVAL, path);
         if (*suffix == '/') path = suffix;
@@ -616,7 +676,7 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
             path = joined;
         } else if (!*path) path = ".";
     }
-    if (op == T_SYS_FS_SET_ROOT) {
+    if (int_op == T_SYS_FS_SET_ROOT) {
         /* Align with VM builtins and Win32 TS_SET_ROOT: an explicit root change may
          * widen or move to any existing directory, not just shrink inside the old root.
          * The new root is pinned via a realpath-resolved O_NOFOLLOW directory fd, and
@@ -633,23 +693,23 @@ static slot_t px_fs_dispatch(int op, slot_t a, slot_t b, slot_t c) {
     }
     err = px_normalize(path, full);
     if (err) return px_error(err, path);
-    if (op == T_SYS_FS_READ_HEX_LIMITED && !strcmp(full, px_root)) return px_error(ELOOP, path);
+    if (int_op == T_SYS_FS_READ_HEX_LIMITED && !strcmp(full, px_root)) return px_error(ELOOP, path);
     PXPath p;
-    int allow_link = (op == T_SYS_FS_STAT && !b) || op == T_SYS_FS_REMOVE || op == T_SYS_FS_REMOVE_ALL;
-    int mkdirs = op == T_SYS_FS_MKDIR_ALL || op == T_SYS_FS_WRITE_TEXT_ATOMIC;
+    int allow_link = (int_op == T_SYS_FS_STAT && !b) || int_op == T_SYS_FS_REMOVE || int_op == T_SYS_FS_REMOVE_ALL;
+    int mkdirs = int_op == T_SYS_FS_MKDIR_ALL || int_op == T_SYS_FS_WRITE_TEXT_ATOMIC;
     do { err = px_parent(full, &p, mkdirs, allow_link); }
-    while (op == T_SYS_FS_READ_HEX_LIMITED && err == EINTR);
+    while (int_op == T_SYS_FS_READ_HEX_LIMITED && err == EINTR);
     if (!err) {
-        if (op == T_SYS_FS_READ_HEX_LIMITED) {
+        if (int_op == T_SYS_FS_READ_HEX_LIMITED) {
             slot_t envelope = px_read_hex_limited(p, path, (size_t)b);
             close(p.parent);
             return envelope;
         }
-        err = px_operate(op, p, full, a, b, &result);
+        err = px_operate(int_op, p, full, a, b, &result);
         close(p.parent);
     } else if (err == ENOENT) {
-        if (op == T_SYS_FS_EXISTS || op == T_FS_EXISTS) return t_sys_ok(t_json_bool(0));
-        if (op == T_SYS_FS_NORMALIZE || op == T_SYS_FS_JOIN) return t_sys_ok(px_string(full));
+        if (int_op == T_SYS_FS_EXISTS || int_op == T_FS_EXISTS) return t_sys_ok(t_json_bool(0));
+        if (int_op == T_SYS_FS_NORMALIZE || int_op == T_SYS_FS_JOIN) return t_sys_ok(px_string(full));
     }
     return err ? px_error(err, path) : t_sys_ok(result);
 }
@@ -658,6 +718,23 @@ slot_t wang_posix_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
     pthread_mutex_lock(&px_fs_guard);
     slot_t envelope = px_fs_dispatch((int)op, a, b, c);
     pthread_mutex_unlock(&px_fs_guard);
+    if (op >= T_DIRECT_FS_READ_TO_STRING && op <= T_DIRECT_FS_CANONICALIZE) {
+        if (wang_json_as_bool(wang_json_get(envelope, px_string("ok"))))
+            return wang_json_get(envelope, px_string("value"));
+        static const char *names[] = {
+            "read_to_string", "write_string", "remove", "create_dir_all",
+            "list_dir", "", "canonicalize"
+        };
+        TWangStr *message = (TWangStr *)(intptr_t)wang_json_get(envelope, px_string("message"));
+        TWangStr *path = (TWangStr *)(intptr_t)a;
+        char buf[1200];
+        const char *prefix = op == T_DIRECT_FS_READ_TO_STRING ? "[E_TRAP_IO_UNAVAILABLE] " : "";
+        int n = snprintf(buf, sizeof(buf), "%sfs.%s(%s): %s", prefix,
+                         names[op - T_DIRECT_FS_READ_TO_STRING],
+                         path ? path->data : "", message ? message->data : "io error");
+        if (n > 0) wang_fail(buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1);
+        return 0;
+    }
     if (op != T_FS_EXISTS && op != 63) return envelope;
     if (!wang_json_as_bool(wang_json_get(envelope, px_string("ok")))) {
         if (op == T_FS_EXISTS) return 0;

@@ -110,6 +110,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
     BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
     BUILTIN_OWNERSHIP_REF, BUILTIN_OWNERSHIP_I32, BUILTIN_OWNERSHIP_I64, BUILTIN_OWNERSHIP_F64,
+    BUILTIN_MOCK_REF, BUILTIN_MOCK_I64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -2159,6 +2160,9 @@ impl Lower<'_> {
     }
 
     fn expr(&mut self, expr: &Expr) -> Option<Reg> {
+        self.expr_inner(expr)
+    }
+    fn expr_inner(&mut self, expr: &Expr) -> Option<Reg> {
         let project = self.project;
         let id = expr.id as usize;
         let ty = project.types.get(id)?;
@@ -3628,6 +3632,28 @@ impl Lower<'_> {
                         }
                         _ => return None,
                     };
+                }
+                if matches!(name.as_str(), "Mock.Set" | "Mock.Get" | "Mock.GetI64" | "Mock.Has" | "Mock.Clear") {
+                    let op = self.reg(Kind::Str)?;
+                    self.emit(Op::StrConst(op, name.to_owned().into_boxed_str()))?;
+                    let builtin = if matches!(kind, Kind::Bool | Kind::Integer(_)) {
+                        BUILTIN_MOCK_I64
+                    } else {
+                        BUILTIN_MOCK_REF
+                    };
+                    let dst = self.reg(kind)?;
+                    let mut regs = Vec::with_capacity(call_args.len() + 1);
+                    regs.push(op);
+                    for arg in call_args {
+                        regs.push(self.lower_erased_value(arg)?);
+                    }
+                    self.emit(Op::Builtin {
+                        dst,
+                        builtin,
+                        args: regs.into_boxed_slice(),
+                        span: expr.span,
+                    })?;
+                    return Some(dst);
                 }
                 if matches!(name.as_str(), "Rc.New" | "Arc.New" | "Weak.New" | "Arena.Begin") {
                     return self.ownership_call(name, call_args, kind, expr.span);

@@ -165,6 +165,10 @@ fn builtin_family(id: u32) -> Option<&'static str> {
         552..=564 => "json-order",
         565 => "ref-equality",
         566..=570 => "seq-insert",
+        571 => "channel",
+        572 => "any-cast",
+        573..=576 => "ownership",
+        577..=578 => "mock",
         _ => return None,
     })
 }
@@ -1081,11 +1085,11 @@ mod tests {
         assert_eq!(builtin_family(565), Some("ref-equality"));
         assert_eq!(builtin_family(566), Some("seq-insert"));
         assert_eq!(builtin_family(570), Some("seq-insert"));
-        for id in 0..=570 {
+        for id in 0..=578 {
             assert!(builtin_sig(id).is_some(), "WBC verifier missing builtin {id}");
             assert!(builtin_family(id).is_some(), "missing WBC builtin {id}");
         }
-        for id in [571, 572, 600, 1024, u32::MAX] {
+        for id in [579, 600, 1024, u32::MAX] {
             assert_eq!(builtin_sig(id), None, "unexpected WBC builtin {id}");
             assert_eq!(builtin_family(id), None, "unknown builtin {id} must be rejected");
         }
@@ -1094,18 +1098,19 @@ mod tests {
     #[test]
     fn rejects_new_builtin_ids_with_classified_family() {
         use wang_core::hybrid::bytecode::{builtin_sig, BUILTIN_SYS_NATIVE_CALL};
-        for id in 548..=570 {
-            let (sig, code) = if id == BUILTIN_SYS_NATIVE_CALL {
-                // Variadic Sys.* builtin: one Ref argument, Ref result.
+        for id in 548..=578 {
+            let builtin = builtin_sig(id).expect("known WBC builtin");
+            let variadic = id == BUILTIN_SYS_NATIVE_CALL || (573..=578).contains(&id);
+            let (sig, code) = if variadic {
+                // Variadic Sys.* / ownership / mock builtin: first argument is a Ref op name.
                 (
-                    MethodSig::new(vec![RegType::Ref], RegType::Ref),
+                    MethodSig::new(vec![RegType::Ref], builtin.ret),
                     vec![
-                        Instruction::new(Op::CallBuiltin, 1, 0, 1, id),
-                        Instruction::new(Op::Ret, 1, 1, 0, 0),
+                        Instruction::new(Op::CallBuiltin, 2, 0, 1, id),
+                        Instruction::new(Op::Ret, 2, u8::from(builtin.ret != RegType::Void), 0, 0),
                     ],
                 )
             } else {
-                let builtin = builtin_sig(id).expect("known WBC builtin");
                 let params = builtin.params.len() as u8;
                 (
                     MethodSig::new(builtin.params.to_vec(), builtin.ret),
@@ -1149,7 +1154,7 @@ mod tests {
                 handlers: Vec::new(),
                 pool: vec![],
                 code: vec![
-                    Instruction::new(Op::CallBuiltin, 0, 0, 0, 571),
+                    Instruction::new(Op::CallBuiltin, 0, 0, 0, 579),
                     Instruction::new(Op::Ret, 0, 1, 0, 0),
                 ],
             }],

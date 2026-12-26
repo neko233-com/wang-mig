@@ -2507,6 +2507,247 @@ int64_t wang_yaml_parse(int64_t str_handle) {
     return map;
 }
 
+/* `Yaml.Stringify`: emit the serde_yaml block style used by the VM for JSON
+ * values, with sorted mapping keys. Strings whose scalar style cannot be
+ * reproduced exactly are rejected with a stable error code instead of
+ * silently emitting different YAML. */
+static const char t_yaml_unsupported[] =
+    "[E_NATIVE_YAML_UNSUPPORTED] cannot serialize yaml string";
+static int bytes_valid_utf8(const unsigned char *s, t_u64 n);
+
+static int t_yaml_eq(const char *s, int64_t n, const char *word) {
+    int64_t w = (int64_t)strlen(word);
+    return n == w && memcmp(s, word, (size_t)n) == 0;
+}
+
+static int t_yaml_numeric_like(const char *s, int64_t n) {
+    int64_t i = 0;
+    if (n <= 0) return 0;
+    if (s[0] == '+' || s[0] == '-') i = 1;
+    if (i >= n) return 0;
+    if (s[i] == '.') {
+        if (i + 1 >= n || s[i + 1] < '0' || s[i + 1] > '9') return 0;
+        ++i;
+    }
+    int digits = 0, dots = 0, exp = 0;
+    for (; i < n; ++i) {
+        char c = s[i];
+        if (c >= '0' && c <= '9') { ++digits; continue; }
+        if (c == '.') { if (dots || exp) return 0; ++dots; continue; }
+        if ((c == 'e' || c == 'E') && digits && !exp) {
+            exp = 1;
+            if (i + 1 < n && (s[i + 1] == '+' || s[i + 1] == '-')) ++i;
+            continue;
+        }
+        return 0;
+    }
+    return digits > 0;
+}
+
+static int t_yaml_plain_safe(const char *s, int64_t n) {
+    if (n <= 0 || !bytes_valid_utf8((const unsigned char *)s, (t_u64)n)) return 0;
+    static const char *indicators = "-?:,[]{}#&*!|>'\"%@`";
+    unsigned char first = (unsigned char)s[0], last = (unsigned char)s[n - 1];
+    if (first == ' ' || first == '\t' || last == ' ' || last == '\t') return 0;
+    if (strchr(indicators, first) != 0) return 0;
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f) return 0;
+        if (c == ':' && (i + 1 == n || s[i + 1] == ' ')) return 0;
+        if (c == '#' && i > 0 && s[i - 1] == ' ') return 0;
+    }
+    static const char *reserved[] = {
+        "null", "Null", "NULL", "~", "true", "True", "TRUE",
+        "false", "False", "FALSE", ".inf", ".Inf", ".INF",
+        "+.inf", "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF",
+        ".nan", ".NaN", ".NAN"
+    };
+    for (size_t i = 0; i < sizeof(reserved) / sizeof(reserved[0]); ++i) {
+        if (t_yaml_eq(s, n, reserved[i])) return 0;
+    }
+    return !t_yaml_numeric_like(s, n);
+}
+
+static int t_yaml_emit_str(TStrBuf *b, const char *s, int64_t n, int64_t indent, int newline) {
+    if (!bytes_valid_utf8((const unsigned char *)s, (t_u64)n)) {
+        wang_fail(t_yaml_unsupported, sizeof(t_yaml_unsupported) - 1);
+        return 0;
+    }
+    if (t_yaml_plain_safe(s, n)) {
+        t_buf_puts(b, s, n);
+        if (newline) t_buf_putc(b, '\n');
+        return 1;
+    }
+    int has_newline = 0, bad_control = 0;
+    for (int64_t i = 0; i < n; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '\n') has_newline = 1;
+        else if (c < 0x20 || c == 0x7f) bad_control = 1;
+    }
+    if (has_newline && !bad_control && newline) {
+        int keep = n >= 2 && s[n - 1] == '\n' && s[n - 2] == '\n';
+        int clip = !keep && s[n - 1] == '\n';
+        t_buf_puts(b, keep ? "|+\n" : clip ? "|\n" : "|-\n", clip ? 2 : 3);
+        for (int64_t i = 0; i < n;) {
+            int64_t end = i;
+            while (end < n && s[end] != '\n') ++end;
+            if (end > i && (s[i] == ' ' || s[end - 1] == ' ')) {
+                wang_fail(t_yaml_unsupported, sizeof(t_yaml_unsupported) - 1);
+                return 0;
+            }
+            if (end > i) {
+                for (int64_t k = 0; k < indent + 2; ++k) t_buf_putc(b, ' ');
+                t_buf_puts(b, s + i, end - i);
+            }
+            t_buf_putc(b, '\n');
+            i = end < n ? end + 1 : n;
+        }
+        return 1;
+    }
+    if (bad_control || (has_newline && !newline)) {
+        static const char hex[] = "0123456789ABCDEF";
+        t_buf_putc(b, '"');
+        for (int64_t i = 0; i < n; ++i) {
+            unsigned char c = (unsigned char)s[i];
+            if (c == '\0') t_buf_puts(b, "\\0", 2);
+            else if (c == '\t') t_buf_puts(b, "\\t", 2);
+            else if (c == '\r') t_buf_puts(b, "\\r", 2);
+            else if (c == '\n') t_buf_puts(b, "\\n", 2);
+            else if (c == '"' || c == '\\') { t_buf_putc(b, '\\'); t_buf_putc(b, (char)c); }
+            else if (c < 0x20 || c == 0x7f) {
+                char esc[4] = { '\\', 'x', hex[c >> 4], hex[c & 15] };
+                t_buf_puts(b, esc, 4);
+            } else t_buf_putc(b, (char)c);
+        }
+        t_buf_putc(b, '"');
+        if (newline) t_buf_putc(b, '\n');
+        return 1;
+    }
+    t_buf_putc(b, '\'');
+    for (int64_t i = 0; i < n; ++i) {
+        if (s[i] == '\'') t_buf_putc(b, '\'');
+        t_buf_putc(b, s[i]);
+    }
+    t_buf_putc(b, '\'');
+    if (newline) t_buf_putc(b, '\n');
+    return 1;
+}
+
+static void t_yaml_indent(TStrBuf *b, int64_t indent) {
+    for (int64_t i = 0; i < indent; ++i) t_buf_putc(b, ' ');
+}
+
+static int t_yaml_scalar_or_empty(slot_t s) {
+    int kind = t_json_kind(s);
+    if (kind == T_JSON_OBJECT) return ((WangMap *)(intptr_t)s)->len == 0;
+    if (kind == T_JSON_ARRAY) return ((WangSeq *)(intptr_t)s)->len == 0;
+    return 1;
+}
+
+static int t_yaml_emit(TStrBuf *b, slot_t s, int64_t indent, int inline_first) {
+    int kind = t_json_kind(s);
+    if (kind == T_JSON_OBJECT) {
+        WangMap *m = (WangMap *)(intptr_t)s;
+        if (m->len == 0) {
+            t_buf_puts(b, "{}\n", 3);
+            return 1;
+        }
+        int64_t *order = t_json_sorted_keys(m);
+        if (!order) {
+            wang_fail(t_yaml_unsupported, sizeof(t_yaml_unsupported) - 1);
+            return 0;
+        }
+        for (int64_t i = 0; i < m->len; ++i) {
+            const WangMapEntry *e = &m->entries[order[i]];
+            if (i > 0 || !inline_first) t_yaml_indent(b, indent);
+            TWangStr *ks = (TWangStr *)(intptr_t)e->key;
+            if (!ks || !t_yaml_emit_str(b, ks->data, (int64_t)ks->len, indent, 0)) {
+                t_free(order);
+                return 0;
+            }
+            t_buf_putc(b, ':');
+            if (t_yaml_scalar_or_empty(e->val)) {
+                t_buf_putc(b, ' ');
+                if (!t_yaml_emit(b, e->val, indent, 1)) {
+                    t_free(order);
+                    return 0;
+                }
+            } else {
+                t_buf_putc(b, '\n');
+                /* serde_yaml keeps a sequence under a mapping key at the
+                 * mapping's own indent, while a nested mapping adds two. */
+                int child_indent = t_json_kind(e->val) == T_JSON_ARRAY ? indent : indent + 2;
+                if (!t_yaml_emit(b, e->val, child_indent, 0)) {
+                    t_free(order);
+                    return 0;
+                }
+            }
+        }
+        t_free(order);
+        return 1;
+    }
+    if (kind == T_JSON_ARRAY) {
+        WangSeq *q = (WangSeq *)(intptr_t)s;
+        if (q->len == 0) {
+            t_buf_puts(b, "[]\n", 3);
+            return 1;
+        }
+        for (int64_t i = 0; i < q->len; ++i) {
+            if (i > 0 || !inline_first) t_yaml_indent(b, indent);
+            t_buf_puts(b, "- ", 2);
+            if (!t_yaml_emit(b, q->items[i],
+                             t_yaml_scalar_or_empty(q->items[i]) ? indent : indent + 2, 1))
+                return 0;
+        }
+        return 1;
+    }
+    if (kind == T_JSON_STR) {
+        TWangStr *str = (TWangStr *)(intptr_t)s;
+        return t_yaml_emit_str(b, str ? str->data : "", str ? (int64_t)str->len : 0, indent, 1);
+    }
+    if (kind == T_JSON_NULL) {
+        t_buf_puts(b, "null\n", 5);
+        return 1;
+    }
+    if (kind == T_JSON_BOOL) {
+        int yes = wang_json_as_bool(s) != 0;
+        t_buf_puts(b, yes ? "true\n" : "false\n", yes ? 5 : 6);
+        return 1;
+    }
+    if (kind == T_JSON_FLOAT) {
+        extern void *wang_str_from_float(double value);
+        TWangStr *fs = (TWangStr *)wang_str_from_float(wang_json_as_f64(s));
+        if (!fs) {
+            wang_fail(t_yaml_unsupported, sizeof(t_yaml_unsupported) - 1);
+            return 0;
+        }
+        t_buf_puts(b, fs->data, (int64_t)fs->len);
+        t_buf_putc(b, '\n');
+        return 1;
+    }
+    uint64_t u = (uint64_t)s;
+    if ((u & 3u) == T_JSON_INT_BITS) t_j_write_num(b, t_json_int_value(s));
+    else if ((u & 3u) == 1u) t_j_write_num(b, (int64_t)s);
+    else {
+        const TJsonWide *wide = (const TJsonWide *)(intptr_t)s;
+        if (wide->tag == 8) t_write_magnitude(b, wide->value, 0);
+        else t_j_write_num(b, (int64_t)wide->value);
+    }
+    t_buf_putc(b, '\n');
+    return 1;
+}
+
+int64_t wang_yaml_stringify(int64_t json_handle) {
+    TStrBuf b = {0, 0, 0};
+    if (!t_yaml_emit(&b, wang_json_raw((slot_t)json_handle), 0, 1)) {
+        if (b.d) t_free(b.d);
+        return 0;
+    }
+    TWangStr *out = t_wstr_new(b.d ? b.d : "", b.len);
+    if (b.d) t_free(b.d);
+    return (int64_t)(intptr_t)out;
+}
+
 /* ------------------------------------------------------------------ */
 /* string methods (mirror runtime.c WangStr layout)                      */
 /* ------------------------------------------------------------------ */
@@ -6098,7 +6339,17 @@ enum {
     T_SYS_NET_TRY_CONNECT = 65 /* recoverable connect -> packed Result<bool,int32> */,
     T_SYS_NET_TRY_EXCHANGE = 66 /* recoverable connect+send+recv -> boxed Result<string,int32> */,
     T_SYS_NET_TRY_SEND = 67 /* recoverable send -> packed Result<int32,int32> */,
-    T_SYS_NET_TRY_RECV = 68 /* recoverable receive -> boxed Result<string,int32> */
+    T_SYS_NET_TRY_RECV = 68 /* recoverable receive -> boxed Result<string,int32> */,
+    /* Direct legacy `Os.*` / `Fs.*` builtins: raw Wang values, trap on failure. */
+    T_DIRECT_OS_PLATFORM = 217,
+    T_DIRECT_OS_GETENV,
+    T_DIRECT_FS_READ_TO_STRING,
+    T_DIRECT_FS_WRITE_STRING,
+    T_DIRECT_FS_REMOVE,
+    T_DIRECT_FS_CREATE_DIR_ALL,
+    T_DIRECT_FS_LIST_DIR,
+    T_DIRECT_FS_CWD,
+    T_DIRECT_FS_CANONICALIZE
 };
 
 static slot_t t_net_bad_window(int64_t off, int64_t len, uint64_t cap) {
@@ -7260,7 +7511,71 @@ static slot_t t_sys_symlink(const TWangStr *source, const TWangStr *link) {
     return err ? err : t_sys_ok(0);
 }
 
+static int t_win_str_less(const void *a, const void *b) {
+    const TWangStr *x = *(const TWangStr *const *)a;
+    const TWangStr *y = *(const TWangStr *const *)b;
+    return strcmp(x->data, y->data);
+}
+
 slot_t wang_win_fs(int64_t op, slot_t a, slot_t b, slot_t c) {
+    if (op >= T_DIRECT_FS_READ_TO_STRING && op <= T_DIRECT_FS_CANONICALIZE) {
+        static const char *unsupported[] = {
+            0, 0, 0, 0, 0, 0,
+            "[E_NATIVE_UNSUPPORTED] Fs.Canonicalize is not supported on native Windows"
+        };
+        if (op == T_DIRECT_FS_CANONICALIZE) {
+            wang_fail(unsupported[op - T_DIRECT_FS_READ_TO_STRING],
+                      (int64_t)strlen(unsupported[op - T_DIRECT_FS_READ_TO_STRING]));
+            return 0;
+        }
+        static const int64_t mapped[] = {
+            T_SYS_FS_READ_TEXT, T_SYS_FS_WRITE_TEXT, T_SYS_FS_REMOVE_ALL,
+            T_SYS_FS_MKDIR_ALL, T_SYS_FS_WALK, 0, 0
+        };
+        static const char *names[] = {
+            "read_to_string", "write_string", "remove", "create_dir_all",
+            "list_dir", "", "canonicalize"
+        };
+        slot_t envelope = wang_win_fs(mapped[op - T_DIRECT_FS_READ_TO_STRING], a, b, c);
+        slot_t ok_key = (slot_t)(intptr_t)t_wstr_new("ok", 2);
+        if (wang_json_as_bool(wang_json_get(envelope, ok_key))) {
+            slot_t value = wang_json_get(envelope, (slot_t)(intptr_t)t_wstr_new("value", 5));
+            if (op != T_DIRECT_FS_LIST_DIR) return value;
+            WangSeq *walk = (WangSeq *)(intptr_t)value;
+            TWangStr **items = walk && walk->len
+                ? (TWangStr **)t_alloc((uint64_t)walk->len * sizeof(TWangStr *)) : 0;
+            if (walk && walk->len && !items) {
+                wang_fail("[E_TRAP_IO_UNAVAILABLE] fs.list_dir: allocation failed", 53);
+                return 0;
+            }
+            int64_t count = 0;
+            for (int64_t i = 0; walk && i < walk->len; ++i) {
+                TWangStr *entry = (TWangStr *)(intptr_t)walk->items[i];
+                if (entry && entry->data && !strchr(entry->data, '/')) items[count++] = entry;
+            }
+            if (count > 1) qsort(items, (size_t)count, sizeof(TWangStr *), t_win_str_less);
+            slot_t out = (slot_t)(intptr_t)wang_list_new();
+            for (int64_t i = 0; i < count; ++i) wang_list_push(out, (intptr_t)items[i]);
+            if (items) t_free(items);
+            return out;
+        }
+        TWangStr *message = (TWangStr *)(intptr_t)wang_json_get(
+            envelope, (slot_t)(intptr_t)t_wstr_new("message", 7));
+        TWangStr *path = (TWangStr *)(intptr_t)a;
+        TStrBuf b = {0, 0, 0};
+        if (op == T_DIRECT_FS_READ_TO_STRING) t_buf_puts(&b, "[E_TRAP_IO_UNAVAILABLE] ", 24);
+        t_buf_puts(&b, "fs.", 3);
+        const char *name = names[op - T_DIRECT_FS_READ_TO_STRING];
+        t_buf_puts(&b, name, (int64_t)strlen(name));
+        t_buf_putc(&b, '(');
+        if (path) t_buf_puts(&b, path->data, (int64_t)path->len);
+        t_buf_puts(&b, "): ", 3);
+        if (message) t_buf_puts(&b, message->data, (int64_t)message->len);
+        else t_buf_puts(&b, "io error", 8);
+        wang_fail(b.d ? b.d : "fs: io error", b.d ? b.len : 12);
+        if (b.d) t_free(b.d);
+        return 0;
+    }
     slot_t err = 0;
     t_sys_wstr *sa = t_sys_arg_str(a);
     t_sys_wstr *sb = t_sys_arg_str(b);
@@ -7882,6 +8197,17 @@ static slot_t t_win_rt_info(void) {
 slot_t wang_win_os(int64_t op, slot_t a, slot_t b, slot_t c) {
     (void)c;
     t_sys_wstr *sa = t_sys_arg_str(a);
+    if (op == T_DIRECT_OS_PLATFORM) return t_sys_str("windows", 7);
+    if (op == T_DIRECT_OS_GETENV) {
+        slot_t value = sa ? t_win_env(sa->data, (int64_t)sa->len) : 0;
+        return value ? value : t_sys_str("", 0);
+    }
+    if (op == T_DIRECT_FS_CWD) {
+        slot_t env = (slot_t)wang_os_cwd();
+        if (wang_json_as_bool(wang_json_get(env, (slot_t)(intptr_t)t_wstr_new("ok", 2))))
+            return wang_json_get(env, (slot_t)(intptr_t)t_wstr_new("value", 5));
+        return t_sys_str("", 0);
+    }
     t_sys_wstr *sb = t_sys_arg_str(b);
     if (op == T_SYS_OS_ENV) {
         slot_t value = sa ? t_win_env(sa->data, (int64_t)sa->len) : 0;

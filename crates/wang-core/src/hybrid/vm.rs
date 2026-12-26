@@ -137,6 +137,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
     BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
     BUILTIN_OWNERSHIP_REF, BUILTIN_OWNERSHIP_I32, BUILTIN_OWNERSHIP_I64, BUILTIN_OWNERSHIP_F64,
+    BUILTIN_MOCK_REF, BUILTIN_MOCK_I64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -462,6 +463,8 @@ pub struct HostHandleTable {
     live: usize,
     /// 字符串常量驻留缓存；句柄失效后惰性重建。
     strings: HashMap<String, u64>,
+    /// Test-only mock registry backing WBC `Mock.*` builtins.
+    mocks: HashMap<String, HostValue>,
 }
 
 impl HostHandleTable {
@@ -1136,6 +1139,52 @@ pub fn bc_to_host(value: BcValue, handles: &HostHandleTable) -> HostValue {
         BcValue::Bool(b) => HostValue::Bool(b),
         BcValue::Ref(0) => HostValue::Void,
         BcValue::Ref(h) => handles.resolve(h).cloned().unwrap_or(HostValue::Void),
+    }
+}
+
+fn wbc_mock_call(
+    name: &str,
+    args: &[BcValue],
+    handles: &mut HostHandleTable,
+) -> Result<HostValue, VmError> {
+    let key = |i: usize| -> Result<String, VmError> {
+        match args.get(i) {
+            Some(BcValue::Ref(h)) => match handles.resolve(*h) {
+                Some(HostValue::Str(text)) => Ok(text.to_string()),
+                _ => Err(VmError::Native("WBC mock key expects a string".into())),
+            },
+            _ => Err(VmError::Native("WBC mock key expects a string".into())),
+        }
+    };
+    match name {
+        "Mock.Set" => {
+            let k = key(1)?;
+            let value = bc_to_host(args.get(2).copied().unwrap_or(BcValue::Ref(0)), handles);
+            handles.mocks.insert(k, value);
+            Ok(HostValue::Void)
+        }
+        "Mock.Get" => {
+            let k = key(1)?;
+            match handles.mocks.get(&k) {
+                Some(HostValue::Str(text)) => Ok(HostValue::Str(text.clone())),
+                Some(_) => Err(VmError::Native(format!("mock value `{k}` is not a string"))),
+                None => Err(VmError::Native(format!("mock value `{k}` is not registered"))),
+            }
+        }
+        "Mock.GetI64" => {
+            let k = key(1)?;
+            match handles.mocks.get(&k) {
+                Some(HostValue::Int(value)) => Ok(HostValue::Int(*value)),
+                Some(_) => Err(VmError::Native(format!("mock value `{k}` is not an integer"))),
+                None => Err(VmError::Native(format!("mock value `{k}` is not registered"))),
+            }
+        }
+        "Mock.Has" => Ok(HostValue::Bool(handles.mocks.contains_key(&key(1)?))),
+        "Mock.Clear" => {
+            handles.mocks.clear();
+            Ok(HostValue::Void)
+        }
+        other => Err(VmError::Native(format!("WBC mock builtin `{other}` is not supported"))),
     }
 }
 
@@ -2693,6 +2742,16 @@ impl VmHost for HybridHost<'_> {
                     }
                 };
                 Ok(BcValue::I64(number))
+            }
+            id if (BUILTIN_MOCK_REF..=BUILTIN_MOCK_I64).contains(&id) => {
+                let name = str_arg(handles, 0)?.to_string();
+                let value = wbc_mock_call(&name, args, handles)?;
+                let ty = if id == BUILTIN_MOCK_I64 {
+                    RegType::I64
+                } else {
+                    RegType::Ref
+                };
+                Ok(host_field_to_bc(value, ty, handles))
             }
             id if (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&id) => {
                 let name = str_arg(handles, 0)?.to_string();
