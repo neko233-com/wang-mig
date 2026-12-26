@@ -137,6 +137,11 @@ pub(crate) fn zig_target_string(target: &Triple) -> Option<String> {
     Some(format!("{arch}-linux-{abi}"))
 }
 
+/// 固定版本的缓存 Zig 优先于 PATH 上任意版本，保证 glibc 静态交叉链接可复现。
+fn choose_cached_before_path(cached: Option<PathBuf>, on_path: Option<PathBuf>) -> Option<PathBuf> {
+    cached.or(on_path)
+}
+
 /// Locate or fetch `zig` and return `(zig_binary, zig_target_string)`.
 pub(crate) fn resolve(target: &Triple) -> Result<(PathBuf, String), AotError> {
     let ztarget = zig_target_string(target).ok_or_else(|| {
@@ -155,9 +160,6 @@ pub(crate) fn resolve(target: &Triple) -> Result<(PathBuf, String), AotError> {
         }
     }
     let exe_name = zig_exe_name();
-    if let Some(path) = find_on_path(exe_name) {
-        return Ok((path, ztarget));
-    }
     let dist = host_dist().ok_or_else(|| {
         AotError::toolchain_missing(
             format!("no cross C compiler for {target} and no bundled zig archive for this host"),
@@ -166,8 +168,11 @@ pub(crate) fn resolve(target: &Triple) -> Result<(PathBuf, String), AotError> {
     })?;
     let root = tools_root();
     let cached_zig = root.join(dist.inner_dir).join(exe_name);
-    if cached_zig.is_file() {
-        return Ok((cached_zig, ztarget));
+    if let Some(path) = choose_cached_before_path(
+        cached_zig.is_file().then(|| cached_zig.clone()),
+        find_on_path(exe_name),
+    ) {
+        return Ok((path, ztarget));
     }
 
     let auto_dl = env::var("WANG_ZIG_AUTO_DOWNLOAD").unwrap_or_default();
@@ -490,5 +495,26 @@ mod tests {
         assert!(archive_name.ends_with(".tar.xz") || archive_name.ends_with(".zip"));
         assert_eq!(d.inner_dir, format!("zig-{}-{}", d.plat, ZIG_VERSION));
         assert_eq!(d.sha256.len(), 64);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choose_cached_before_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn pinned_cached_zig_wins_over_unpinned_path_zig() {
+        let pinned = PathBuf::from("/cache/zig-0.14.1/zig");
+        let on_path = PathBuf::from("/usr/local/bin/zig");
+        assert_eq!(
+            choose_cached_before_path(Some(pinned.clone()), Some(on_path.clone())),
+            Some(pinned)
+        );
+        assert_eq!(
+            choose_cached_before_path(None, Some(on_path.clone())),
+            Some(on_path)
+        );
+        assert_eq!(choose_cached_before_path(None, None), None);
     }
 }
