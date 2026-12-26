@@ -103,6 +103,11 @@ fn signature_type_ref(
         | Type::Channel(_)
         | Type::InlineSum(_)
         | Type::RcOption(_)
+        | Type::Rc(_)
+        | Type::Arc(_)
+        | Type::Weak(_)
+        | Type::Arena
+        | Type::ArenaRef(_)
         | Type::Array(_)
         | Type::List(_)
         | Type::ReadOnlyList(_)
@@ -275,6 +280,11 @@ fn global_reg_code(ty: &Type) -> Option<u8> {
         | Type::TaskResult(_)
         | Type::Cancellation
         | Type::Channel(_)
+        | Type::Rc(_)
+        | Type::Arc(_)
+        | Type::Weak(_)
+        | Type::Arena
+        | Type::ArenaRef(_)
         | Type::Array(_)
         | Type::List(_)
         | Type::ReadOnlyList(_)

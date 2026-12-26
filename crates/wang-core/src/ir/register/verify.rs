@@ -121,6 +121,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_RECEIVE_OR_BOOL, BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64,
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
     BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
+    BUILTIN_OWNERSHIP_REF, BUILTIN_OWNERSHIP_I32, BUILTIN_OWNERSHIP_I64, BUILTIN_OWNERSHIP_F64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -397,6 +398,10 @@ fn builtin_signature(id: u32) -> Option<(Vec<Kind>, Kind)> {
         BUILTIN_SYS_SYNC_CALL | BUILTIN_SYS_OS_CALL | BUILTIN_SYS_NATIVE_CALL => {
             (vec![], r)
         }
+        BUILTIN_OWNERSHIP_REF => (vec![], r),
+        BUILTIN_OWNERSHIP_I32 => (vec![], i32k),
+        BUILTIN_OWNERSHIP_I64 => (vec![], i64k),
+        BUILTIN_OWNERSHIP_F64 => (vec![], f64k),
         BUILTIN_STRING_SUBSTR => (vec![s, i32k, i32k], s),
         BUILTIN_STRING_TRIM | BUILTIN_STRING_TO_UPPER | BUILTIN_STRING_TO_LOWER => {
             (vec![s], s)
@@ -1357,12 +1362,21 @@ impl Program {
                 let variadic_log = (BUILTIN_LOG_TRACE..=BUILTIN_LOG_ERROR).contains(&builtin);
                 let variadic_sys = builtin == BUILTIN_SYS_SYNC_CALL
                     || builtin == BUILTIN_SYS_OS_CALL
-                    || builtin == BUILTIN_SYS_NATIVE_CALL;
+                    || builtin == BUILTIN_SYS_NATIVE_CALL
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&builtin);
                 if variadic_log || variadic_sys {
                     let Some(first) = args.first() else { return None };
-                    if !kind_compatible(read(*first)?, Kind::Str)
-                        || !kind_compatible(kind(dst)?, returned)
-                    {
+                    if !kind_compatible(read(*first)?, Kind::Str) {
+                        return None;
+                    }
+                    let dst_ok = if builtin == BUILTIN_OWNERSHIP_REF {
+                        matches!(kind(dst)?, Kind::Ref | Kind::Str | Kind::InlineSum)
+                    } else if builtin == BUILTIN_OWNERSHIP_I64 {
+                        kind_compatible(kind(dst)?, returned) || kind(dst)? == Kind::Bool
+                    } else {
+                        kind_compatible(kind(dst)?, returned)
+                    };
+                    if !dst_ok {
                         return None;
                     }
                     for reg in args.iter().skip(1) {

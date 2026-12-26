@@ -109,6 +109,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_RECEIVE_OR_BOOL, BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64,
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
     BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
+    BUILTIN_OWNERSHIP_REF, BUILTIN_OWNERSHIP_I32, BUILTIN_OWNERSHIP_I64, BUILTIN_OWNERSHIP_F64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -2060,6 +2061,49 @@ impl Lower<'_> {
         Some(rendered)
     }
 
+    fn ownership_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        ret: Kind,
+        span: Span,
+    ) -> Option<Reg> {
+        let op = self.reg(Kind::Str)?;
+        self.pin(op);
+        self.emit(Op::StrConst(op, name.to_owned().into_boxed_str()))?;
+        let builtin = if ret == Kind::Void {
+            BUILTIN_OWNERSHIP_REF
+        } else {
+            match ret {
+                Kind::Integer(Integer::Signed(IntTy::I32))
+                | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U32)) => {
+                    BUILTIN_OWNERSHIP_I32
+                }
+                Kind::Integer(_) | Kind::Bool => BUILTIN_OWNERSHIP_I64,
+                Kind::Float(crate::types::FloatTy::F64) => BUILTIN_OWNERSHIP_F64,
+                _ => BUILTIN_OWNERSHIP_REF,
+            }
+        };
+        let dst = self.reg(ret)?;
+        let op_dst = if ret == Kind::Void {
+            self.reg(Kind::Ref)?
+        } else {
+            dst
+        };
+        let mut regs = Vec::with_capacity(args.len() + 1);
+        regs.push(op);
+        for arg in args {
+            regs.push(self.expr(arg)?);
+        }
+        self.emit(Op::Builtin {
+            dst: op_dst,
+            builtin,
+            args: regs.into_boxed_slice(),
+            span,
+        })?;
+        Some(dst)
+    }
+
     fn lower_string(&mut self, segments: &[StrSeg], dst: Reg, span: Span) -> Option<Reg> {
         if segments.iter().all(|s| matches!(s, StrSeg::Text(_))) {
             let mut text = String::new();
@@ -3574,6 +3618,9 @@ impl Lower<'_> {
                         _ => return None,
                     };
                 }
+                if matches!(name.as_str(), "Rc.New" | "Arc.New" | "Weak.New" | "Arena.Begin") {
+                    return self.ownership_call(name, call_args, kind, expr.span);
+                }
                 let sys_op = if name.starts_with("Sys.Sync") {
                     Some(BUILTIN_SYS_SYNC_CALL)
                 } else if matches!(
@@ -4821,6 +4868,19 @@ impl Lower<'_> {
                 let i64_kind = Kind::SIGNED64;
                 let i32_ptr = i32_kind;
                 let _ = i32_ptr;
+                if matches!(
+                    receiver_ty,
+                    Type::Rc(_)
+                        | Type::Arc(_)
+                        | Type::Weak(_)
+                        | Type::Arena
+                        | Type::ArenaRef(_)
+                ) {
+                    let mut args = Vec::with_capacity(call_args.len() + 1);
+                    args.push(receiver.clone());
+                    args.extend_from_slice(call_args);
+                    return self.ownership_call(name, &args, kind, expr.span);
+                }
                 if receiver_ty == &Type::Str {
                     let (builtin, argc, ret_kind) = match name.as_str() {
                         "Len" => (BUILTIN_STRING_LEN, 0, i32_kind),

@@ -55,6 +55,7 @@ impl Kind {
             Type::Str => Some(Self::Str),
             Type::Any | Type::Fn(_, _) => Some(Self::Ref),
             Type::Rc(_) | Type::Arc(_) | Type::Weak(_) => Some(Self::Ref),
+            Type::Arena | Type::ArenaRef(_) => Some(Self::Ref),
             Type::Struct(_) => Some(Self::Ref),
             Type::Bytes
             | Type::MemView

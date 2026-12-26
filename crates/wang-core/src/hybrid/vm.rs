@@ -136,6 +136,7 @@ use crate::hybrid::bytecode::{
     BUILTIN_CHANNEL_RECEIVE_OR_BOOL, BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_I64,
     BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64,
     BUILTIN_CHANNEL_TRY_RECEIVE_ANY, BUILTIN_ANY_AS_I64,
+    BUILTIN_OWNERSHIP_REF, BUILTIN_OWNERSHIP_I32, BUILTIN_OWNERSHIP_I64, BUILTIN_OWNERSHIP_F64,
     BUILTIN_RUNTIME_PLATFORM, BUILTIN_RUNTIME_CPU, BUILTIN_RUNTIME_MEMORY,
     BUILTIN_RUNTIME_DISKS, BUILTIN_RUNTIME_GPUS, BUILTIN_RUNTIME_INFO,
     BUILTIN_CRYPTO_HMAC_SHA256_HEX, BUILTIN_CRYPTO_PBKDF2_SHA256_HEX,
@@ -1135,6 +1136,114 @@ pub fn bc_to_host(value: BcValue, handles: &HostHandleTable) -> HostValue {
         BcValue::Bool(b) => HostValue::Bool(b),
         BcValue::Ref(0) => HostValue::Void,
         BcValue::Ref(h) => handles.resolve(h).cloned().unwrap_or(HostValue::Void),
+    }
+}
+
+fn wbc_ownership_call(
+    name: &str,
+    args: &[BcValue],
+    handles: &mut HostHandleTable,
+) -> Result<HostValue, VmError> {
+    use crate::value::{ArenaBox, ArenaRefInner, Shared};
+    let host = |i: usize| -> HostValue {
+        bc_to_host(args.get(i).copied().unwrap_or(BcValue::Ref(0)), handles)
+    };
+    let err = |message: &str| VmError::Native(message.to_string());
+    match name {
+        "Rc.New" => return Ok(HostValue::Rc(Rc::new(RefCell::new(host(1))))),
+        "Arc.New" => {
+            let shared = Shared::from_value(&host(1)).map_err(VmError::Native)?;
+            return Ok(HostValue::Arc(Arc::new(Mutex::new(shared))));
+        }
+        "Weak.New" => return Ok(HostValue::WeakRc(std::rc::Weak::new())),
+        "Arena.Begin" => {
+            let arena = ArenaBox {
+                slots: RefCell::new(Vec::new()),
+                alive: std::cell::Cell::new(true),
+            };
+            return Ok(HostValue::Arena(Rc::new(RefCell::new(arena))));
+        }
+        _ => {}
+    }
+    match host(1) {
+        HostValue::Rc(inner) => match name {
+            "Clone" => Ok(HostValue::Rc(Rc::clone(&inner))),
+            "Get" => Ok(inner.borrow().clone()),
+            "StrongCount" => Ok(HostValue::Int(Rc::strong_count(&inner) as i64)),
+            "Downgrade" => Ok(HostValue::WeakRc(Rc::downgrade(&inner))),
+            other => Err(err(&format!("`rc` has no method `{other}`"))),
+        },
+        HostValue::WeakRc(weak) => match name {
+            "Upgrade" => Ok(HostValue::LocalRcOption(match weak.upgrade() {
+                Some(strong) => LocalRcOption::Local(strong),
+                None => LocalRcOption::None,
+            })),
+            "StrongCount" => Ok(HostValue::Int(weak.strong_count() as i64)),
+            other => Err(err(&format!("`weak` has no method `{other}`"))),
+        },
+        owner @ (HostValue::Arc(_) | HostValue::RcFromArc(_)) => {
+            let (HostValue::Arc(inner) | HostValue::RcFromArc(inner)) = &owner else {
+                unreachable!("only shared backing reaches this arm");
+            };
+            match name {
+                "Clone" => Ok(owner),
+                "Get" => Ok(inner.lock().expect("arc poisoned").clone().into_value()),
+                "StrongCount" => Ok(HostValue::Int(Arc::strong_count(inner) as i64)),
+                "Downgrade" => Ok(HostValue::WeakArc(Arc::downgrade(inner))),
+                other => Err(err(&format!("`arc` has no method `{other}`"))),
+            }
+        }
+        HostValue::WeakArc(weak) => match name {
+            "Upgrade" => Ok(HostValue::LocalRcOption(match weak.upgrade() {
+                Some(strong) => LocalRcOption::Shared(strong),
+                None => LocalRcOption::None,
+            })),
+            "StrongCount" => Ok(HostValue::Int(weak.strong_count() as i64)),
+            other => Err(err(&format!("`weak` has no method `{other}`"))),
+        },
+        HostValue::Arena(arena) => match name {
+            "Alloc" => {
+                if !arena.borrow().alive.get() {
+                    return Err(err("arena slot released: `end()` already ran on this arena"));
+                }
+                let value = host(2);
+                let index = {
+                    let arena_ref = arena.borrow();
+                    let mut slots = arena_ref.slots.borrow_mut();
+                    let index = slots.len();
+                    slots.push(value);
+                    index
+                };
+                Ok(HostValue::ArenaRef(Rc::new(ArenaRefInner {
+                    arena: Rc::downgrade(&arena),
+                    index,
+                })))
+            }
+            "End" => {
+                ArenaBox::end(&arena);
+                Ok(HostValue::Void)
+            }
+            "Len" => Ok(HostValue::Int(arena.borrow().slots.borrow().len() as i64)),
+            other => Err(err(&format!("`arena` has no method `{other}`"))),
+        },
+        HostValue::ArenaRef(reference) => match name {
+            "Get" => {
+                let Some(strong) = reference.arena.upgrade() else {
+                    return Err(err("arena reference expired: arena was dropped"));
+                };
+                let boxed = strong.borrow();
+                if !boxed.alive.get() {
+                    return Err(err("arena reference released: `end()` already ran on this arena"));
+                }
+                let slots = boxed.slots.borrow();
+                slots
+                    .get(reference.index)
+                    .cloned()
+                    .ok_or_else(|| err("arena reference index out of bounds"))
+            }
+            other => Err(err(&format!("`arenaref` has no method `{other}`"))),
+        },
+        other => Err(err(&format!("`{}` has no ownership method `{name}`", other.type_name()))),
     }
 }
 
@@ -2585,7 +2694,21 @@ impl VmHost for HybridHost<'_> {
                 };
                 Ok(BcValue::I64(number))
             }
-            id if (BUILTIN_CHANNEL_CREATE..=BUILTIN_CHANNEL_TRY_RECEIVE_ANY).contains(&id) => {
+            id if (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&id) => {
+                let name = str_arg(handles, 0)?.to_string();
+                let value = wbc_ownership_call(&name, args, handles)?;
+                let ty = match id {
+                    BUILTIN_OWNERSHIP_REF => RegType::Ref,
+                    BUILTIN_OWNERSHIP_I32 => RegType::I32,
+                    BUILTIN_OWNERSHIP_I64 => RegType::I64,
+                    BUILTIN_OWNERSHIP_F64 => RegType::F64,
+                    _ => unreachable!(),
+                };
+                Ok(host_field_to_bc(value, ty, handles))
+            }
+            id if (BUILTIN_CHANNEL_CREATE..=BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64).contains(&id)
+                || id == BUILTIN_CHANNEL_TRY_RECEIVE_ANY =>
+            {
                 let channel_of = |args: &[BcValue]| -> Result<Arc<WbcChannel>, VmError> {
                     let value = args.first().copied().unwrap_or(BcValue::Ref(0));
                     wbc_channel_lookup(value)
@@ -2705,7 +2828,9 @@ impl VmHost for HybridHost<'_> {
                             .ok_or_else(|| VmError::Native("invalid channel option layout".into()))?;
                         Ok(ret_value(handles, sum))
                     }
-                    _ => unreachable!(),
+                    other => Err(VmError::Native(format!(
+                        "WBC channel builtin {other} is not implemented"
+                    ))),
                 }
             }
             id if id == BUILTIN_SYS_OS_CALL => {

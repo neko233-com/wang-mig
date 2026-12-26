@@ -708,6 +708,10 @@ pub const BUILTIN_SEQ_INSERT_F64: u32 = 569;
 pub const BUILTIN_SEQ_INSERT_BOOL: u32 = 570;
 pub const BUILTIN_CHANNEL_TRY_RECEIVE_ANY: u32 = 571;
 pub const BUILTIN_ANY_AS_I64: u32 = 572;
+pub const BUILTIN_OWNERSHIP_REF: u32 = 573;
+pub const BUILTIN_OWNERSHIP_I32: u32 = 574;
+pub const BUILTIN_OWNERSHIP_I64: u32 = 575;
+pub const BUILTIN_OWNERSHIP_F64: u32 = 576;
 
 const TYPED_ELEM_REGS: &[RegType] = &[
     RegType::Ref,
@@ -945,6 +949,10 @@ pub fn builtin_sig(id: u32) -> Option<BuiltinSig> {
         | BUILTIN_CHANNEL_TRY_RECEIVE_OPTION_U64 => BuiltinSig { params: R1, ret: R },
         BUILTIN_CHANNEL_TRY_RECEIVE_ANY => BuiltinSig { params: R1, ret: R },
         BUILTIN_ANY_AS_I64 => BuiltinSig { params: R1, ret: I64 },
+        BUILTIN_OWNERSHIP_REF => BuiltinSig { params: &[], ret: R },
+        BUILTIN_OWNERSHIP_I32 => BuiltinSig { params: &[], ret: I32 },
+        BUILTIN_OWNERSHIP_I64 => BuiltinSig { params: &[], ret: I64 },
+        BUILTIN_OWNERSHIP_F64 => BuiltinSig { params: &[], ret: F64 },
         BUILTIN_RUNTIME_PLATFORM
         | BUILTIN_RUNTIME_CPU
         | BUILTIN_RUNTIME_MEMORY
@@ -1825,7 +1833,8 @@ pub fn verify_method_types(
                 let variadic_log = (BUILTIN_LOG_TRACE..=BUILTIN_LOG_ERROR).contains(&ins.imm);
                 let variadic_sys = ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
-                    || ins.imm == BUILTIN_SYS_NATIVE_CALL;
+                    || ins.imm == BUILTIN_SYS_NATIVE_CALL
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&ins.imm);
                 if variadic_log || variadic_sys {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
@@ -2098,7 +2107,8 @@ pub fn verify_method_types(
                 let variadic = (BUILTIN_LOG_TRACE..=BUILTIN_LOG_ERROR).contains(&ins.imm)
                     || ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
-                    || ins.imm == BUILTIN_SYS_NATIVE_CALL;
+                    || ins.imm == BUILTIN_SYS_NATIVE_CALL
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_OWNERSHIP_F64).contains(&ins.imm);
                 if variadic {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
