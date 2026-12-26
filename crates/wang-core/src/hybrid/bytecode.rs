@@ -714,6 +714,14 @@ pub const BUILTIN_OWNERSHIP_I64: u32 = 575;
 pub const BUILTIN_OWNERSHIP_F64: u32 = 576;
 pub const BUILTIN_MOCK_REF: u32 = 577;
 pub const BUILTIN_MOCK_I64: u32 = 578;
+/// 类型化宿主内建分发：参数 0 为操作名字符串，其余为操作数；
+/// 各变体以固定返回寄存器类型让加载期类型格精确校验 Sys/Net/Http/WS 调用。
+pub const BUILTIN_HOST_CALL_REF: u32 = 579;
+pub const BUILTIN_HOST_CALL_STR: u32 = 580;
+pub const BUILTIN_HOST_CALL_I32: u32 = 581;
+pub const BUILTIN_HOST_CALL_I64: u32 = 582;
+pub const BUILTIN_HOST_CALL_VOID: u32 = 583;
+pub const BUILTIN_HOST_CALL_F64: u32 = 584;
 
 const TYPED_ELEM_REGS: &[RegType] = &[
     RegType::Ref,
@@ -957,6 +965,10 @@ pub fn builtin_sig(id: u32) -> Option<BuiltinSig> {
         BUILTIN_OWNERSHIP_F64 => BuiltinSig { params: &[], ret: F64 },
         BUILTIN_MOCK_REF => BuiltinSig { params: &[], ret: R },
         BUILTIN_MOCK_I64 => BuiltinSig { params: &[], ret: I64 },
+        BUILTIN_HOST_CALL_REF | BUILTIN_HOST_CALL_STR => BuiltinSig { params: R0, ret: R },
+        BUILTIN_HOST_CALL_I32 => BuiltinSig { params: R0, ret: I32 },
+        BUILTIN_HOST_CALL_I64 | BUILTIN_HOST_CALL_VOID => BuiltinSig { params: R0, ret: I64 },
+        BUILTIN_HOST_CALL_F64 => BuiltinSig { params: R0, ret: F64 },
         BUILTIN_RUNTIME_PLATFORM
         | BUILTIN_RUNTIME_CPU
         | BUILTIN_RUNTIME_MEMORY
@@ -1853,7 +1865,7 @@ pub fn verify_method_types(
                 let variadic_sys = ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
                     || ins.imm == BUILTIN_SYS_NATIVE_CALL
-                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_MOCK_I64).contains(&ins.imm);
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_HOST_CALL_F64).contains(&ins.imm);
                 if variadic_log || variadic_sys {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });
@@ -2127,7 +2139,7 @@ pub fn verify_method_types(
                     || ins.imm == BUILTIN_SYS_SYNC_CALL
                     || ins.imm == BUILTIN_SYS_OS_CALL
                     || ins.imm == BUILTIN_SYS_NATIVE_CALL
-                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_MOCK_I64).contains(&ins.imm);
+                    || (BUILTIN_OWNERSHIP_REF..=BUILTIN_HOST_CALL_F64).contains(&ins.imm);
                 if variadic {
                     if ins.c == 0 {
                         return Err(BytecodeError::UnknownBuiltin { method, pc, id: ins.imm });

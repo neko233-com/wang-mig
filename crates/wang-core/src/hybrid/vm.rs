@@ -148,6 +148,8 @@ use crate::hybrid::bytecode::{
     BUILTIN_LOG_INFO_FIELDS, BUILTIN_LOG_EVENT, BUILTIN_LOG_TRACE,
     BUILTIN_LOG_DEBUG, BUILTIN_LOG_INFO, BUILTIN_LOG_WARN, BUILTIN_LOG_ERROR,
     BUILTIN_SYS_SYNC_CALL, BUILTIN_SYS_OS_CALL, BUILTIN_SYS_NATIVE_CALL,
+    BUILTIN_HOST_CALL_REF, BUILTIN_HOST_CALL_STR, BUILTIN_HOST_CALL_I32,
+    BUILTIN_HOST_CALL_I64, BUILTIN_HOST_CALL_VOID, BUILTIN_HOST_CALL_F64,
 };
 use crate::hybrid::container::{Lib2Error, Lib2Image};
 use crate::hybrid::image::{ExportKind, FieldDef, TypeDef, TypeKind, TypeRef, WangImage};
@@ -1193,6 +1195,46 @@ fn wbc_mock_call(
         }
         other => Err(VmError::Native(format!("WBC mock builtin `{other}` is not supported"))),
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wbc_sys_call_values(
+    op: &str,
+    host_args: &[HostValue],
+    cli_args: Option<&[String]>,
+) -> Result<HostValue, VmError> {
+    static WBC_SYS_FS_GRANTS: std::sync::atomic::AtomicU8 =
+        std::sync::atomic::AtomicU8::new(1 | 2 | 8);
+    if op.starts_with("Sys.Os") {
+        return crate::builtins::sys_os_call_values_with_args(op, host_args, cli_args)
+            .map_err(|e| VmError::Native(e.message));
+    }
+    if op.starts_with("Sys.Sync") {
+        return crate::builtins::sys_sync_call_values(op, host_args)
+            .map_err(|e| VmError::Native(e.message));
+    }
+    let mut args = host_args.to_vec();
+    if op == "Sys.FsStat" {
+        if let Some(HostValue::Int(value)) = args.get(1).cloned() {
+            args[1] = HostValue::Bool(value != 0);
+        }
+    }
+    crate::builtins::sys_native_call_values(op, &args, &WBC_SYS_FS_GRANTS)
+        .map_err(|e| VmError::Native(e.message))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wbc_host_call_values(
+    op: &str,
+    args: &[HostValue],
+    cli_args: Option<&[String]>,
+) -> Result<HostValue, VmError> {
+    if op.starts_with("Sys.") {
+        return wbc_sys_call_values(op, args, cli_args);
+    }
+    Err(VmError::Native(format!(
+        "WBC host builtin `{op}` is not supported"
+    )))
 }
 
 fn wbc_ownership_call(
@@ -2807,6 +2849,35 @@ impl VmHost for HybridHost<'_> {
                     }
                 };
                 Ok(BcValue::I64(number))
+            }
+            id if (BUILTIN_HOST_CALL_REF..=BUILTIN_HOST_CALL_F64).contains(&id) => {
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let op = str_arg(handles, 0)?.to_string();
+                    let mut values = Vec::with_capacity(args.len().saturating_sub(1));
+                    for value in args.iter().skip(1) {
+                        values.push(bc_to_host(*value, handles));
+                    }
+                    let result = wbc_host_call_values(
+                        &op,
+                        &values,
+                        self.host_args.as_ref().map(|a| a.as_slice()),
+                    )?;
+                    let ty = match id {
+                        BUILTIN_HOST_CALL_I32 => RegType::I32,
+                        BUILTIN_HOST_CALL_I64 | BUILTIN_HOST_CALL_VOID => RegType::I64,
+                        BUILTIN_HOST_CALL_F64 => RegType::F64,
+                        _ => RegType::Ref,
+                    };
+                    Ok(host_field_to_bc(result, ty, handles))
+                }
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let _ = (handles, args, id);
+                    Err(VmError::Native(
+                        "typed WBC host-call builtins are not available on WebAssembly".into(),
+                    ))
+                }
             }
             id if (BUILTIN_MOCK_REF..=BUILTIN_MOCK_I64).contains(&id) => {
                 let name = str_arg(handles, 0)?.to_string();

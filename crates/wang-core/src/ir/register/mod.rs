@@ -503,23 +503,15 @@ pub(crate) fn is_class_method(f: &FnDef) -> bool {
     method_owner_key(f).is_some()
 }
 
-fn is_scalar_annotation(name: &str) -> bool {
-    // Reflection/effect annotations are metadata only for the scalar graph;
-    // determinism replay and generic specialization keep their dedicated paths.
-    !matches!(name, "Deterministic" | "Specialize")
-}
-
 fn signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
-    if f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name)) {
-        return None;
-    }
+    // Checked annotations are metadata for the scalar graph. Determinism replay
+    // still enforces its own `[i32;3] -> i32` contract in `compile_scalar_replay`,
+    // and generic specialization still follows the checker's monomorphization
+    // rules; neither excludes ordinary WBC lowering of scalar functions.
     scalar_signature(f)
 }
 
 fn entry_signature(f: &FnDef) -> Option<(Vec<Kind>, Kind)> {
-    if f.annotations.iter().any(|annotation| !is_scalar_annotation(&annotation.name)) {
-        return None;
-    }
     scalar_signature_allow_main(f)
 }
 

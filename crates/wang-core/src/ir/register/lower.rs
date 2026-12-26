@@ -121,6 +121,8 @@ use crate::hybrid::bytecode::{
     BUILTIN_LOG_INFO_FIELDS, BUILTIN_LOG_EVENT, BUILTIN_LOG_TRACE,
     BUILTIN_LOG_DEBUG, BUILTIN_LOG_INFO, BUILTIN_LOG_WARN, BUILTIN_LOG_ERROR,
     BUILTIN_SYS_SYNC_CALL, BUILTIN_SYS_OS_CALL, BUILTIN_SYS_NATIVE_CALL,
+    BUILTIN_HOST_CALL_REF, BUILTIN_HOST_CALL_STR, BUILTIN_HOST_CALL_I32,
+    BUILTIN_HOST_CALL_I64, BUILTIN_HOST_CALL_VOID, BUILTIN_HOST_CALL_F64,
     BUILTIN_I32_TO_STRING, BUILTIN_I64_TO_STRING,
     BUILTIN_F64_TO_STRING, BUILTIN_BOOL_TO_STRING, BUILTIN_U32_TO_STRING,
     BUILTIN_U64_TO_STRING, BUILTIN_REF_TO_STRING, BUILTIN_MAP_SET_BASE,
@@ -146,6 +148,24 @@ use crate::ir::{
 };
 use std::collections::HashMap;
 
+
+/// Select the typed WBC host-call variant matching the checked return kind.
+fn host_call_variant(want: Kind) -> (u32, Kind) {
+    let i64_kind = Kind::SIGNED64;
+    let i32_kind = Kind::Integer(Integer::Signed(IntTy::I32));
+    let f64_kind = Kind::Float(crate::types::FloatTy::F64);
+    match want {
+        Kind::Void => (BUILTIN_HOST_CALL_VOID, i64_kind),
+        Kind::Str => (BUILTIN_HOST_CALL_STR, Kind::Ref),
+        Kind::Integer(Integer::Signed(IntTy::I32))
+        | Kind::Integer(Integer::Unsigned(crate::types::UIntTy::U32)) => {
+            (BUILTIN_HOST_CALL_I32, i32_kind)
+        }
+        Kind::Integer(_) | Kind::Bool => (BUILTIN_HOST_CALL_I64, i64_kind),
+        Kind::Float(crate::types::FloatTy::F64) => (BUILTIN_HOST_CALL_F64, f64_kind),
+        _ => (BUILTIN_HOST_CALL_REF, Kind::Ref),
+    }
+}
 
 fn kind_same(a: Kind, b: Kind) -> bool {
     a == b
@@ -3678,6 +3698,11 @@ impl Lower<'_> {
                     None
                 };
                 if let Some(builtin) = sys_op {
+                    let (builtin, ret) = if builtin == BUILTIN_SYS_NATIVE_CALL {
+                        host_call_variant(kind)
+                    } else {
+                        (builtin, Kind::Ref)
+                    };
                     let op = self.reg(Kind::Str)?;
                     self.emit(Op::StrConst(op, name.clone().into_boxed_str()))?;
                     let mut regs = Vec::with_capacity(call_args.len() + 1);
@@ -3685,14 +3710,7 @@ impl Lower<'_> {
                     for arg in call_args {
                         regs.push(self.expr(arg)?);
                     }
-                    return self.emit_builtin_result(
-                        dst,
-                        kind,
-                        builtin,
-                        regs,
-                        Kind::Ref,
-                        expr.span,
-                    );
+                    return self.emit_builtin_result(dst, kind, builtin, regs, ret, expr.span);
                 }
                 if matches!(
                     name.as_str(),
