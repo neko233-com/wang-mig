@@ -1,7 +1,7 @@
 // wang-io — stream/handle-centric IO facade layered on the sandboxed `fs` package.
 //
 // Relationship to `fs` (no dual semantics):
-//   - `fs` (`crates/wang-core/stdlib/fs.wang`) is the sandboxed filesystem package:
+//   - `fs` (`crates/wang-core/stdlib/Fs.wang`) is the sandboxed filesystem package:
 //     path containment, capability tokens, metadata, directories, atomic writes.
 //   - `io` (this package) is the handle/stream facade over the SAME `sys.*`
 //     primitives: open / read / write / seek / close plus gather-scatter helpers.
@@ -9,9 +9,10 @@
 //     through the sys.* JSON envelope and inherits `SandboxViolation` /
 //     `PermissionDenied` classification from `fs`.
 //
-// Binary payloads follow the fs convention: strings carry UTF-8 text; raw bytes
-// use lowercase hex (`crypto.hex_*` / `fs.read_bytes`); the language has no bytes
-// type yet.
+// Binary payloads follow the fs convention on the `sys.*` JSON envelopes:
+// strings carry UTF-8 text and raw bytes use lowercase hex (`crypto.hex_*` /
+// `fs.read_bytes`). Owned `bytes` helpers live in `fs`; this facade exposes
+// UTF-8 string handles.
 
 fn envelope_ok(result: json) -> bool {
     return Json.AsBool(Json.Get(result, "ok"));
@@ -70,7 +71,7 @@ pub fn open(path: string, mode: string) -> Handle {
     if (mode == "rw") {
         // No dedicated read-write slot exists yet; the reader slot is reused so
         // callers can spell read-write intent explicitly. True O_RDWR open is
-        // [planned] alongside the lock and VFS hooks.
+        // [planned] in the host stream primitives.
         h = Json.AsI64(expect_ok(Sys.FsOpenReader(path)));
     }
     if (mode != "r" && mode != "w" && mode != "a" && mode != "rw") {

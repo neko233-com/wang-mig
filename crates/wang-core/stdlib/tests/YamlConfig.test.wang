@@ -247,3 +247,16 @@ fn raw_unicode_space_budget_precedes_layout_and_retries() {
     exact_text(Json.Get(parsed.value, "a"), "1");
     exact_text(Json.Get(parsed.value, "b"), "🙂\u{00a0}");
 }
+
+@Test
+fn quoted_flow_indicators_and_empty_collections_stay_distinct() {
+    let cfg = yamlconfig.parse("a: ']'\nb: ','\nempty: []\nobject: \{\}");
+    exact_text(Json.Get(cfg, "a"), "]");
+    exact_text(Json.Get(cfg, "b"), ",");
+    AssertEq(Json.Type(Json.Get(cfg, "empty")), "array");
+    AssertEq(Json.Type(Json.Get(cfg, "object")), "object");
+    let exact = yamlconfig.parse_number_text("a: ']'\nb: ','", 13, 6);
+    Assert(exact.ok);
+    exact_text(Json.Get(exact.value, "a"), "]");
+    exact_text(Json.Get(exact.value, "b"), ",");
+}

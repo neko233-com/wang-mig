@@ -143,3 +143,40 @@ fn missing_file_opens_as_not_found() {
     Assert(!Json.AsBool(Json.Get(missing, "ok")));
     AssertEq(Json.AsString(Json.Get(missing, "kind")), "NotFound");
 }
+
+@Test
+fn append_mode_and_invalid_whence_envelope() {
+    let dir = fs.temp_dir("io-append");
+    let path = fs.join(dir, "append.txt");
+    let w = io.open(path, "a");
+    AssertEq(io.write(w, "first"), 5);
+    AssertEq(io.write(w, "second"), 6);
+    io.close(w);
+    AssertEq(io.read_all(path), "firstsecond");
+
+    let r = io.open(path, "r");
+    let bad = Sys.FsSeek(r.handle, 0, 9);
+    Assert(!Json.AsBool(Json.Get(bad, "ok")));
+    AssertEq(Json.AsString(Json.Get(bad, "kind")), "InvalidPath");
+    io.close(r);
+}
+
+@Test
+fn async_wrappers_share_sync_semantics_and_watch_uses_stat_envelope() {
+    let dir = fs.temp_dir("io-naming");
+    let path = fs.join(dir, "sync-eval.txt");
+    io.async_write(path, "alpha");
+    AssertEq(io.read_all(path), "alpha");
+    io.write_all(path, "beta");
+    AssertEq(io.async_read(path), "beta");
+    AssertEq(io.async_read_all(path), io.read_all(path));
+    io.async_write_all(path, "");
+    AssertEq(io.async_read(path), "");
+
+    let snapshot = io.watch_snapshot(path);
+    AssertEq(Json.AsI64(Json.Get(snapshot, "size")), 0);
+    let missing = fs.join(dir, "absent.txt");
+    let stat = Sys.FsStat(missing, false);
+    Assert(!Json.AsBool(Json.Get(stat, "ok")));
+    AssertEq(Json.AsString(Json.Get(stat, "kind")), "NotFound");
+}

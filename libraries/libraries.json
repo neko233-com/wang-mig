@@ -7,27 +7,27 @@
       "name": "baseenc",
       "source": "crates/wang-core/stdlib/BaseEnc.wang",
       "tests": "crates/wang-core/stdlib/tests/BaseEnc.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Strict padded and raw Base32, Base32hex, Base64 and Base64URL for byte windows in Wang; pending verification"
+      "description": "Strict padded and raw Base32, Base32hex, Base64 and Base64URL codecs and bounded hex windows on bytes in Wang"
     },
     {
       "name": "jsonwire",
       "source": "crates/wang-core/stdlib/JsonWire.wang",
       "tests": "crates/wang-core/stdlib/tests/JsonWire.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Bounded JSON wire tokens and exact signed Int64 windows in Wang; pending verification"
+      "description": "Bounded JSON wire scanner, exact signed Int64 window reader, string decode/quote/quote_into and whitespace compaction in Wang"
     },
     {
       "name": "csvbytes",
       "source": "crates/wang-core/stdlib/CsvBytes.wang",
       "tests": "crates/wang-core/stdlib/tests/CsvBytes.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
@@ -37,17 +37,17 @@
       "name": "png_compressed",
       "source": "crates/wang-core/stdlib/PngCompressed.wang",
       "tests": "crates/wang-core/stdlib/tests/PngCompressed.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Explicit bounded RGBA8 PNG decoding through the Wang zlib package; legacy png remains separate"
+      "description": "Explicit bounded RGBA8 PNG decoding through the Wang zlib package; separate from the stored-DEFLATE png exporter"
     },
     {
       "name": "ticktrace",
       "source": "crates/wang-core/stdlib/TickTrace.wang",
       "tests": "crates/wang-core/stdlib/tests/TickTrace.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
@@ -57,7 +57,7 @@
       "name": "zlib",
       "source": "crates/wang-core/stdlib/Zlib.wang",
       "tests": "crates/wang-core/stdlib/tests/Zlib.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
@@ -67,107 +67,107 @@
       "name": "checksum",
       "source": "crates/wang-core/stdlib/Checksum.wang",
       "tests": "crates/wang-core/stdlib/tests/Checksum.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Streaming CRC-32, CRC-32C and Adler-32 with ordered chunk combination in Wang; pending verification"
+      "description": "Streaming CRC-32, CRC-32C and Adler-32 with ordered chunk combination in Wang"
     },
     {
       "name": "utf8",
       "source": "crates/wang-core/stdlib/Utf8.wang",
       "tests": "crates/wang-core/stdlib/tests/Utf8.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Scalar codec and incremental UTF-8 validation in Wang; pending verification"
+      "description": "Scalar codec, incremental UTF-8 validation and transcoded windows in Wang"
     },
     {
       "name": "uri",
       "source": "crates/wang-core/stdlib/Uri.wang",
       "tests": "crates/wang-core/stdlib/tests/Uri.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "HTTP references, resolution, escaped UTF-8 and ordered form pairs in Wang; pending verification"
+      "description": "HTTP references, resolution, escaped UTF-8 and ordered form pairs in Wang"
     },
     {
       "name": "csvstream",
       "source": "crates/wang-core/stdlib/CsvStream.wang",
       "tests": "crates/wang-core/stdlib/tests/CsvStream.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Incremental delimited text decoder with per-record limits and row encoder in Wang; pending verification"
+      "description": "Incremental delimited text decoder with per-record limits and row encoder in Wang"
     },
     {
       "name": "heap",
       "source": "crates/wang-core/stdlib/Heap.wang",
       "tests": "crates/wang-core/stdlib/tests/Heap.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Stable indexed min and max priority queues in Wang; pending verification"
+      "description": "Stable indexed min and max priority queues in Wang"
     },
     {
       "name": "timer",
       "source": "crates/wang-core/stdlib/Timer.wang",
       "tests": "crates/wang-core/stdlib/tests/Timer.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Caller-driven deadlines, cancellation and budgeted periodic events in Wang using heap; pending verification"
+      "description": "Caller-driven deadlines, cancellation and budgeted periodic events in Wang using heap"
     },
     {
       "name": "flags",
       "source": "crates/wang-core/stdlib/Flags.wang",
       "tests": "crates/wang-core/stdlib/tests/Flags.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Wang command-line option parsing, ordered repeated values, positionals, usage and diagnostics; pending verification"
+      "description": "Wang command-line option parsing, ordered repeated values, positionals, usage and diagnostics"
     },
     {
       "name": "yamlconfig",
       "source": "crates/wang-core/stdlib/YamlConfig.wang",
       "tests": "crates/wang-core/stdlib/tests/YamlConfig.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Single-document indentation-based configuration parser written in Wang; pending verification"
+      "description": "Single-document indentation-based configuration parser and budgeted number-text-preserving parser written in Wang"
     },
     {
       "name": "decimal",
       "source": "crates/wang-core/stdlib/Decimal.wang",
       "tests": "crates/wang-core/stdlib/tests/Decimal.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Exact base-ten arithmetic and explicit rounding in Wang, using bigint; pending verification"
+      "description": "Exact base-ten arithmetic and explicit rounding in Wang, using bigint"
     },
     {
       "name": "bigint",
       "source": "crates/wang-core/stdlib/BigInt.wang",
       "tests": "crates/wang-core/stdlib/tests/BigInt.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Signed arbitrary-precision arithmetic and radix conversion in Wang; pending verification"
+      "description": "Signed arbitrary-precision arithmetic and radix conversion in Wang"
     },
     {
       "name": "soa",
       "source": "crates/wang-core/stdlib/Soa.wang",
       "tests": "crates/wang-core/stdlib/tests/Soa.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
@@ -177,41 +177,41 @@
       "name": "soa_float",
       "source": "crates/wang-core/stdlib/SoaFloat.wang",
       "tests": "crates/wang-core/stdlib/tests/SoaFloat.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Opt-in float32 reads and writes on checked soa columns; Windows backend verification pending"
+      "description": "Opt-in float32 reads, writes and dot products on checked soa columns; Windows backend verification pending"
     },
     {
       "name": "binary",
       "source": "crates/wang-core/stdlib/Binary.wang",
       "tests": "crates/wang-core/stdlib/tests/Binary.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Endian fields, full-width uint64, canonical varints, ZigZag, overlap-safe copies and XOR in Wang; extended suite pending verification"
+      "description": "Endian fields, full-width uint64, canonical varints, ZigZag, overlap-safe copies, XOR and bounded byte matchers in Wang"
     },
     {
       "name": "binary_float",
       "source": "crates/wang-core/stdlib/BinaryFloat.wang",
       "tests": "crates/wang-core/stdlib/tests/BinaryFloat.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Checked little- and big-endian numeric binary64 fields in Wang, verified on Windows x64"
+      "description": "Checked little- and big-endian float16, float32 and float64 fields in Wang, verified on Windows x64"
     },
     {
       "name": "framing",
       "source": "crates/wang-core/stdlib/Framing.wang",
       "tests": "crates/wang-core/stdlib/tests/Framing.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Bounded incremental little-endian, big-endian and varint length-prefixed frames in Wang; pending verification"
+      "description": "Bounded incremental little-endian, big-endian and varint length-prefixed frames in Wang"
     },
     {
       "name": "datetime",
@@ -261,7 +261,7 @@
       "aot": false,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "File system, paths and sandbox capabilities"
+      "description": "Sandbox path helpers, virtual resource keys, text/byte I/O, exclusive locks, stat snapshots and capabilities; cross-process locks on non-Windows and host VFS remain partial"
     },
     {
       "name": "io",
@@ -271,7 +271,7 @@
       "aot": false,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Stream handles and seeking"
+      "description": "Stream handles, seeking, gather/scatter, synchronous-eval async_* wrappers and size+mtime watch_* polling over sandboxed sys.fs_*; true async IO, iovec scatter/gather and event watch are planned"
     },
     {
       "name": "os",
@@ -281,17 +281,17 @@
       "aot": false,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Process, environment and OS information"
+      "description": "Process, environment, clocks and stdio bridge; locale is environment-only and exec is unavailable on AOT/wasm hosts"
     },
     {
       "name": "sync",
       "source": "crates/wang-core/stdlib/Sync.wang",
       "tests": "crates/wang-core/stdlib/tests/Sync.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": false,
       "native_windows_x64_tests": true,
       "wasm": false,
-      "description": "Locks, atomics and wait groups"
+      "description": "Locks, atomics, wait groups and barriers in Wang; worker-pool dispatch remains planned"
     },
     {
       "name": "server",
@@ -301,13 +301,13 @@
       "aot": false,
       "native_windows_x64_tests": false,
       "wasm": false,
-      "description": "Threaded TCP server and Wang RPC client using binary and framing; wire migration pending verification"
+      "description": "Thread-per-connection TCP server and length-prefixed Wang RPC client using binary and framing; readiness multiplexing is planned"
     },
     {
       "name": "png",
       "source": "crates/wang-core/stdlib/Png.wang",
       "tests": "crates/wang-core/stdlib/tests/Png.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
@@ -317,7 +317,7 @@
       "name": "minstd",
       "source": "crates/wang-core/stdlib/MinStd.wang",
       "tests": "crates/wang-core/stdlib/tests/MinStd.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
@@ -327,7 +327,7 @@
       "name": "hit2d",
       "source": "crates/wang-core/stdlib/Hit2D.wang",
       "tests": "crates/wang-core/stdlib/tests/Hit2D.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,
@@ -337,7 +337,7 @@
       "name": "wav",
       "source": "crates/wang-core/stdlib/Wav.wang",
       "tests": "crates/wang-core/stdlib/tests/Wav.test.wang",
-      "status": "partial",
+      "status": "implemented",
       "aot": true,
       "native_windows_x64_tests": true,
       "wasm": false,

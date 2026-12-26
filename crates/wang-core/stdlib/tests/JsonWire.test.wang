@@ -291,3 +291,18 @@ fn emit_bounded_jsonwire_compact_keeps_tokens_lexemes_and_order() {
     AssertEq(malformed.code, "expected_value");
     AssertEq(malformed.data.Len(), 0);
 }
+
+@Test
+fn jsonwire_refuses_negative_limits_and_empty_depth_budget_for_containers() {
+    let raw = b"[{}]";
+    AssertEq(jsonwire.scan_window(raw, 0, 4, -1, 2, 4).code, "invalid_limit");
+    AssertEq(jsonwire.scan_window(raw, 0, 4, 4, -1, 4).code, "invalid_limit");
+    AssertEq(jsonwire.scan_window(raw, 0, 4, 4, 2, -1).code, "invalid_limit");
+    AssertEq(jsonwire.scan_window(raw, -1, 4, 4, 2, 4).code, "invalid_window");
+    AssertEq(jsonwire.scan_window(raw, 0, -1, 4, 2, 4).code, "invalid_window");
+    AssertEq(jsonwire.scan_window(raw, 0, 4, 4, 0, 4).code, "depth_limit");
+    Assert(jsonwire.scan_window(b"42", 0, 2, 2, 0, 1).ok);
+    AssertEq(jsonwire.decode_string_window(b"\"\"", 0, 2, -1, 2).code, "invalid_limit");
+    AssertEq(jsonwire.quote_string_window(b"a", 0, 1, 1, -1).code, "invalid_limit");
+    AssertEq(jsonwire.compact_window(b"42", 0, 2, 2, 0, 1, -1).code, "invalid_limit");
+}

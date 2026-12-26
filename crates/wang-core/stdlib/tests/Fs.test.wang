@@ -263,3 +263,86 @@ fn normalize_rejects_blank_input() {
     Assert(!Json.AsBool(Json.Get(result, "ok")));
     AssertEq(Json.AsString(Json.Get(result, "kind")), "InvalidPath");
 }
+
+@Test
+fn exclusive_lock_rejects_second_holder_until_unlock() {
+    let dir = fs.temp_dir("lock");
+    let path = fs.join(dir, "owner.lock");
+    let first = fs.lock_exclusive(path);
+    Assert(first > 0);
+
+    let denied = Sys.FsLockExclusive(path);
+    Assert(!Json.AsBool(Json.Get(denied, "ok")));
+    AssertEq(Json.AsString(Json.Get(denied, "kind")), "AlreadyExists");
+    AssertEq(Json.AsString(Json.Get(denied, "path")), path);
+
+    fs.unlock(first);
+    let second = fs.lock_exclusive(path);
+    Assert(second > 0);
+    Assert(second != first);
+    fs.unlock(second);
+
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+@Test
+fn exclusive_lock_requires_write_capability() {
+    let dir = fs.temp_dir("lock-cap");
+    let path = fs.join(dir, "cap.lock");
+    fs.revoke("write");
+    let denied = Sys.FsLockExclusive(path);
+    fs.grant("write");
+    Assert(!Json.AsBool(Json.Get(denied, "ok")));
+    AssertEq(Json.AsString(Json.Get(denied, "kind")), "PermissionDenied");
+
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+@Test
+fn stat_snapshot_exposes_size_and_modified_for_watchers() {
+    let dir = fs.temp_dir("watch-stat");
+    let path = fs.join(dir, "watched.txt");
+    fs.write_text(path, "v1");
+    let before = fs.stat(path, false);
+    AssertEq(Json.AsI64(Json.Get(before, "size")), 2);
+    Assert(Json.Has(before, "modified"));
+    Assert(Json.AsBool(Json.Get(before, "is_file")));
+
+    fs.write_text(path, "v2 longer body");
+    let after = fs.stat(path, false);
+    AssertEq(Json.AsI64(Json.Get(after, "size")), 14);
+    Assert(Json.AsI64(Json.Get(after, "modified")) >= Json.AsI64(Json.Get(before, "modified")));
+
+    fs.grant("delete");
+    fs.remove_all(dir);
+    fs.revoke("delete");
+}
+
+@Test
+fn capabilities_and_recoverable_results_classify_missing_paths() {
+    let caps = fs.caps();
+    Assert(caps.Contains("read"));
+    Assert(caps.Contains("write"));
+    Assert(caps.Contains("traverse"));
+    Assert(!caps.Contains("delete"));
+
+    let dir = fs.temp_dir("recoverable");
+    let missing = fs.join(dir, "absent.txt");
+    let absent = fs.try_exists(missing);
+    Assert(Result.IsOk(absent));
+    AssertEq(Result.UnwrapOr(absent, true), false);
+    let bad_write = fs.try_write_text(fs.join(missing, "child.txt"), "x");
+    Assert(!Result.IsOk(bad_write));
+    AssertEq(Result.UnwrapOr(bad_write, false), false);
+    let record = fs.try_read_text(missing);
+    Assert(!record.ok);
+    AssertEq(record.kind, "NotFound");
+    AssertEq(record.data, "");
+    let text = fs.read_text_try(missing);
+    Assert(!Result.IsOk(text));
+    AssertEq(Result.UnwrapOr(text, "x"), "x");
+}

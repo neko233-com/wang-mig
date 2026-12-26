@@ -119,3 +119,111 @@ fn level_gate_filters_below_threshold() {
     Assert(!text.Contains("hidden debug line"));
     Assert(text.Contains("visible error line"));
 }
+
+@Test
+fn structured_fields_and_flush_emit_exact_json_records() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("fields-json");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetFormat("json");
+    Log.SetLogger("audit");
+    Log.SetMaxLines(0);
+    Log.SetLevel("info");
+
+    Log.InfoFields("joined", Json.Parse(r#"{"player":"Neko","level":42}"#));
+    Log.Event("error", "failed", Json.Parse(r#"{"code":"E_IO"}"#));
+    Log.Flush();
+
+    let lines = fs.read_text(path).Split("\n");
+    AssertEq(lines.Len(), 3);
+    let first = Json.Parse(lines.Get(0));
+    AssertEq(Json.AsString(Json.Get(first, "level")), "INFO");
+    AssertEq(Json.AsString(Json.Get(first, "logger")), "audit");
+    AssertEq(Json.AsString(Json.Get(first, "message")), "joined");
+    AssertEq(Json.AsString(Json.Get(first, "fields.player")), "Neko");
+    AssertEq(Json.AsI64(Json.Get(first, "fields.level")), 42);
+    AssertEq(Json.Type(Json.Get(first, "stack")), "null");
+    let second = Json.Parse(lines.Get(1));
+    AssertEq(Json.AsString(Json.Get(second, "level")), "ERROR");
+    AssertEq(Json.AsString(Json.Get(second, "message")), "failed");
+    AssertEq(Json.AsString(Json.Get(second, "fields.code")), "E_IO");
+    AssertEq(lines.Get(2), "");
+}
+
+@Test
+fn structured_fields_append_key_value_suffix_in_pattern_layout() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("fields-pattern");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetFormat("pattern");
+    Log.SetMaxLines(0);
+    Log.SetLevel("info");
+
+    Log.InfoFields("joined", Json.Parse(r#"{"player":"Neko","level":42}"#));
+    Log.Flush();
+
+    let text = fs.read_text(path);
+    Assert(text.Contains(r#"joined level=42 player="Neko""#));
+}
+
+@Test
+fn count_rotation_enforces_max_files_retention() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("retention");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "info", 10485760, 2);
+    Log.SetAppender("file");
+    Log.SetFormat("pattern");
+    Log.SetMaxLines(1);
+    Log.SetLevel("info");
+
+    var i: int64 = 1;
+    while (i <= 5) {
+        Log.Info("line \{\}", i);
+        i += 1;
+    }
+    Log.Flush();
+
+    let files = fs.walk(dir);
+    AssertEq(files.Len(), 3);
+    Assert(fs.read_text(path).Contains("line 5"));
+    var first: string = "";
+    var second: string = "";
+    var j: int64 = 0;
+    while (j < files.Len()) {
+        let name = files.Get(j as int32);
+        if (name.Contains(".1.log")) { first = fs.read_text(fs.join(dir, name)); }
+        if (name.Contains(".2.log")) { second = fs.read_text(fs.join(dir, name)); }
+        j += 1;
+    }
+    Assert(first.Contains("line 4"));
+    Assert(second.Contains("line 3"));
+}
+
+@Test
+fn event_respects_level_gate_and_flush_is_idempotent() {
+    Log.SetClock(1765372800000);
+    let dir = fresh_log_dir("event-level");
+    let path = fs.join(dir, "app.log");
+    Log.Configure(path, "warn", 10485760, 7);
+    Log.SetAppender("file");
+    Log.SetFormat("json");
+    Log.SetMaxLines(0);
+    Log.SetLevel("warn");
+
+    Log.Event("debug", "hidden", Json.Parse(r#"{"k":1}"#));
+    Log.Event("warning", "visible", Json.Parse(r#"{"k":2}"#));
+    Log.Flush();
+    Log.Flush();
+
+    let lines = fs.read_text(path).Split("\n");
+    AssertEq(lines.Len(), 2);
+    let record = Json.Parse(lines.Get(0));
+    AssertEq(Json.AsString(Json.Get(record, "level")), "WARN");
+    AssertEq(Json.AsString(Json.Get(record, "message")), "visible");
+    AssertEq(Json.AsI64(Json.Get(record, "fields.k")), 2);
+}

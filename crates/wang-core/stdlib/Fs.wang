@@ -546,7 +546,7 @@ pub fn symlink_result(target: string, link: string) -> json {
 
 // Windows: nonblocking OS share reservation on a plain local lock file.
 // Unlock closes this token, never removes or rewrites the lock file.
-// Other platforms keep the legacy process-local advisory hold.
+// Other platforms use a process-local advisory hold.
 pub fn lock_exclusive(path: string) -> int64 {
     return Json.AsI64(expect_ok(Sys.FsLockExclusive(path)));
 }
