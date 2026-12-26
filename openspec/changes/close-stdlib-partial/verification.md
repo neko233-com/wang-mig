@@ -17,8 +17,10 @@ Date: 2026-12-26. Evidence scope: macOS arm64 local + Linux Kiri pending for fin
 - Format/readme/capability gates: `wang format . --check` 1174 files 0 formatted; `check-readmes.ps1` 14 editions/182 switches; `check-capability-docs.ps1` passed.
 - Catalog: `libraries/libraries.json` builtin packages 34 implemented / 0 partial.
 
-## Pending final release gates
+## Release result
 
-- Final commit `fast-check -Batch` and Kiri Stable (`verify-kiri.ps1 -Scope Stable`).
-- Push/tag `v1.0.2` and Release workflow assets verification.
-- Web host VFS bridge is represented by the platform matrix + Rust host hook; a full browser JS/Unity VFS adapter remains an engine-side integration task (documented, not claimed as shipped).
+- `v1.0.2` published 2026-12-26: Release workflow `51935460200` success (all six platform build jobs + editors/packages + draft release); 15 assets; SHA256SUMS 14/14 OK; macOS arm64 and Kiri Linux x86_64 assets executed `wang version` = 1.0.2 and `examples/Hello.wang` = `hello wang, total = 10`.
+
+## Residual scope (not partial package status)
+
+- Full browser JS/Unity VFS adapter implementation remains an engine-side integration using the documented `native`/`bridged`/`masked` matrix and Rust `Host::sys_fs_bridge` hook; unbridged Web targets must mask or return explicit `Unsupported`.

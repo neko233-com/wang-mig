@@ -7,7 +7,8 @@
 ## [1.0.2] - 2026-12-26
 
 ### Release
-- 补丁发布，取代 `v1.0.1`（其 Release 工作流因 wasm32 与 MSVC `#pragma` 失败且无资产）：本次发布前已按 2026-12-26 新硬门禁完成 34/34 内置标准库 `partial` 清零与跨平台屏蔽/宿主桥接矩阵；最终提交仍需通过 Kiri Stable 与 Release 六平台构建后才发布资产。
+- 补丁发布，取代 `v1.0.1`（其 Release 工作流因 wasm32 与 MSVC `#pragma` 失败且无资产）：已发布 `v1.0.2`（提交 `8a05566f`），Release 工作流 `51935460200` 全部成功并产出 15 个资产；SHA256SUMS 14/14 校验通过，macOS arm64 与 Kiri Linux x64 资产实跑通过。
+- 发布前按 2026-12-26 新硬门禁完成 34/34 内置标准库 `partial` 清零与跨平台屏蔽/宿主桥接矩阵。
 - 标准库收口：`fs` POSIX `flock` 跨进程锁 + `Host::sys_fs_bridge` 宿主 VFS；`io` `r/w/a` 契约、有序 gather/scatter、watch 轮询、同步 async_*；`os` locale 宿主/环境注入契约；`server` 线程化全契约；Web/引擎按 [docs/platform-capabilities.md](docs/platform-capabilities.md) 桥接或屏蔽。证据见 [docs/change-records.md](docs/change-records.md) 与 `libraries/libraries.json`（34/34 implemented；本地 VM 4326/1 skip、native 4326/0 unsupported）。
 
 ### Added

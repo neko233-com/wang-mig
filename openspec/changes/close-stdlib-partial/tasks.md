@@ -15,4 +15,4 @@
 - [x] 2.4 same `--native` → 4326 passed, 0 failed, 0 unsupported (67 files).
 - [x] 2.5 Fs/Io/Os/Server VM+native each 22/22, 12/12, 12/12, 10/10; `check-readmes` & `check-capability-docs` pass.
 - [x] 2.6 `fast-check -Batch` on final commit → 6 passed (`build/fast-check/20261226-180625.log`); Kiri Stable on `6bca31be` → VM 56871/2 skipped, native 56871/0 unsupported.
-- [x] Verified on local macOS arm64 and Kiri Linux x86_64; Release workflow v1.0.2 six-target assets and publish pending final release verification.
+- [x] 2.7 Release workflow v1.0.2 six-target assets and publish → workflow `51935460200` success; 15 assets published; SHA256SUMS 14/14 OK; mac arm64/Kiri linux x64 asset run passed.

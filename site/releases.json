@@ -1,19 +1,167 @@
 [
   {
+    "tag_name": "v1.0.2",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-26T11:08:25Z",
+    "assets": [
+      {
+        "name": "install.ps1",
+        "size": 32013,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/install.ps1"
+      },
+      {
+        "name": "install.sh",
+        "size": 6829,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/install.sh"
+      },
+      {
+        "name": "LICENSE",
+        "size": 1068,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/LICENSE"
+      },
+      {
+        "name": "neko233-com-wang-1.0.2.tgz",
+        "size": 474164,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/neko233-com-wang-1.0.2.tgz"
+      },
+      {
+        "name": "neko233-com.wang-1.0.2.oiplugin",
+        "size": 523800,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/neko233-com.wang-1.0.2.oiplugin"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 1321,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/SHA256SUMS"
+      },
+      {
+        "name": "updatePlugins.xml",
+        "size": 240,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/updatePlugins.xml"
+      },
+      {
+        "name": "wang-1.0.2-aarch64-apple-darwin.tar.gz",
+        "size": 11438485,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-aarch64-apple-darwin.tar.gz"
+      },
+      {
+        "name": "wang-1.0.2-aarch64-pc-windows-msvc.msi",
+        "size": 9621504,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-aarch64-pc-windows-msvc.msi"
+      },
+      {
+        "name": "wang-1.0.2-aarch64-unknown-linux-musl.tar.gz",
+        "size": 10038669,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-aarch64-unknown-linux-musl.tar.gz"
+      },
+      {
+        "name": "wang-1.0.2-x86_64-apple-darwin.tar.gz",
+        "size": 12575477,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-x86_64-apple-darwin.tar.gz"
+      },
+      {
+        "name": "wang-1.0.2-x86_64-pc-windows-msvc.msi",
+        "size": 12656640,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-x86_64-pc-windows-msvc.msi"
+      },
+      {
+        "name": "wang-1.0.2-x86_64-unknown-linux-musl.tar.gz",
+        "size": 10919560,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-1.0.2-x86_64-unknown-linux-musl.tar.gz"
+      },
+      {
+        "name": "wang-jetbrains-1.0.2.zip",
+        "size": 13147,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-jetbrains-1.0.2.zip"
+      },
+      {
+        "name": "wang-lang-1.0.2.vsix",
+        "size": 480470,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.2/wang-lang-1.0.2.vsix"
+      }
+    ]
+  },
+  {
     "tag_name": "v1.0.0",
     "draft": false,
     "prerelease": false,
-    "published_at": "2026-12-08T00:00:00Z",
+    "published_at": "2026-12-22T09:45:24Z",
     "assets": [
       {
-        "name": "wang-1.0.0-x86_64-pc-windows-msvc.msi",
-        "size": 0,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v1.0.0/wang-1.0.0-x86_64-pc-windows-msvc.msi"
+        "name": "install.ps1",
+        "size": 31727,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/install.ps1"
+      },
+      {
+        "name": "install.sh",
+        "size": 6638,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/install.sh"
+      },
+      {
+        "name": "LICENSE",
+        "size": 1068,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/LICENSE"
+      },
+      {
+        "name": "neko233-com-wang-1.0.0.tgz",
+        "size": 471915,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/neko233-com-wang-1.0.0.tgz"
+      },
+      {
+        "name": "neko233-com.wang-1.0.0.oiplugin",
+        "size": 513402,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/neko233-com.wang-1.0.0.oiplugin"
+      },
+      {
+        "name": "SHA256SUMS",
+        "size": 1398,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/SHA256SUMS"
+      },
+      {
+        "name": "updatePlugins.xml",
+        "size": 240,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/updatePlugins.xml"
+      },
+      {
+        "name": "wang-1.0.0-aarch64-apple-darwin.tar.gz",
+        "size": 10588486,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-aarch64-apple-darwin.tar.gz"
       },
       {
         "name": "wang-1.0.0-aarch64-pc-windows-msvc.msi",
-        "size": 0,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v1.0.0/wang-1.0.0-aarch64-pc-windows-msvc.msi"
+        "size": 8876032,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-aarch64-pc-windows-msvc.msi"
+      },
+      {
+        "name": "wang-1.0.0-aarch64-unknown-linux-musl.tar.gz",
+        "size": 9838675,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-aarch64-unknown-linux-musl.tar.gz"
+      },
+      {
+        "name": "wang-1.0.0-x86_64-apple-darwin.tar.gz",
+        "size": 11741259,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-x86_64-apple-darwin.tar.gz"
+      },
+      {
+        "name": "wang-1.0.0-x86_64-pc-windows-msvc.msi",
+        "size": 12570624,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-x86_64-pc-windows-msvc.msi"
+      },
+      {
+        "name": "wang-1.0.0-x86_64-unknown-linux-musl.tar.gz",
+        "size": 10790716,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-1.0.0-x86_64-unknown-linux-musl.tar.gz"
+      },
+      {
+        "name": "wang-jetbrains-1.0.0.zip",
+        "size": 13135,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-jetbrains-1.0.0.zip"
+      },
+      {
+        "name": "wang-lang-1.0.0.vsix",
+        "size": 478502,
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v1.0.0/wang-lang-1.0.0.vsix"
       }
     ]
   },
@@ -26,47 +174,47 @@
       {
         "name": "install.ps1",
         "size": 8278,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/install.ps1"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/install.ps1"
       },
       {
         "name": "install.sh",
         "size": 6210,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/install.sh"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/install.sh"
       },
       {
         "name": "LICENSE",
         "size": 1068,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/LICENSE"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/LICENSE"
       },
       {
         "name": "SHA256SUMS",
         "size": 763,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/SHA256SUMS"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/SHA256SUMS"
       },
       {
         "name": "wang-0.1.0-aarch64-apple-darwin.tar.gz",
         "size": 1615369,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/wang-0.1.0-aarch64-apple-darwin.tar.gz"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/wang-0.1.0-aarch64-apple-darwin.tar.gz"
       },
       {
         "name": "wang-0.1.0-aarch64-unknown-linux-musl.tar.gz",
         "size": 1838157,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/wang-0.1.0-aarch64-unknown-linux-musl.tar.gz"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/wang-0.1.0-aarch64-unknown-linux-musl.tar.gz"
       },
       {
         "name": "wang-0.1.0-x86_64-apple-darwin.tar.gz",
         "size": 1701720,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/wang-0.1.0-x86_64-apple-darwin.tar.gz"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/wang-0.1.0-x86_64-apple-darwin.tar.gz"
       },
       {
         "name": "wang-0.1.0-x86_64-pc-windows-msvc.zip",
         "size": 1684425,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/wang-0.1.0-x86_64-pc-windows-msvc.zip"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/wang-0.1.0-x86_64-pc-windows-msvc.zip"
       },
       {
         "name": "wang-0.1.0-x86_64-unknown-linux-musl.tar.gz",
         "size": 1821342,
-        "browser_download_url": "https://github.com/neko233-com/wang/releases/download/v0.1.0/wang-0.1.0-x86_64-unknown-linux-musl.tar.gz"
+        "browser_download_url": "https://github.com/neko233-com/wang-mig/releases/download/v0.1.0/wang-0.1.0-x86_64-unknown-linux-musl.tar.gz"
       }
     ]
   }
